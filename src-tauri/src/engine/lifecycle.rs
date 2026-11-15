@@ -47,24 +47,34 @@ fn spawn_drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> Arc<Mutex<S
                 Ok(0) | Err(_) => break,
                 Ok(read) => {
                     pending.extend_from_slice(&chunk[..read]);
-                    // Only the complete-UTF-8 prefix is pushed; the tail's
-                    // bytes stay pending for the next chunk to finish.
-                    let complete = std::str::from_utf8(&pending)
-                        .map(|_| pending.len())
-                        .unwrap_or_else(|error| error.valid_up_to());
-                    if complete > 0 {
-                        let text = String::from_utf8(pending.drain(..complete).collect())
-                            .expect("the complete prefix is valid UTF-8");
-                        let mut tail = buffer.lock().expect("tail lock");
-                        tail.push_str(&text);
-                        if tail.len() > TAIL_LIMIT {
-                            // Keep the last TAIL_LIMIT bytes, cut at a char
-                            // boundary so multibyte output is not mangled.
-                            let mut cut = tail.len() - TAIL_LIMIT;
-                            while cut < tail.len() && !tail.is_char_boundary(cut) {
-                                cut += 1;
+                    // Decode everything decodable now. An INCOMPLETE
+                    // sequence at the end waits for the next read; a
+                    // complete but undecodable one is kept lossily — held
+                    // instead, a single stray byte would stall the tail
+                    // for the rest of the daemon's life.
+                    loop {
+                        match std::str::from_utf8(&pending) {
+                            Ok(text) => {
+                                push_bounded(&buffer, text);
+                                pending.clear();
+                                break;
                             }
-                            tail.drain(..cut);
+                            Err(error) => {
+                                let valid = error.valid_up_to();
+                                let bad = error.error_len();
+                                if valid > 0 {
+                                    let text = String::from_utf8(pending.drain(..valid).collect())
+                                        .expect("the valid prefix is UTF-8");
+                                    push_bounded(&buffer, &text);
+                                }
+                                match bad {
+                                    Some(bytes) => {
+                                        pending.drain(..bytes);
+                                        push_bounded(&buffer, "\u{FFFD}");
+                                    }
+                                    None => break, // an incomplete sequence: wait
+                                }
+                            }
                         }
                     }
                 }
@@ -73,11 +83,24 @@ fn spawn_drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> Arc<Mutex<S
         // The stream ended: an incomplete fragment is kept lossily rather
         // than discarded — the last thing the engine said matters most.
         if !pending.is_empty() {
-            let mut tail = buffer.lock().expect("tail lock");
-            tail.push_str(&String::from_utf8_lossy(&pending));
+            push_bounded(&buffer, &String::from_utf8_lossy(&pending));
         }
     });
     shared
+}
+
+/// Append to the bounded tail, keeping its last `TAIL_LIMIT` bytes cut at a
+/// char boundary so multibyte output is never mangled mid-character.
+fn push_bounded(tail: &Arc<Mutex<String>>, text: &str) {
+    let mut tail = tail.lock().expect("tail lock");
+    tail.push_str(text);
+    if tail.len() > TAIL_LIMIT {
+        let mut cut = tail.len() - TAIL_LIMIT;
+        while cut < tail.len() && !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        tail.drain(..cut);
+    }
 }
 
 /// What a reaped child looked like. `None` exit code = terminated by a
@@ -908,6 +931,49 @@ mod tests {
             "the tail never settled: {}",
             tail.lock().expect("tail lock")
         );
+    }
+
+    /// A reader that emits the given chunks, then stays open and silent —
+    /// a live daemon, not one that has exited.
+    struct ChunksThenStall {
+        chunks: Vec<Vec<u8>>,
+    }
+
+    impl tokio::io::AsyncRead for ChunksThenStall {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let reader = self.get_mut();
+            if reader.chunks.is_empty() {
+                return std::task::Poll::Pending;
+            }
+            buf.put_slice(&reader.chunks.remove(0));
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stray_undecodable_byte_does_not_wedge_the_live_tail() {
+        // A corrupt byte in the middle of a live daemon's stream: the
+        // bytes after it are still the user's diagnostics, and the buffer
+        // must not grow without bound behind the bad byte.
+        let tail = spawn_drain(ChunksThenStall {
+            chunks: vec![b"before ".to_vec(), vec![0xFF], b"after".to_vec()],
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let text = tail.lock().expect("tail lock").clone();
+            if text.contains("after") {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the tail stopped updating behind the bad byte: {text:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     #[tokio::test]

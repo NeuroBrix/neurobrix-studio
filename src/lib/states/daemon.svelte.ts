@@ -65,16 +65,22 @@ export class DaemonLifecycle {
   /** Read-only: a read never starts or stops anything. A failed refresh
    * keeps the last successful status and shows the failure beside it. */
   async refresh(): Promise<void> {
-    if (this.#disposed || this.#polling) return;
+    // A read concurrent with a mutation answers the state from before it:
+    // it may not overwrite what the mutation committed. The mutation's own
+    // completion schedules the next read, so nothing is lost here.
+    if (this.#disposed || this.#polling || this.isMutating) return;
     this.#polling = true;
     const epoch = this.#epoch;
     try {
       const status = await this.read();
-      if (epoch !== this.#epoch) return; // superseded by a mutation
-      this.status = status;
-      if (!this.#failureIsFromMutation) this.failure = null;
+      // Superseded by a mutation: commit nothing — but fall through to
+      // scheduling, or the loop dies here and the panel freezes.
+      if (epoch === this.#epoch && !this.isMutating) {
+        this.status = status;
+        if (!this.#failureIsFromMutation) this.failure = null;
+      }
     } catch (error) {
-      if (epoch === this.#epoch) {
+      if (epoch === this.#epoch && !this.isMutating) {
         this.failure = messageOf(error);
         this.#failureIsFromMutation = false;
       }
@@ -153,9 +159,14 @@ export class DaemonLifecycle {
     }
   }
 
+  /** Reject only what this class can see: a disposed owner, or a
+   * submission already in flight. Whether the daemon can be started or
+   * stopped right now is the manager's own state machine — duplicating it
+   * here silently disabled the recovery for a wedged start, which the
+   * manager allows on purpose. */
   #rejectWhenBusy(message: string): boolean {
     if (this.#disposed) return true;
-    if (this.isMutating || this.status?.state === "starting" || this.status?.state === "stopping") {
+    if (this.isMutating) {
       this.failure = message;
       this.#failureIsFromMutation = true;
       return true;

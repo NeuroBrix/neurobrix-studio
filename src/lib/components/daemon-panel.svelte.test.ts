@@ -87,6 +87,16 @@ test("an expected death reports the recorded idle timeout", async () => {
   await expect.element(screen.getByText(/after 1800 s idle/)).toBeVisible();
 });
 
+test("a starting daemon offers the stop that recovers a wedged load", async () => {
+  const { daemon, stopCall } = scripted({ state: "starting", model: "TinyLlama-1.1B-Chat-v1.0" });
+  const screen = await render(DaemonPanel, { daemon });
+  await expect
+    .element(screen.getByText("Starting the daemon for TinyLlama-1.1B-Chat-v1.0…"))
+    .toBeVisible();
+  await screen.getByRole("button", { name: "Stop daemon" }).click();
+  expect(stopCall).toHaveBeenCalledTimes(1);
+});
+
 test("a crash renders the failure path, its diagnostics, and a restart", async () => {
   const { daemon, read } = scripted({
     state: "died",

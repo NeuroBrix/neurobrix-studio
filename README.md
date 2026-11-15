@@ -64,7 +64,7 @@ the wire contract Studio consumes
 a schema this build refuses by design.
 
 Studio and the engine version independently. Studio starting at `0.0.1` while the engine is
-at `0.5.4` is normal and expected; the two numbers are not meant to converge.
+at `0.6.2` is normal and expected; the two numbers are not meant to converge.
 
 ## Platforms
 
@@ -108,9 +108,12 @@ These come from the engine project and apply here without change.
 ### Current setup status
 
 The SvelteKit 3 dependencies and lockfile are installed and verified with `pnpm check`,
-`pnpm build`, and `pnpm install --frozen-lockfile`. The test setup has also passed
-five Vitest tests on macOS arm64. The desktop smoke test covers navigation and reloads;
-Windows/Linux execution and installers remain unverified.
+`pnpm build`, and `pnpm install --frozen-lockfile`. `pnpm test` runs 133 Vitest tests
+(service contracts, resource behaviour in Chromium, component rendering) on Linux x86_64;
+the Rust suite runs 120 tests, with 2 real-engine tests ignored by default. The desktop
+smoke test covers navigation and reloads; Windows execution, installers, and the Windows
+transport remain unverified — see the verification record in
+[docs/engine-daemon-protocol.md](docs/engine-daemon-protocol.md).
 
 Lucide is pinned to 1.44.0 because 1.45.0 was inside pnpm's minimum release-age window
 when installed. Supply-chain policies remain enabled with no exceptions.

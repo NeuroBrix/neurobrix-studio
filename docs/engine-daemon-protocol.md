@@ -253,6 +253,7 @@ observed on one platform is not claimed for the others.
 | **Windows transport behavior** | **Not run.** The `tcp` and port-file record shapes are exercised by fixtures on Linux — fixture evidence, not native Windows evidence | — |
 
 All checks above run with `cargo test --manifest-path
-src-tauri/Cargo.toml --locked` (106 tests at the time of writing), with
+src-tauri/Cargo.toml --locked` (120 tests, 2 of them ignored by default, at the
+time of writing), with
 `cargo clippy --locked --all-targets -- -D warnings` and
 `cargo fmt --all --check` clean, on Linux x86_64.

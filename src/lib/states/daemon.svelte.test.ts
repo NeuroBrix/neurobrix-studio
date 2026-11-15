@@ -151,40 +151,86 @@ describe("DaemonLifecycle", () => {
   test("a read superseded by a stop is discarded, not rendered", async () => {
     // The poll was in flight when the stop completed: its stale Ready
     // must not resurrect the stop control over a confirmed Stopped.
-    let resolveRead: ((status: DaemonStatus) => void) | undefined;
-    const read = vi.fn().mockImplementation(
-      () =>
-        new Promise<DaemonStatus>((resolve) => {
-          resolveRead = resolve;
-        }),
-    );
+    const gate = Promise.withResolvers<DaemonStatus>();
+    const read = vi.fn(() => gate.promise);
     const stopCall = vi.fn().mockResolvedValue(stopped);
     const daemon = new DaemonLifecycle(5_000, read, vi.fn(), stopCall);
     daemon.status = ready;
     const inFlight = daemon.refresh();
     await daemon.stop();
     expect(daemon.status).toEqual(stopped);
-    resolveRead?.(ready);
+    gate.resolve(ready);
     await inFlight;
     expect(daemon.status).toEqual(stopped);
   });
 
-  test("duplicate submissions are rejected without a second service call", async () => {
-    const startCall = vi.fn();
-    const daemon = new DaemonLifecycle(5_000, vi.fn(), startCall);
-    daemon.status = { state: "starting", model: "m" };
-    await daemon.start("other");
-    expect(startCall).not.toHaveBeenCalled();
-    expect(daemon.failure).toContain("already in progress");
+  test("a read running concurrently with a mutation cannot overwrite it", async () => {
+    // The read answered the state from BEFORE the mutation committed. It
+    // is not merely late — it is wrong, and rendering it would show a
+    // serving daemon after a confirmed stop.
+    const readGate = Promise.withResolvers<DaemonStatus>();
+    const mutationGate = Promise.withResolvers<DaemonStatus>();
+    const daemon = new DaemonLifecycle(
+      5_000,
+      () => readGate.promise,
+      () => mutationGate.promise,
+    );
+    daemon.status = ready;
+
+    const mutation = daemon.start("x");
+    const poll = daemon.refresh();
+    mutationGate.resolve(stopped);
+    await mutation;
+    expect(daemon.status).toEqual(stopped);
+
+    readGate.resolve(ready);
+    await poll;
+    expect(daemon.status).toEqual(stopped);
   });
 
-  test("stopping a still-starting daemon is rejected without a service call", async () => {
-    const stopCall = vi.fn();
+  test("a superseded read does not stop the poll loop", async () => {
+    // A mutation during an in-flight read bumps the epoch. That read is
+    // discarded — but it must still fall through to scheduling the next
+    // one, or the panel silently freezes on the last status forever.
+    const gate = Promise.withResolvers<DaemonStatus>();
+    const read = vi.fn(() => gate.promise);
+    const daemon = new DaemonLifecycle(5_000, read, vi.fn(), async () => stopped);
+
+    daemon.startPolling(); // read #1, in flight
+    expect(read).toHaveBeenCalledTimes(1);
+    await daemon.stop(); // supersedes read #1, schedules the next poll
+    await vi.advanceTimersByTimeAsync(5_000); // that poll is refused: #1 still in flight
+    gate.resolve(ready);
+    await vi.advanceTimersByTimeAsync(0); // read #1 returns, superseded
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  test("a submission in flight is rejected without a second service call", async () => {
+    const gate = Promise.withResolvers<DaemonStatus>();
+    const startCall = vi.fn(() => gate.promise);
+    const daemon = new DaemonLifecycle(5_000, vi.fn(), startCall);
+    daemon.status = stopped;
+    const first = daemon.start("x");
+    await daemon.start("y");
+    expect(startCall).toHaveBeenCalledTimes(1);
+    expect(daemon.failure).toContain("already in progress");
+    gate.resolve(stopped);
+    await first;
+  });
+
+  test("a starting daemon can be stopped — the manager's recovery path", async () => {
+    // The manager deliberately allows stopping a start whose window
+    // passed: a slow daemon may have bound since. A frontend that
+    // refused on its own reading of the status disabled that recovery
+    // and made a wedged start unrecoverable.
+    const stopCall = vi.fn().mockResolvedValue(stopped);
     const daemon = new DaemonLifecycle(5_000, vi.fn(), vi.fn(), stopCall);
     daemon.status = { state: "starting", model: "m" };
     await daemon.stop();
-    expect(stopCall).not.toHaveBeenCalled();
-    expect(daemon.failure).toContain("already in progress");
+    expect(stopCall).toHaveBeenCalledTimes(1);
+    expect(daemon.status).toEqual(stopped);
   });
 
   test("stop adopts its status and surfaces its failures", async () => {

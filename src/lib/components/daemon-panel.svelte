@@ -58,10 +58,13 @@
       on {daemon.status.hardware}
       (engine {daemon.status.engine_version}). It was started outside Studio and is left running.
     </p>
-  {:else if daemon.lifecycle === "starting"}
-    <p>
-      Starting the daemon{daemon.status.state === "starting" ? ` for ${daemon.status.model}` : ""}…
-    </p>
+  {:else if daemon.lifecycle === "starting" && daemon.status.state === "starting"}
+    <p>Starting the daemon for {daemon.status.model}…</p>
+    <!-- A start whose readiness window passed is still owned; the
+         manager attempts the stop, so a wedged load has a way out. -->
+    <button type="button" onclick={() => daemon.stop()} disabled={daemon.isMutating}>
+      Stop daemon
+    </button>
   {:else if daemon.lifecycle === "stopping"}
     <p>Stopping the daemon…</p>
   {:else if daemon.lifecycle === "stopped"}
@@ -99,7 +102,9 @@
         <pre>{daemon.status.diagnostics}</pre>
       {/if}
     {/if}
-    <button type="button" onclick={() => daemon.refresh()}>Check again</button>
+    <button type="button" onclick={() => daemon.refresh()} disabled={daemon.isMutating}>
+      Check again
+    </button>
   {/if}
 
   {#if daemon.failure}
