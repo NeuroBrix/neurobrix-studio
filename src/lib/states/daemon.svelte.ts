@@ -33,6 +33,13 @@ export class DaemonLifecycle {
   #pollHandle: ReturnType<typeof setTimeout> | undefined;
   #disposed = false;
   #polling = false;
+  /** Bumped by every mutation: a read that was in flight when a mutation
+   * completed is superseded and discarded, so a stale Ready never
+   * resurrects the stop control over a confirmed Stopped. */
+  #epoch = 0;
+  /** A mutation's failure stays visible across polls — only the user's
+   * next action (a retry or a successful mutation) replaces it. */
+  #failureIsFromMutation = false;
 
   constructor(
     private readonly pollIntervalMs = 5_000,
@@ -60,11 +67,17 @@ export class DaemonLifecycle {
   async refresh(): Promise<void> {
     if (this.#disposed || this.#polling) return;
     this.#polling = true;
+    const epoch = this.#epoch;
     try {
-      this.status = await this.read();
-      this.failure = null;
+      const status = await this.read();
+      if (epoch !== this.#epoch) return; // superseded by a mutation
+      this.status = status;
+      if (!this.#failureIsFromMutation) this.failure = null;
     } catch (error) {
-      this.failure = messageOf(error);
+      if (epoch === this.#epoch) {
+        this.failure = messageOf(error);
+        this.#failureIsFromMutation = false;
+      }
     } finally {
       this.#polling = false;
     }
@@ -109,9 +122,11 @@ export class DaemonLifecycle {
   async start(modelId: string): Promise<void> {
     if (this.#rejectWhenBusy("A daemon start or stop is already in progress.")) return;
     this.isMutating = true;
+    this.#epoch++;
     try {
       this.status = await this.startCall(modelId);
       this.failure = null;
+      this.#failureIsFromMutation = false;
     } catch (error) {
       this.#surface(error);
     } finally {
@@ -125,9 +140,11 @@ export class DaemonLifecycle {
   async stop(): Promise<void> {
     if (this.#rejectWhenBusy("A daemon stop is already in progress.")) return;
     this.isMutating = true;
+    this.#epoch++;
     try {
       this.status = await this.stopCall();
       this.failure = null;
+      this.#failureIsFromMutation = false;
     } catch (error) {
       this.#surface(error);
     } finally {
@@ -140,16 +157,40 @@ export class DaemonLifecycle {
     if (this.#disposed) return true;
     if (this.isMutating || this.status?.state === "starting" || this.status?.state === "stopping") {
       this.failure = message;
+      this.#failureIsFromMutation = true;
       return true;
     }
     return false;
   }
 
-  /** A structured failure's message, or the raw error's text — the
-   * engine's own diagnostics, carried to the person reading them. */
+  /** A structured failure's every detail — message, engine version, exit
+   * code, diagnostics, the engine's own stdout/stderr excerpts — or the
+   * raw error's text; the engine's diagnostics reach the person reading
+   * them, not a summary that drops them. */
   #surface(error: unknown): void {
+    this.#failureIsFromMutation = true;
     const failure = toMutationFailure(error);
-    this.failure = failure ? failure.message || failure.kind : messageOf(error);
+    if (!failure) {
+      this.failure = messageOf(error);
+      return;
+    }
+    const details = [failure.message || failure.kind];
+    if ("engine_version" in failure && failure.engine_version !== undefined) {
+      details.push(`Engine version: ${failure.engine_version}`);
+    }
+    if ("exit_code" in failure && failure.exit_code !== undefined) {
+      details.push(`Exit code: ${failure.exit_code}`);
+    }
+    if ("diagnostics" in failure && failure.diagnostics !== undefined) {
+      details.push(`Diagnostics: ${failure.diagnostics}`);
+    }
+    if ("stdout_excerpt" in failure && failure.stdout_excerpt !== undefined) {
+      details.push(`Stdout: ${failure.stdout_excerpt}`);
+    }
+    if ("stderr_excerpt" in failure && failure.stderr_excerpt !== undefined) {
+      details.push(`Stderr: ${failure.stderr_excerpt}`);
+    }
+    this.failure = details.join("\n");
   }
 }
 

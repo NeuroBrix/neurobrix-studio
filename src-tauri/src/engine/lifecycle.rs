@@ -32,29 +32,49 @@ const TAIL_LIMIT: usize = 8 * 1024;
 const DRAIN_CHUNK: usize = 1024;
 
 /// A bounded tail of a child's output pipe: drained off-thread so a
-/// chatty daemon can never block on a full pipe.
+/// chatty daemon can never block on a full pipe. Incomplete UTF-8
+/// sequences cross read boundaries — their bytes are held until a later
+/// chunk completes them, so a multibyte character never becomes
+/// replacement characters in the diagnostics.
 fn spawn_drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> Arc<Mutex<String>> {
     let shared = Arc::new(Mutex::new(String::new()));
     let buffer = Arc::clone(&shared);
     tokio::spawn(async move {
+        let mut pending: Vec<u8> = Vec::new();
         let mut chunk = [0u8; DRAIN_CHUNK];
         loop {
             match pipe.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => {
-                    let mut tail = buffer.lock().expect("tail lock");
-                    tail.push_str(&String::from_utf8_lossy(&chunk[..read]));
-                    if tail.len() > TAIL_LIMIT {
-                        // Keep the last TAIL_LIMIT bytes, cut at a char
-                        // boundary so multibyte output is not mangled.
-                        let mut cut = tail.len() - TAIL_LIMIT;
-                        while cut < tail.len() && !tail.is_char_boundary(cut) {
-                            cut += 1;
+                    pending.extend_from_slice(&chunk[..read]);
+                    // Only the complete-UTF-8 prefix is pushed; the tail's
+                    // bytes stay pending for the next chunk to finish.
+                    let complete = std::str::from_utf8(&pending)
+                        .map(|_| pending.len())
+                        .unwrap_or_else(|error| error.valid_up_to());
+                    if complete > 0 {
+                        let text = String::from_utf8(pending.drain(..complete).collect())
+                            .expect("the complete prefix is valid UTF-8");
+                        let mut tail = buffer.lock().expect("tail lock");
+                        tail.push_str(&text);
+                        if tail.len() > TAIL_LIMIT {
+                            // Keep the last TAIL_LIMIT bytes, cut at a char
+                            // boundary so multibyte output is not mangled.
+                            let mut cut = tail.len() - TAIL_LIMIT;
+                            while cut < tail.len() && !tail.is_char_boundary(cut) {
+                                cut += 1;
+                            }
+                            tail.drain(..cut);
                         }
-                        tail.drain(..cut);
                     }
                 }
             }
+        }
+        // The stream ended: an incomplete fragment is kept lossily rather
+        // than discarded — the last thing the engine said matters most.
+        if !pending.is_empty() {
+            let mut tail = buffer.lock().expect("tail lock");
+            tail.push_str(&String::from_utf8_lossy(&pending));
         }
     });
     shared
@@ -236,7 +256,17 @@ pub async fn await_readiness(
         }
         match endpoint.resolve() {
             Ok(address) => match client::connect_and_read_status(&address, timeouts).await {
-                Ok(record) => return ReadinessOutcome::Ready(record),
+                Ok(record) => {
+                    // The child may have died between the last reap and
+                    // this answer — most often because it refused to start
+                    // beside a daemon that took the instance mid-flight
+                    // (the engine's already-running guard): its exit is the
+                    // truth, not a readiness this answerer owns.
+                    if let Some(exit) = child.try_wait() {
+                        return ReadinessOutcome::ChildExited(exit);
+                    }
+                    return ReadinessOutcome::Ready(record);
+                }
                 // Nothing listening yet is the daemon still loading.
                 Err(DaemonCallError::Transport(TransportError::NotListening)) => {}
                 Err(other) => {
@@ -337,7 +367,16 @@ pub async fn stop_owned(
     // The stop dials what the record says right now, not an address
     // resolved before the daemon could have moved.
     let request = match endpoint.resolve() {
-        Ok(address) => client::request_shutdown(&address, timeouts).await,
+        Ok(address) => {
+            // Re-reap immediately before the request: if the child has
+            // already exited, the shutdown has no addressee — a daemon
+            // that took the instance in the gap would be someone else's,
+            // and confirming the files is the whole truth.
+            if child.try_wait().is_some() {
+                return confirm_files(instance_files, config.cleanup_grace).await;
+            }
+            client::request_shutdown(&address, timeouts).await
+        }
         Err(error) => {
             if child.try_wait().is_some() {
                 return confirm_files(instance_files, config.cleanup_grace).await;
@@ -739,6 +778,22 @@ mod tests {
         let _ = std::fs::remove_file(&leftover);
     }
 
+    /// Reap the test child within a deadline, yielding to the runtime
+    /// between attempts so its drain tasks can deliver the final output.
+    #[cfg(unix)]
+    async fn reap_with_deadline(child: &mut dyn OwnedChild) -> Option<ExitSummary> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(exit) = child.try_wait() {
+                return Some(exit);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// Real evidence for the spawner machinery: a real process, real
     /// pipes, real tails — no engine, no model. The drains may lag the
     /// exit by a scheduling beat, so the tails are polled until they
@@ -753,7 +808,9 @@ mod tests {
                 &[],
             )
             .expect("spawn a real test child");
-        let exit = reap_with_deadline(child.as_mut()).expect("the test child exits");
+        let exit = reap_with_deadline(child.as_mut())
+            .await
+            .expect("the test child exits");
         assert_eq!(exit.code, Some(7));
         assert!(
             settled_contains(child.as_ref(), |stdout, stderr| {
@@ -781,7 +838,9 @@ mod tests {
                 &[],
             )
             .expect("spawn a real test child");
-        let exit = reap_with_deadline(child.as_mut()).expect("the test child exits");
+        let exit = reap_with_deadline(child.as_mut())
+            .await
+            .expect("the test child exits");
         assert_eq!(exit.code, Some(0));
         let settled =
             settled_contains(child.as_ref(), |stdout, _| stdout.ends_with("0123456789\n")).await;
@@ -794,17 +853,103 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    fn reap_with_deadline(child: &mut dyn OwnedChild) -> Option<ExitSummary> {
+    /// A reader that emits the given chunks one per read, so a
+    /// multibyte character can be split across them exactly as the test
+    /// arranges.
+    struct SplitChunks(Vec<Vec<u8>>);
+
+    impl tokio::io::AsyncRead for SplitChunks {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let reader = self.get_mut();
+            if reader.0.is_empty() {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            let chunk = reader.0.remove(0);
+            buf.put_slice(&chunk);
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The drained tail settles once every chunk has been consumed and
+    /// the stream's EOF flushed whatever fragment remained.
+    async fn tail_settles_to(tail: &Arc<Mutex<String>>, expected: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(exit) = child.try_wait() {
-                return Some(exit);
+            let text = tail.lock().expect("tail lock").clone();
+            if text == expected {
+                return true;
             }
             if Instant::now() >= deadline {
-                return None;
+                return false;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_multibyte_character_split_across_reads_stays_intact() {
+        // A pipe can deliver the bytes of one character in separate
+        // reads; the drained tail must hold the character, not replacement
+        // characters where it was split.
+        let bytes = "é".as_bytes();
+        let reader = SplitChunks(vec![
+            b"ok ".to_vec(),
+            bytes[..1].to_vec(),
+            bytes[1..].to_vec(),
+            b" done".to_vec(),
+        ]);
+        let tail = spawn_drain(reader);
+        assert!(
+            tail_settles_to(&tail, "ok é done").await,
+            "the tail never settled: {}",
+            tail.lock().expect("tail lock")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_final_fragment_is_kept_lossily() {
+        // The stream ended mid-character: the fragment is kept lossily —
+        // the last thing the engine said matters more than a lost byte.
+        let reader = SplitChunks(vec![b"start ".to_vec(), vec![0xC3]]);
+        let tail = spawn_drain(reader);
+        assert!(
+            tail_settles_to(&tail, "start \u{FFFD}").await,
+            "the tail never flushed its fragment: {}",
+            tail.lock().expect("tail lock")
+        );
+    }
+
+    #[tokio::test]
+    async fn readiness_does_not_claim_a_daemon_the_child_does_not_own() {
+        // Another daemon answers on the instance while the child refuses
+        // to start beside it (the engine's already-running guard): the
+        // child's exit is the truth, not the answerer's readiness.
+        let (endpoint, _) = fake_daemon(envelope_with(status_body())).await;
+        let mut child = FakeChild {
+            exit: Some(ExitSummary {
+                code: Some(1),
+                stdout_excerpt: "[Serve] Daemon already running (PID 4711)".to_owned(),
+                stderr_excerpt: String::new(),
+            }),
+            // Alive for the reap before the probe; the answer's re-reap
+            // finds it exited — the answerer was never ours.
+            exit_after_polls: 1,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        match await_readiness(&endpoint, &mut child, &test_timeouts(), &fast_readiness()).await {
+            ReadinessOutcome::ChildExited(exit) => {
+                assert_eq!(exit.code, Some(1));
+                assert!(
+                    refused_because_already_running(&exit),
+                    "the exit names the already-running refusal: {exit:?}"
+                );
+            }
+            other => panic!("the answerer must not be claimed as ready, got {other:?}"),
         }
     }
 

@@ -63,7 +63,14 @@ where
         return Err(TransportError::MessageTooLarge { declared });
     }
     let mut payload = vec![0u8; declared as usize]; // allocated only after the cap check
-    read_exact_until(stream, &mut payload, deadline).await?;
+                                                    // EOF after a declared nonzero length is a truncated frame — the
+                                                    // daemon began a reply and did not finish it — never a clean close.
+    read_exact_until(stream, &mut payload, deadline)
+        .await
+        .map_err(|error| match error {
+            TransportError::Closed => TransportError::TruncatedFrame,
+            other => other,
+        })?;
     let text = std::str::from_utf8(&payload).map_err(|_| TransportError::InvalidUtf8)?;
     serde_json::from_str(text).map_err(|error| TransportError::InvalidJson(error.to_string()))
 }
@@ -78,6 +85,13 @@ where
     S: AsyncWrite + Unpin,
 {
     let bytes = serde_json::to_vec(payload).expect("JSON values always serialize");
+    // The engine caps messages at 64 MiB on its side too (wire-protocol
+    // §2): a payload over it is refused here, before the frame buffer.
+    if bytes.len() > MAX_MESSAGE_SIZE {
+        return Err(TransportError::MessageTooLarge {
+            declared: bytes.len() as u64,
+        });
+    }
     let len = u32::try_from(bytes.len()).map_err(|_| TransportError::MessageTooLarge {
         declared: bytes.len() as u64,
     })?;
@@ -136,6 +150,13 @@ where
             .await
             .map_err(|_| TransportError::Timeout { operation: "write" })?
             .map_err(|error| TransportError::Io(error.to_string()))?;
+        // An AsyncWrite that accepts no bytes while some remain can only
+        // spin until the deadline; that is a failed write, not a slow one.
+        if n == 0 {
+            return Err(TransportError::Io(
+                "the connection accepted no bytes (write zero)".to_owned(),
+            ));
+        }
         written += n;
     }
     Ok(())
@@ -304,19 +325,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_payload_arriving_in_chunks_is_read_to_exact_length() {
-        // One byte per write: exact-length reading must loop, never trust a
-        // single read to deliver the whole declared length.
-        let (mut reader, mut writer) = tokio::io::duplex(4096);
-        let payload = br#"{"x":1}   "#;
-        writer
-            .write_all(&(payload.len() as u32).to_be_bytes())
-            .await
-            .expect("header");
-        for byte in payload {
-            writer.write_all(&[*byte]).await.expect("payload byte");
-        }
+    async fn a_payload_arriving_one_byte_at_a_time_is_read_to_exact_length() {
+        // A reader that yields exactly one byte per read: exact-length
+        // assembly cannot pass on one lucky coalesced read, whatever the
+        // writer sent.
+        let mut bytes = 10u32.to_be_bytes().to_vec();
+        bytes.extend_from_slice(br#"{"x":1}   "#);
+        let mut reader = OneByteAtATime(bytes);
         assert_eq!(read_frame(&mut reader, TEST_IO).await, Ok(json!({"x": 1})));
+    }
+
+    /// A reader that yields exactly one byte per read, whatever the buffer
+    /// it is handed.
+    struct OneByteAtATime(Vec<u8>);
+
+    impl tokio::io::AsyncRead for OneByteAtATime {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let reader = self.get_mut();
+            if reader.0.is_empty() {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            buf.put_slice(&reader.0[..1]);
+            reader.0.remove(0);
+            std::task::Poll::Ready(Ok(()))
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -345,6 +381,23 @@ mod tests {
             .expect("header");
         writer.write_all(b"abc").await.expect("partial payload");
         drop(writer); // the daemon died mid-frame
+        assert_eq!(
+            read_frame(&mut reader, TEST_IO).await,
+            Err(TransportError::TruncatedFrame)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_header_whose_payload_never_arrives_is_truncated_not_closed() {
+        // The daemon declared a length, then vanished before a single
+        // payload byte: the reply began, so it is a truncated frame — a
+        // clean close is only an end before the header.
+        let (mut reader, mut writer) = tokio::io::duplex(4096);
+        writer
+            .write_all(&10u32.to_be_bytes())
+            .await
+            .expect("header");
+        drop(writer);
         assert_eq!(
             read_frame(&mut reader, TEST_IO).await,
             Err(TransportError::TruncatedFrame)
@@ -401,6 +454,60 @@ mod tests {
             write_frame(&mut writer, &payload, TEST_IO).await,
             Err(TransportError::Timeout { operation: "write" })
         );
+    }
+
+    /// A writer that accepts nothing while bytes remain: returning zero
+    /// forever is a failed write, never a spin until the deadline.
+    struct ZeroWriter;
+
+    impl tokio::io::AsyncWrite for ZeroWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(0))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_accepting_no_bytes_fails_as_a_write_zero() {
+        let mut writer = ZeroWriter;
+        let error = write_frame(&mut writer, &json!({"x": 1}), TEST_IO)
+            .await
+            .expect_err("a zero write is a failure, not a spin");
+        match error {
+            TransportError::Io(detail) => assert!(detail.contains("write zero"), "{detail}"),
+            other => panic!("expected a write-zero failure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outgoing_frame_over_the_cap_is_refused_before_it_is_built() {
+        // The engine caps messages at 64 MiB on its side (wire-protocol
+        // §2); a payload over it is refused here, before the frame buffer.
+        let filler = "x".repeat(MAX_MESSAGE_SIZE + 1);
+        let payload = json!({"filler": filler});
+        let (reader, mut writer) = tokio::io::duplex(64);
+        // The declared size is the serialized JSON's byte length.
+        let declared = serde_json::to_vec(&payload).expect("serializable").len() as u64;
+        assert_eq!(
+            write_frame(&mut writer, &payload, TEST_IO).await,
+            Err(TransportError::MessageTooLarge { declared })
+        );
+        drop((reader, writer));
     }
 
     async fn send_raw_frame(writer: &mut tokio::io::DuplexStream, payload: &[u8]) {

@@ -27,6 +27,16 @@
 <section aria-label="Engine daemon">
   <h2 class="text-lg font-semibold tracking-tight">Engine daemon</h2>
 
+  {#snippet startForm()}
+    <form onsubmit={submitStart}>
+      <label for="daemon-model">Model to serve</label>
+      <input id="daemon-model" bind:value={modelId} disabled={daemon.isMutating} required>
+      <button type="submit" disabled={daemon.isMutating || modelId.trim() === ""}>
+        Start daemon
+      </button>
+    </form>
+  {/snippet}
+
   {#if daemon.status === undefined}
     <p>Reading daemon status…</p>
   {:else if daemon.lifecycle === "ready" && daemon.status.state === "ready"}
@@ -70,13 +80,7 @@
     {:else}
       <p>No daemon is running.</p>
     {/if}
-    <form onsubmit={submitStart}>
-      <label for="daemon-model">Model to serve</label>
-      <input id="daemon-model" bind:value={modelId} disabled={daemon.isMutating} required>
-      <button type="submit" disabled={daemon.isMutating || modelId.trim() === ""}>
-        Start daemon
-      </button>
-    </form>
+    {@render startForm()}
   {:else if daemon.lifecycle === "failed"}
     {#if daemon.status.state === "died"}
       <p>The daemon stopped unexpectedly.</p>
@@ -86,13 +90,19 @@
       {#if daemon.status.diagnostics}
         <pre>{daemon.status.diagnostics}</pre>
       {/if}
+      <!-- The start form returns after a crash: a restart needs no app
+           restart, and the engine is the authority on whether it can. -->
+      {@render startForm()}
     {:else if daemon.status.state === "unavailable" || daemon.status.state === "contract_failure"}
       <p>Daemon problem: {daemon.status.reason}</p>
+      {#if daemon.status.diagnostics}
+        <pre>{daemon.status.diagnostics}</pre>
+      {/if}
     {/if}
     <button type="button" onclick={() => daemon.refresh()}>Check again</button>
   {/if}
 
   {#if daemon.failure}
-    <p role="alert">{daemon.failure}</p>
+    <p role="alert" class="whitespace-pre-wrap">{daemon.failure}</p>
   {/if}
 </section>

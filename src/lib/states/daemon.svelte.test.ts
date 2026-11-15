@@ -105,14 +105,68 @@ describe("DaemonLifecycle", () => {
   });
 
   test("a start rejection surfaces the structured failure, never a retry", async () => {
-    const startCall = vi
-      .fn()
-      .mockRejectedValue({ kind: "conflict", message: "A daemon is already serving." });
+    const startCall = vi.fn().mockRejectedValue({
+      kind: "conflict",
+      message: "A daemon is already serving.",
+      engine_version: "0.6.2",
+    });
     const daemon = new DaemonLifecycle(5_000, vi.fn(), startCall);
     daemon.status = stopped;
     await daemon.start("x");
     expect(daemon.failure).toContain("already serving");
+    expect(daemon.failure).toContain("Engine version: 0.6.2");
     expect(startCall).toHaveBeenCalledTimes(1);
+  });
+
+  test("a structured load failure carries the engine's exit code and diagnostics", async () => {
+    const startCall = vi.fn().mockRejectedValue({
+      kind: "load_failed",
+      message: "stopped before it became ready",
+      exit_code: 1,
+      diagnostics: "RuntimeError: CUDA out of memory",
+    });
+    const daemon = new DaemonLifecycle(5_000, vi.fn(), startCall);
+    daemon.status = stopped;
+    await daemon.start("x");
+    expect(daemon.failure).toContain("Exit code: 1");
+    expect(daemon.failure).toContain("Diagnostics: RuntimeError: CUDA out of memory");
+  });
+
+  test("a mutation failure survives the next successful poll", async () => {
+    // A failed start is the user's information until they act again; the
+    // next poll does not wipe it behind their back.
+    const read = vi.fn().mockResolvedValue(stopped);
+    const startCall = vi
+      .fn()
+      .mockRejectedValue({ kind: "conflict", message: "A daemon is already serving." });
+    const daemon = new DaemonLifecycle(5_000, read, startCall);
+    daemon.status = stopped;
+    await daemon.start("x");
+    expect(daemon.failure).toContain("already serving");
+    await daemon.refresh();
+    expect(daemon.status).toEqual(stopped);
+    expect(daemon.failure).toContain("already serving");
+  });
+
+  test("a read superseded by a stop is discarded, not rendered", async () => {
+    // The poll was in flight when the stop completed: its stale Ready
+    // must not resurrect the stop control over a confirmed Stopped.
+    let resolveRead: ((status: DaemonStatus) => void) | undefined;
+    const read = vi.fn().mockImplementation(
+      () =>
+        new Promise<DaemonStatus>((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const stopCall = vi.fn().mockResolvedValue(stopped);
+    const daemon = new DaemonLifecycle(5_000, read, vi.fn(), stopCall);
+    daemon.status = ready;
+    const inFlight = daemon.refresh();
+    await daemon.stop();
+    expect(daemon.status).toEqual(stopped);
+    resolveRead?.(ready);
+    await inFlight;
+    expect(daemon.status).toEqual(stopped);
   });
 
   test("duplicate submissions are rejected without a second service call", async () => {

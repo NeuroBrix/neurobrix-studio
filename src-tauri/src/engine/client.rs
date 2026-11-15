@@ -1,13 +1,14 @@
 //! Short-lived daemon connections: connect, call `status` (the handshake),
-//! close. The daemon serves ONE connection at a time (server.py binds with
-//! `listen(1)` and a serial accept loop), so Studio never parks a
-//! connection — a status read during another client's generation would
-//! block behind it. Responsive control is Stage 3 engine work; the
-//! limitation is recorded in the docs.
+//! close. Connections are per-call, never parked — a read or a stop opens
+//! its own, and the daemon (which answers control methods while a
+//! generation runs, since the engine's 0.6.x) is never left holding ours.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::net::{TcpStream, UnixStream};
+use std::path::Path;
+use tokio::net::TcpStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 
 use super::endpoint::ConnectAddress;
 use super::transport::{self, EnvelopeBody, TransportError, TransportTimeouts};
@@ -86,8 +87,12 @@ impl From<transport::EnvelopeError> for DaemonCallError {
 }
 
 /// A connection to the daemon's stream. Both socket kinds are Unpin, so
-/// the delegation below needs no pin projection.
+/// the delegation below needs no pin projection. The Unix variant exists
+/// only where the platform serves Unix sockets — the engine reports a
+/// Unix endpoint only on such platforms, and a Windows build never dials
+/// one (see `connect_unix`).
 pub enum DaemonStream {
+    #[cfg(unix)]
     Unix(UnixStream),
     Tcp(TcpStream),
 }
@@ -99,6 +104,7 @@ impl tokio::io::AsyncRead for DaemonStream {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         match self.get_mut() {
+            #[cfg(unix)]
             DaemonStream::Unix(stream) => std::pin::Pin::new(stream).poll_read(cx, buf),
             DaemonStream::Tcp(stream) => std::pin::Pin::new(stream).poll_read(cx, buf),
         }
@@ -112,6 +118,7 @@ impl tokio::io::AsyncWrite for DaemonStream {
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
         match self.get_mut() {
+            #[cfg(unix)]
             DaemonStream::Unix(stream) => std::pin::Pin::new(stream).poll_write(cx, buf),
             DaemonStream::Tcp(stream) => std::pin::Pin::new(stream).poll_write(cx, buf),
         }
@@ -122,6 +129,7 @@ impl tokio::io::AsyncWrite for DaemonStream {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         match self.get_mut() {
+            #[cfg(unix)]
             DaemonStream::Unix(stream) => std::pin::Pin::new(stream).poll_flush(cx),
             DaemonStream::Tcp(stream) => std::pin::Pin::new(stream).poll_flush(cx),
         }
@@ -132,6 +140,7 @@ impl tokio::io::AsyncWrite for DaemonStream {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         match self.get_mut() {
+            #[cfg(unix)]
             DaemonStream::Unix(stream) => std::pin::Pin::new(stream).poll_shutdown(cx),
             DaemonStream::Tcp(stream) => std::pin::Pin::new(stream).poll_shutdown(cx),
         }
@@ -146,34 +155,63 @@ pub async fn connect(
     timeouts: &TransportTimeouts,
 ) -> Result<DaemonStream, TransportError> {
     match address {
-        ConnectAddress::Unix(path) => {
-            match tokio::time::timeout(timeouts.connect, UnixStream::connect(path)).await {
-                Ok(Ok(stream)) => Ok(DaemonStream::Unix(stream)),
-                Ok(Err(error)) => match error.kind() {
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
-                        Err(TransportError::NotListening)
-                    }
-                    _ => Err(TransportError::Connect(error.to_string())),
-                },
-                Err(_) => Err(TransportError::Timeout {
-                    operation: "connect",
-                }),
+        ConnectAddress::Unix(path) => connect_unix(path, timeouts).await,
+        ConnectAddress::Tcp { host, port } => connect_tcp(host, port, timeouts).await,
+    }
+}
+
+/// The Unix connect path, where the platform serves Unix sockets. A
+/// Windows build never dials a Unix endpoint — the engine reports one
+/// only where it serves one — and refusing by name is never a guess.
+#[cfg(unix)]
+async fn connect_unix(
+    path: &Path,
+    timeouts: &TransportTimeouts,
+) -> Result<DaemonStream, TransportError> {
+    match tokio::time::timeout(timeouts.connect, UnixStream::connect(path)).await {
+        Ok(Ok(stream)) => Ok(DaemonStream::Unix(stream)),
+        Ok(Err(error)) => match error.kind() {
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
+                Err(TransportError::NotListening)
             }
-        }
-        ConnectAddress::Tcp { host, port } => {
-            match tokio::time::timeout(timeouts.connect, TcpStream::connect((*host, *port))).await {
-                Ok(Ok(stream)) => Ok(DaemonStream::Tcp(stream)),
-                Ok(Err(error)) => match error.kind() {
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
-                        Err(TransportError::NotListening)
-                    }
-                    _ => Err(TransportError::Connect(error.to_string())),
-                },
-                Err(_) => Err(TransportError::Timeout {
-                    operation: "connect",
-                }),
+            _ => Err(TransportError::Connect(error.to_string())),
+        },
+        Err(_) => Err(TransportError::Timeout {
+            operation: "connect",
+        }),
+    }
+}
+
+/// The platform-independent refusal: reported by name, never guessed
+/// around. Kept separate from the Unix arm so the endpoint contract (which
+/// parses Unix records on every platform) still compiles everywhere.
+#[cfg(not(unix))]
+async fn connect_unix(
+    _path: &Path,
+    _timeouts: &TransportTimeouts,
+) -> Result<DaemonStream, TransportError> {
+    Err(TransportError::Connect(
+        "Unix-domain endpoints are not supported on this platform.".to_owned(),
+    ))
+}
+
+/// The TCP connect path, the Windows transport and a valid one everywhere.
+async fn connect_tcp(
+    host: &std::net::IpAddr,
+    port: &u16,
+    timeouts: &TransportTimeouts,
+) -> Result<DaemonStream, TransportError> {
+    match tokio::time::timeout(timeouts.connect, TcpStream::connect((*host, *port))).await {
+        Ok(Ok(stream)) => Ok(DaemonStream::Tcp(stream)),
+        Ok(Err(error)) => match error.kind() {
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
+                Err(TransportError::NotListening)
             }
-        }
+            _ => Err(TransportError::Connect(error.to_string())),
+        },
+        Err(_) => Err(TransportError::Timeout {
+            operation: "connect",
+        }),
     }
 }
 

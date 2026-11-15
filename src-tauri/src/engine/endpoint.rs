@@ -134,17 +134,15 @@ impl EndpointRecord {
                 port,
                 port_file,
             } => {
-                // A live daemon's record carries the port directly; a down
-                // instance reports null and the port file holds the port
-                // the OS handed the daemon at bind.
-                let port = match port {
-                    Some(port) => *port,
-                    None => {
-                        let Some(file) = port_file else {
-                            return Err(ResolveError::NoDaemon);
-                        };
-                        read_port_file(file)?
-                    }
+                // A named Windows instance's port file is authoritative and
+                // live: the daemon writes the port the OS handed it at bind,
+                // and a later daemon binds a different one — the record's
+                // port is a report of the moment it was read, never an
+                // address to dial later. Where there is no port file (the
+                // default instance's fixed port), the record's port stands.
+                let port = match port_file {
+                    Some(file) => read_port_file(file)?,
+                    None => port.ok_or(ResolveError::NoDaemon)?,
                 };
                 Ok(ConnectAddress::Tcp {
                     host: *address,
@@ -163,7 +161,12 @@ fn read_port_file(file: &Path) -> Result<u16, ResolveError> {
     }
     let unusable = || ResolveError::UnusablePortFile(file.to_string_lossy().into_owned());
     let text = std::fs::read_to_string(file).map_err(|_| unusable())?;
-    text.trim().parse::<u16>().map_err(|_| unusable())
+    // Zero is what the OS hands a daemon at bind, not a dialable port.
+    text.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or_else(unusable)
 }
 
 #[cfg(test)]
@@ -213,9 +216,7 @@ mod tests {
     fn a_named_tcp_instance_reads_its_port_from_the_port_file() {
         let file = temp_port_file("live", "41235\n");
         let record: EndpointRecord = serde_json::from_value(json!({
-            "kind": "tcp",
-            "address": "127.0.0.1",
-            "port": null,
+            "kind": "tcp", "address": "127.0.0.1", "port": null,
             "port_file": file.to_string_lossy()
         }))
         .expect("the engine's named-instance shape parses");
@@ -226,6 +227,41 @@ mod tests {
                 port: 41235
             })
         );
+    }
+
+    #[test]
+    fn a_named_instances_port_file_is_read_fresh_even_when_the_record_carries_a_port() {
+        // The record's port is a report of the moment it was read: a later
+        // daemon binds a different one, and dialing the stale port would
+        // never find it. The port file is the live authority.
+        let file = temp_port_file("fresh", "41235\n");
+        let record: EndpointRecord = serde_json::from_value(json!({
+            "kind": "tcp", "address": "127.0.0.1", "port": 19384,
+            "port_file": file.to_string_lossy()
+        }))
+        .expect("the engine's named-instance shape parses");
+        assert_eq!(
+            record.resolve(),
+            Ok(ConnectAddress::Tcp {
+                host: "127.0.0.1".parse().expect("a valid address"),
+                port: 41235
+            })
+        );
+    }
+
+    #[test]
+    fn a_port_file_naming_zero_is_refused_by_name() {
+        // Zero is what the OS hands a daemon at bind, not a dialable port.
+        let file = temp_port_file("zero", "0\n");
+        let record: EndpointRecord = serde_json::from_value(json!({
+            "kind": "tcp", "address": "127.0.0.1", "port": null,
+            "port_file": file.to_string_lossy()
+        }))
+        .expect("the engine's named-instance shape parses");
+        match record.resolve() {
+            Err(ResolveError::UnusablePortFile(named)) => assert!(named.ends_with(".port")),
+            other => panic!("expected an unusable port file refusal, got {other:?}"),
+        }
     }
 
     #[test]

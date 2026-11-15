@@ -87,7 +87,7 @@ test("an expected death reports the recorded idle timeout", async () => {
   await expect.element(screen.getByText(/after 1800 s idle/)).toBeVisible();
 });
 
-test("a crash renders the failure path with its diagnostics and a retry", async () => {
+test("a crash renders the failure path, its diagnostics, and a restart", async () => {
   const { daemon, read } = scripted({
     state: "died",
     expected: false,
@@ -98,18 +98,47 @@ test("a crash renders the failure path with its diagnostics and a retry", async 
   await expect.element(screen.getByText("The daemon stopped unexpectedly.")).toBeVisible();
   await expect.element(screen.getByText("Exit code 1.")).toBeVisible();
   await expect.element(screen.getByText("RuntimeError: CUDA out of memory")).toBeVisible();
+  // The restart needs no app restart: the start form is back.
+  await expect.element(screen.getByRole("button", { name: "Start daemon" })).toBeVisible();
+  // The retry makes a NEW read — not the mount-time poll.
+  const callsBeforeRetry = read.mock.calls.length;
   await screen.getByRole("button", { name: "Check again" }).click();
-  expect(read).toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(callsBeforeRetry + 1);
 });
 
-test("an unavailable engine renders its reason and a retry", async () => {
+test("an unavailable engine renders its reason, its diagnostics, and a retry", async () => {
   const { daemon } = scripted({
     state: "unavailable",
     reason: "No NeuroBrix engine was found on this computer.",
+    diagnostics: "exit code 2: neurobrix: command not found",
   });
   const screen = await render(DaemonPanel, { daemon });
   await expect.element(screen.getByText(/No NeuroBrix engine was found/)).toBeVisible();
+  await expect.element(screen.getByText(/exit code 2/)).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Check again" })).toBeVisible();
+});
+
+test("a structured mutation failure is announced in full", async () => {
+  const daemon = new DaemonLifecycle(
+    60_000,
+    vi.fn().mockResolvedValue({ state: "stopped", stale_files: false }),
+    vi.fn().mockRejectedValue({
+      kind: "load_failed",
+      message: "stopped before it became ready",
+      exit_code: 1,
+      diagnostics: "RuntimeError: CUDA out of memory",
+    }),
+    vi.fn(),
+  );
+  daemon.status = { state: "stopped", stale_files: false };
+  const screen = await render(DaemonPanel, { daemon });
+  await screen.getByRole("textbox").fill("TinyLlama-1.1B-Chat-v1.0");
+  await screen.getByRole("button", { name: "Start daemon" }).click();
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent(
+      "stopped before it became ready Exit code: 1 Diagnostics: RuntimeError: CUDA out of memory",
+    );
 });
 
 test("the poll failure is announced beside the status", async () => {

@@ -338,18 +338,26 @@ impl DaemonManager {
                 match self.probe_status(&endpoint).await {
                     Ok(record) => {
                         self.flip_starting_to_ready();
-                        self.ready_status(
+                        ready_status(
                             &record,
                             snapshot
                                 .idle_timeout_secs
                                 .unwrap_or(self.config.idle_timeout_secs),
                         )
                     }
-                    Err(_) => starting_status(&snapshot),
+                    // Nothing listening is still loading; a probe that
+                    // FAILED is the daemon answering something Studio must
+                    // refuse — reported, not hidden behind "starting", so
+                    // the panel never shows progress for a refused start.
+                    Err(ProbeError::NotListening) => starting_status(&snapshot),
+                    Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
+                        reason: error.to_string(),
+                        diagnostics: None,
+                    },
                 }
             }
             Phase::Ready => match self.probe_status(&endpoint).await {
-                Ok(record) => self.ready_status(
+                Ok(record) => ready_status(
                     &record,
                     snapshot
                         .idle_timeout_secs
@@ -375,9 +383,27 @@ impl DaemonManager {
             Phase::Stopping => DaemonStatus::Stopping,
             Phase::Idle => match self.probe_status(&endpoint).await {
                 Ok(record) => {
-                    // A new reality supersedes the last death.
-                    self.clear_death();
-                    external_status(&record)
+                    // A start may have committed while the probe was in
+                    // flight: the manager's phase owns the truth, and the
+                    // answering daemon is not reported external in that
+                    // case — the stop control must not vanish behind it.
+                    let status = {
+                        let mut core = self.lock_core();
+                        let status = external_probe_status(
+                            core.phase,
+                            core.child.is_some(),
+                            &core.model,
+                            &record,
+                            core.idle_timeout_secs
+                                .unwrap_or(self.config.idle_timeout_secs),
+                        );
+                        if matches!(status, DaemonStatus::ExternalDaemon { .. }) {
+                            // A new reality supersedes the last death.
+                            core.death = None;
+                        }
+                        status
+                    };
+                    status
                 }
                 Err(ProbeError::NotListening) => {
                     let stale_files = self
@@ -437,10 +463,6 @@ impl DaemonManager {
         }
     }
 
-    fn clear_death(&self) {
-        self.lock_core().death = None;
-    }
-
     async fn probe_status(&self, endpoint: &EndpointRecord) -> Result<StatusRecord, ProbeError> {
         let address = endpoint.resolve().map_err(|error| match error {
             ResolveError::NoDaemon => ProbeError::NotListening,
@@ -456,20 +478,6 @@ impl DaemonManager {
                 }
                 other => ProbeError::Failed(other),
             })
-    }
-
-    fn ready_status(&self, record: &StatusRecord, idle_timeout_secs: u64) -> DaemonStatus {
-        DaemonStatus::Ready {
-            model: record.model.clone(),
-            hardware: record.hardware.clone(),
-            family: record.family.clone(),
-            loaded: record.loaded,
-            mode: record.mode.clone(),
-            warm_serving: record.warm_serving,
-            engine_version: record.engine.clone(),
-            protocol_version: record.protocol,
-            idle_timeout_secs,
-        }
     }
 
     // -----------------------------------------------------------------
@@ -564,7 +572,7 @@ impl DaemonManager {
                 core.child = Some(child);
                 core.phase = Phase::Ready;
                 core.death = None;
-                Ok(self.ready_status(&record, self.config.idle_timeout_secs))
+                Ok(ready_status(&record, self.config.idle_timeout_secs))
             }
             ReadinessOutcome::ChildExited(exit) => {
                 if refused_because_already_running(&exit) {
@@ -625,7 +633,7 @@ impl DaemonManager {
     // Stopping: only a daemon this session owns
 
     pub async fn stop(&self) -> Result<DaemonStatus, MutationFailure> {
-        let mut child = {
+        let (mut child, origin) = {
             let mut core = self.lock_core();
             match core.phase {
                 Phase::Idle => {
@@ -640,8 +648,7 @@ impl DaemonManager {
                     });
                 }
                 Phase::Starting => {
-                    // If it already died, say so; otherwise it is not
-                    // ready to stop.
+                    // If it already died, say so.
                     if let Some(child) = core.child.as_mut() {
                         if let Some(exit) = child.try_wait() {
                             let death = classify_death(exit, core.idle_timeout_secs);
@@ -651,23 +658,38 @@ impl DaemonManager {
                             return Ok(died_status(&death));
                         }
                     }
-                    return Err(MutationFailure::NotReady {
-                        message: "The daemon is still starting and cannot be stopped yet."
-                            .to_owned(),
-                    });
+                    if core.child.is_none() {
+                        // An active start still owns its child: stopping it
+                        // would race the readiness flow that holds it.
+                        return Err(MutationFailure::NotReady {
+                            message: "A daemon start is still in progress on this \
+                                      instance; it cannot be stopped until it finishes."
+                                .to_owned(),
+                        });
+                    }
+                    // A start whose window passed still owns its child:
+                    // attempt the stop anyway — a slow daemon may have bound
+                    // since the last read — and report the refusal honestly
+                    // when nothing answers. Without this, a wedged start
+                    // has no recovery at all.
+                    core.phase = Phase::Stopping;
+                    (core.child.take().expect("checked above"), Phase::Starting)
                 }
                 Phase::Ready => {
                     core.phase = Phase::Stopping;
-                    core.child
-                        .take()
-                        .expect("a ready daemon always has its child handle")
+                    (
+                        core.child
+                            .take()
+                            .expect("a ready daemon always has its child handle"),
+                        Phase::Ready,
+                    )
                 }
             }
         };
         let endpoint = match self.resolve_endpoint().await {
             Ok(endpoint) => endpoint,
             Err(error) => {
-                self.restore_child(child, Phase::Ready);
+                self.restore_child(child, origin);
                 return Err(resolution_to_failure(error));
             }
         };
@@ -691,8 +713,9 @@ impl DaemonManager {
             }
             StopOutcome::Failed { reason } => {
                 // Not stopped: the daemon is still running and still
-                // owned; a stop timeout is never "stopped".
-                self.restore_child(child, Phase::Ready);
+                // owned, back in the phase it was stopped from; a stop
+                // timeout is never "stopped".
+                self.restore_child(child, origin);
                 Err(MutationFailure::StopFailed { message: reason })
             }
         }
@@ -825,6 +848,20 @@ fn starting_status(snapshot: &Snapshot) -> DaemonStatus {
     }
 }
 
+fn ready_status(record: &StatusRecord, idle_timeout_secs: u64) -> DaemonStatus {
+    DaemonStatus::Ready {
+        model: record.model.clone(),
+        hardware: record.hardware.clone(),
+        family: record.family.clone(),
+        loaded: record.loaded,
+        mode: record.mode.clone(),
+        warm_serving: record.warm_serving,
+        engine_version: record.engine.clone(),
+        protocol_version: record.protocol,
+        idle_timeout_secs,
+    }
+}
+
 fn external_status(record: &StatusRecord) -> DaemonStatus {
     DaemonStatus::ExternalDaemon {
         model: record.model.clone(),
@@ -838,12 +875,38 @@ fn external_status(record: &StatusRecord) -> DaemonStatus {
     }
 }
 
+/// Classify a probe that found a live daemon, reconciled with the core:
+/// a mutation that committed while the probe was in flight owns the
+/// truth. Without this, a start racing the probe would see its own daemon
+/// reported external — and the stop control vanish behind it — until the
+/// next poll.
+fn external_probe_status(
+    phase: Phase,
+    has_child: bool,
+    model: &Option<String>,
+    record: &StatusRecord,
+    idle_timeout_secs: u64,
+) -> DaemonStatus {
+    match phase {
+        Phase::Idle if !has_child => external_status(record),
+        Phase::Starting | Phase::Idle => DaemonStatus::Starting {
+            model: model.clone().unwrap_or_default(),
+        },
+        Phase::Ready => ready_status(record, idle_timeout_secs),
+        Phase::Stopping => DaemonStatus::Stopping,
+    }
+}
+
 fn died_status(death: &DeathRecord) -> DaemonStatus {
     DaemonStatus::Died {
         expected: death.expected,
         idle_timeout_secs: death.idle_timeout_secs,
         exit_code: death.exit.code,
-        diagnostics: non_empty_excerpt(&death.exit.stderr_excerpt),
+        // The engine explains some exits on stdout (the ready record's
+        // "failed" line) and some on stderr (a traceback); either is the
+        // user's diagnostic, whichever one carries it.
+        diagnostics: non_empty_excerpt(&death.exit.stderr_excerpt)
+            .or_else(|| non_empty_excerpt(&death.exit.stdout_excerpt)),
     }
 }
 
@@ -1160,7 +1223,10 @@ mod tests {
         manager: Arc<DaemonManager>,
         spawner: &Arc<ScriptedSpawner>,
         port_file: &Path,
-    ) -> (DaemonStatus, Arc<Mutex<Vec<serde_json::Value>>>) {
+    ) -> (
+        Result<DaemonStatus, MutationFailure>,
+        Arc<Mutex<Vec<serde_json::Value>>>,
+    ) {
         let start = tokio::spawn(async move { manager.start(MODEL.to_owned()).await });
         // The probe has passed once the spawn is recorded.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1181,11 +1247,41 @@ mod tests {
             panic!("the fake daemon reports its bound port");
         };
         std::fs::write(port_file, bound_port.to_string()).expect("write the port file");
-        let status = start
-            .await
-            .expect("the start task completes")
-            .expect("the daemon came up and answered the handshake");
-        (status, received)
+        let outcome = start.await.expect("the start task completes");
+        (outcome, received)
+    }
+
+    #[test]
+    fn an_external_probe_reconciles_with_the_phase_after_the_await() {
+        // A start that committed while the probe was in flight owns the
+        // truth: its daemon is never reported external — the stop control
+        // must not vanish behind the race.
+        let record: StatusRecord = serde_json::from_value(status_body()).expect("the fixture");
+        let model = Some(MODEL.to_owned());
+        assert!(matches!(
+            external_probe_status(Phase::Idle, false, &model, &record, 1800),
+            DaemonStatus::ExternalDaemon { .. }
+        ));
+        assert_eq!(
+            external_probe_status(Phase::Starting, false, &model, &record, 1800),
+            DaemonStatus::Starting {
+                model: MODEL.to_owned()
+            }
+        );
+        assert_eq!(
+            external_probe_status(Phase::Idle, true, &model, &record, 1800),
+            DaemonStatus::Starting {
+                model: MODEL.to_owned()
+            }
+        );
+        assert_eq!(
+            external_probe_status(Phase::Stopping, false, &model, &record, 1800),
+            DaemonStatus::Stopping
+        );
+        match external_probe_status(Phase::Ready, true, &model, &record, 1800) {
+            DaemonStatus::Ready { model: m, .. } => assert_eq!(m, MODEL),
+            other => panic!("a ready phase classifies its own daemon, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -1333,6 +1429,7 @@ mod tests {
         ));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        let status = status.expect("the daemon came up and answered the handshake");
         match status {
             DaemonStatus::Ready {
                 model,
@@ -1475,7 +1572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_daemon_answering_what_studio_refuses_stays_owned_and_starting() {
+    async fn a_daemon_answering_what_studio_refuses_is_reported_not_hidden() {
         let mut body = status_body();
         body["protocol"] = json!(2);
         let (endpoint, _) = persistent_fake_daemon(envelope_with(body)).await;
@@ -1485,11 +1582,13 @@ mod tests {
             manager.start(MODEL.to_owned()).await,
             Err(MutationFailure::ContractFailure { .. })
         ));
-        // The refused daemon is still owned, so reads say it is starting
-        // rather than inventing a ready state.
+        // The refused daemon is still owned and starting, and reads say why
+        // — a probe that FAILED is the answer it gave, never "starting".
         match manager.read_status().await {
-            DaemonStatus::Starting { model } => assert_eq!(model, MODEL),
-            other => panic!("expected the refused daemon to stay starting, got {other:?}"),
+            DaemonStatus::ContractFailure { reason, .. } => {
+                assert!(reason.contains("protocol"), "reason: {reason}");
+            }
+            other => panic!("expected the refusal to be reported, got {other:?}"),
         }
     }
 
@@ -1505,6 +1604,7 @@ mod tests {
         let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        let status = status.expect("the daemon came up and answered the handshake");
         assert!(matches!(status, DaemonStatus::Ready { .. }));
         alive.store(false, Ordering::Relaxed); // the daemon crashes
                                                // and its instance files go with it, as the engine's cleanup does
@@ -1546,6 +1646,7 @@ mod tests {
         let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        let status = status.expect("the daemon came up and answered the handshake");
         assert!(matches!(status, DaemonStatus::Ready { .. }));
         alive.store(false, Ordering::Relaxed); // the daemon idles out
         let _ = std::fs::remove_file(&port_file);
@@ -1567,6 +1668,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_owned_daemon_stops_through_the_shutdown_request() {
+        // The full confirmed path with a LIVE child: the daemon is alive
+        // when the stop begins, exits when the engine's shutdown method
+        // reaches it, and its instance file is cleaned — the pre-dead
+        // fixture covers only the exit-first branch of the same flow.
+        let dir = temp_dir();
+        let (endpoint, port_file) = port_file_endpoint(&dir);
+        let (spawner, alive) = ScriptedSpawner::always_alive();
+        let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
+        let (status, received) =
+            start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        let status = status.expect("the daemon came up and answered the handshake");
+        assert!(matches!(status, DaemonStatus::Ready { .. }));
+
+        // A watcher standing in for the daemon's own shutdown handling:
+        // when the engine method is called, the child exits and its
+        // instance file is cleaned, as a real daemon's exit does.
+        let watcher = {
+            let received = Arc::clone(&received);
+            let alive = Arc::clone(&alive);
+            let port_file = port_file.clone();
+            tokio::spawn(async move {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let requests = received.lock().expect("record lock").clone();
+                    if requests
+                        .iter()
+                        .any(|request| request["method"] == "shutdown")
+                    {
+                        alive.store(false, Ordering::Relaxed);
+                        let _ = std::fs::remove_file(&port_file);
+                        return;
+                    }
+                    if Instant::now() >= deadline {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+        };
+
+        assert_eq!(
+            manager.stop().await,
+            Ok(DaemonStatus::Stopped { stale_files: false })
+        );
+        let _ = watcher.await;
+        let requests = received.lock().expect("record lock").clone();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request["method"] == "shutdown"),
+            "the stop used the engine's shutdown method"
+        );
+    }
+
+    #[tokio::test]
     async fn stop_confirms_an_owned_daemon() {
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
@@ -1574,6 +1731,7 @@ mod tests {
         let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        let status = status.expect("the daemon came up and answered the handshake");
         assert!(matches!(status, DaemonStatus::Ready { .. }));
         alive.store(false, Ordering::Relaxed); // it exits when Studio stops it
                                                // and cleans its instance files, as a confirmed stop requires
@@ -1596,6 +1754,7 @@ mod tests {
         let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
         let (status, received) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        let status = status.expect("the daemon came up and answered the handshake");
         assert!(matches!(status, DaemonStatus::Ready { .. }));
         // The child never exits, however long the stop waits.
         match manager.stop().await {
@@ -1620,7 +1779,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopping_a_still_starting_daemon_is_refused() {
+    async fn stopping_a_still_starting_daemon_attempts_the_stop_and_reports_the_refusal() {
+        // Nothing answers on the instance and the child is alive: the stop
+        // is attempted (a slow daemon may have bound), its refusal is
+        // honest, and the child stays owned and starting — not wedged
+        // behind a blanket NotReady.
         let endpoint = dead_endpoint().await;
         let (spawner, _) = ScriptedSpawner::always_alive();
         let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
@@ -1628,10 +1791,64 @@ mod tests {
             manager.start(MODEL.to_owned()).await,
             Err(MutationFailure::ReadinessTimeout { .. })
         ));
+        match manager.stop().await {
+            Err(MutationFailure::StopFailed { message }) => {
+                assert!(
+                    message.contains("shutdown request failed"),
+                    "message: {message}"
+                );
+            }
+            other => panic!("expected the honest refusal, got {other:?}"),
+        }
+        match manager.read_status().await {
+            DaemonStatus::Starting { model } => assert_eq!(model, MODEL),
+            other => panic!("the child stays owned and starting, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_starting_daemon_that_has_bound_sends_the_shutdown() {
+        // The readiness window passed with nothing to dial; the daemon
+        // binds afterwards — the slow-start recovery path: the attempted
+        // stop reaches the engine method.
+        let dir = temp_dir();
+        let (endpoint, port_file) = port_file_endpoint(&dir);
+        let (spawner, alive) = ScriptedSpawner::always_alive();
+        let manager = manager_with(&dir, &endpoint, managed(&spawner));
+        assert!(matches!(
+            manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ReadinessTimeout { .. })
+        ));
+        // The daemon binds late: the port file now names a live one.
+        let (daemon_endpoint, received) =
+            persistent_fake_daemon(envelope_with(status_body())).await;
+        let EndpointRecord::Tcp {
+            port: Some(bound_port),
+            ..
+        } = daemon_endpoint
+        else {
+            panic!("the fake daemon reports its bound port")
+        };
+        std::fs::write(&port_file, bound_port.to_string()).expect("write the port file");
+        // The child stays alive (the fixture's daemon does not die from
+        // the request), so the stop is refused — but the request landed,
+        // and the next read finds the daemon ready.
         assert!(matches!(
             manager.stop().await,
-            Err(MutationFailure::NotReady { .. })
+            Err(MutationFailure::StopFailed { .. })
         ));
+        let requests = received.lock().expect("record lock").clone();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request["method"] == "shutdown"),
+            "the attempted stop reached the engine's shutdown method"
+        );
+        match manager.read_status().await {
+            DaemonStatus::Ready { model, .. } => assert_eq!(model, MODEL),
+            other => panic!("the restored daemon reads ready, got {other:?}"),
+        }
+        assert!(alive.load(Ordering::Relaxed));
     }
 
     #[tokio::test]
