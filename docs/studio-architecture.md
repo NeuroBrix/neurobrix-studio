@@ -1,6 +1,6 @@
-# NeuroBrix Studio v2 — Architecture & Product Plan
+# NeuroBrix Studio — Architecture & Product Plan
 
-_Status: Active direction approved by project owner (2026-11-30). Supersedes the legacy binary-daemon parts of [studio-engine-integration-plan.md](studio-engine-integration-plan.md)._
+_Status: Active direction approved by project owner (2026-11-30), targeting the `0.0.x` alpha series (`0.0.5`+). Supersedes the legacy binary-daemon parts of [studio-engine-integration-plan.md](studio-engine-integration-plan.md)._
 
 ## 1. Product Vision
 

@@ -1,8 +1,8 @@
 use semver::{Version, VersionReq};
 
 /// The tested engine range — the single source of truth (README points
-/// here); changing it is deliberate, never a drive-by. Studio v2 targets
-/// the stable 0.7.x engine series (`neurobrix serve --http`, container v0.2).
+/// here); changing it is deliberate, never a drive-by. NeuroBrix Studio
+/// targets the stable 0.7.x engine series (`neurobrix serve --http`, container v0.2).
 pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.7.0,<0.8";
 
 #[derive(Debug, PartialEq)]
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn versions_outside_the_range_are_incompatible() {
         // Older 0.5.x / 0.6.x series and untested 0.8.x+ releases are outside
-        // the tested Studio v2 contract.
+        // the tested Studio engine contract.
         for version in ["0.5.4", "0.6.16", "0.7.0-rc.1", "0.8.0", "1.0.0"] {
             assert_eq!(
                 check_supported(version),
