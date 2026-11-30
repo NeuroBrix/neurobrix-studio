@@ -17,9 +17,21 @@ use storage::{
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+fn configured_engine_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    let settings = storage::load_settings(&dir);
+    let trimmed = settings.engine_executable_path.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(trimmed))
+    }
+}
+
 #[tauri::command]
-async fn engine_discovery() -> EngineAvailability {
-    tauri::async_runtime::spawn_blocking(engine::discover)
+async fn engine_discovery(app: AppHandle) -> EngineAvailability {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || engine::discover(configured))
         .await
         .unwrap_or_else(|_| EngineAvailability::Unavailable {
             reason: "The engine status check did not complete.".into(),
@@ -35,9 +47,11 @@ async fn serve_status(port: u16, manager: State<'_, ServeManager>) -> Result<Ser
 #[tauri::command]
 async fn serve_start(
     config: ServeStartConfig,
+    app: AppHandle,
     manager: State<'_, ServeManager>,
 ) -> Result<ServeStatus, String> {
-    Ok(manager.start(config).await)
+    let configured = configured_engine_path(&app);
+    Ok(manager.start(config, configured).await)
 }
 
 #[tauri::command]
@@ -46,18 +60,26 @@ fn serve_stop(port: u16, manager: State<'_, ServeManager>) -> ServeStatus {
 }
 
 #[tauri::command]
-async fn catalog_fetch() -> ModelCatalog {
-    engine::catalog::fetch_catalog().await
+async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
+    let configured = configured_engine_path(&app);
+    engine::catalog::fetch_catalog(configured).await
 }
 
 #[tauri::command]
 async fn catalog_import_model(
     slug: String,
     accept_license: bool,
+    app: AppHandle,
     on_event: Channel<ImportProgressEvent>,
 ) -> Result<(), String> {
+    let configured = configured_engine_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        engine::catalog::import_model_blocking(&slug, accept_license, &on_event)
+        engine::catalog::import_model_blocking(
+            &slug,
+            accept_license,
+            configured.as_deref(),
+            &on_event,
+        )
     })
     .await
     .map_err(|e| format!("Import task join error: {e}"))?
@@ -69,14 +91,17 @@ async fn engine_check_release(current_version: Option<String>) -> ReleaseCheck {
 }
 
 #[tauri::command]
-async fn engine_upgrade() -> UpgradeOutcome {
-    tauri::async_runtime::spawn_blocking(engine::catalog::upgrade_engine_blocking)
-        .await
-        .unwrap_or_else(|e| UpgradeOutcome {
-            success: false,
-            message: "Upgrade task failed to complete.".into(),
-            diagnostics: Some(e.to_string()),
-        })
+async fn engine_upgrade(app: AppHandle) -> UpgradeOutcome {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::catalog::upgrade_engine_blocking(configured.as_deref())
+    })
+    .await
+    .unwrap_or_else(|e| UpgradeOutcome {
+        success: false,
+        message: "Upgrade task failed to complete.".into(),
+        diagnostics: Some(e.to_string()),
+    })
 }
 
 #[tauri::command]

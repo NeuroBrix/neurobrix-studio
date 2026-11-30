@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::discovery::EXECUTABLE_NAME;
-use super::process::{EngineLocator, PathEngineLocator};
+use super::process::locate_executable;
 
 pub const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_SERVE_PORT: u16 = 8765;
@@ -201,7 +201,11 @@ impl ServeManager {
     }
 
     /// Start (or switch) a Studio-owned `neurobrix serve --http` process and wait for readiness.
-    pub async fn start(&self, config: ServeStartConfig) -> ServeStatus {
+    pub async fn start(
+        &self,
+        config: ServeStartConfig,
+        configured_path: Option<std::path::PathBuf>,
+    ) -> ServeStatus {
         let args = match Self::build_args(&config) {
             Ok(args) => args,
             Err(reason) => {
@@ -226,10 +230,10 @@ impl ServeManager {
             };
         }
 
-        let locator = PathEngineLocator;
-        let Some(executable) = locator.locate(EXECUTABLE_NAME) else {
+        let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path.as_deref())
+        else {
             return ServeStatus::Failed {
-                reason: "The neurobrix executable was not found in PATH.".into(),
+                reason: "The neurobrix executable was not found in PATH or Settings. Set its path in Settings or install neurobrix.".into(),
                 diagnostics: None,
             };
         };

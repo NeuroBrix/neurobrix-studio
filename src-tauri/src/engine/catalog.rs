@@ -8,7 +8,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 
 use super::discovery::EXECUTABLE_NAME;
-use super::process::{EngineLocator, PathEngineLocator, ProcessRunner, SystemProcessRunner};
+use super::process::{locate_executable, ProcessRunner, SystemProcessRunner};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
 pub const HUB_RELEASE_URL: &str = "https://neurobrix.org/api/release/latest";
@@ -114,9 +114,8 @@ fn parse_size(value: Option<&serde_json::Value>) -> Option<u64> {
 }
 
 /// Query `neurobrix list --json` to discover locally cached `.nbx` containers.
-pub fn list_local_slugs() -> HashSet<String> {
-    let locator = PathEngineLocator;
-    let Some(executable) = locator.locate(EXECUTABLE_NAME) else {
+pub fn list_local_slugs(configured_path: Option<&std::path::Path>) -> HashSet<String> {
+    let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) else {
         return HashSet::new();
     };
     let runner = SystemProcessRunner;
@@ -153,10 +152,11 @@ pub fn parse_local_list_json(stdout: &str) -> HashSet<String> {
 }
 
 /// Fetch the NeuroBrix Hub catalogue and merge it with locally cached models, grouped by family.
-pub async fn fetch_catalog() -> ModelCatalog {
-    let local_slugs = tokio::task::spawn_blocking(list_local_slugs)
-        .await
-        .unwrap_or_default();
+pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> ModelCatalog {
+    let local_slugs =
+        tokio::task::spawn_blocking(move || list_local_slugs(configured_path.as_deref()))
+            .await
+            .unwrap_or_default();
 
     let client = match reqwest::Client::builder()
         .user_agent("neurobrix-studio/0.1")
@@ -315,6 +315,7 @@ fn offline_catalog(local_slugs: HashSet<String>, warning: String) -> ModelCatalo
 pub fn import_model_blocking(
     slug: &str,
     accept_license: bool,
+    configured_path: Option<&std::path::Path>,
     on_event: &Channel<ImportProgressEvent>,
 ) -> Result<(), String> {
     if !accept_license {
@@ -331,9 +332,10 @@ pub fn import_model_blocking(
         return Err("Invalid model identifier.".into());
     }
 
-    let locator = PathEngineLocator;
-    let Some(executable) = locator.locate(EXECUTABLE_NAME) else {
-        return Err("The neurobrix executable was not found in PATH.".into());
+    let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) else {
+        return Err(
+            "The neurobrix executable was not found in PATH or Settings. Set its path in Settings (or install neurobrix) and try again.".into(),
+        );
     };
 
     let _ = on_event.send(ImportProgressEvent::Started {
@@ -497,11 +499,10 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
 
 /// Trigger an engine upgrade strictly through public CLI surfaces (`neurobrix` or `uv tool`).
 /// Studio never addresses the underlying runtime directly from `src/engine/`.
-pub fn upgrade_engine_blocking() -> UpgradeOutcome {
+pub fn upgrade_engine_blocking(configured_path: Option<&std::path::Path>) -> UpgradeOutcome {
     let runner = SystemProcessRunner;
-    let locator = PathEngineLocator;
 
-    if let Some(executable) = locator.locate(EXECUTABLE_NAME) {
+    if let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) {
         if let Ok(out) = runner.run(&executable, &["upgrade"], Duration::from_secs(180)) {
             if out.exit_code == Some(0) {
                 return UpgradeOutcome {

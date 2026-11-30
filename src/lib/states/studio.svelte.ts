@@ -48,6 +48,16 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function applyThemeToDocument(theme: string): void {
+  if (typeof document === "undefined") return;
+  const prefersDark =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const isDark = theme === "dark" || (theme === "system" && prefersDark);
+  document.documentElement.classList.toggle("dark", isDark);
+}
+
 export class StudioState {
   initialized = $state(false);
   settings = $state<StudioSettings>({ ...DEFAULT_SETTINGS });
@@ -111,6 +121,7 @@ export class StudioState {
     const loaded = await loadSettings();
     this.settings = loaded;
     i18n.setLocale(loaded.locale);
+    applyThemeToDocument(loaded.theme);
 
     await Promise.all([
       this.refreshCatalog(),
@@ -124,6 +135,7 @@ export class StudioState {
   async updateSettings(next: StudioSettings): Promise<void> {
     this.settings = { ...next };
     i18n.setLocale(next.locale);
+    applyThemeToDocument(next.theme);
     await saveSettings(this.settings);
   }
 

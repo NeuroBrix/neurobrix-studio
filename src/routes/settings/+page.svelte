@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Globe, RefreshCw, Save } from "@lucide/svelte";
+  import { Globe, Monitor, Moon, RefreshCw, Save, Sun } from "@lucide/svelte";
   import { onMount } from "svelte";
   import AppInformation from "#lib/components/app-information.svelte";
   import EngineStatus from "#lib/components/engine-status.svelte";
@@ -8,7 +8,7 @@
     type EngineAvailability,
     getEngineAvailability,
   } from "#lib/services/engine-discovery.js";
-  import type { StudioSettings } from "#lib/services/studio.js";
+  import type { StudioSettings, StudioTheme } from "#lib/services/studio.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
   let draft = $state<StudioSettings>({ ...studio.settings });
@@ -40,14 +40,63 @@
     await studio.updateSettings(draft);
   }
 
+  async function handleThemeChange(theme: StudioTheme): Promise<void> {
+    draft = { ...draft, theme };
+    await studio.updateSettings(draft);
+  }
+
   async function handleSave(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     await studio.updateSettings(draft);
     savedNotice = true;
+    await Promise.all([refreshEngine(), studio.refreshCatalog()]);
   }
 </script>
 
 <h1 class="text-3xl font-semibold tracking-tight">{i18n.t.settings.title}</h1>
+
+<!-- Appearance / Theme selector (System / Light / Dark) -->
+<section class="max-w-2xl space-y-3 rounded-xl border bg-background p-5">
+  <h2 class="text-lg font-semibold">{i18n.t.settings.appearanceSection}</h2>
+  <fieldset class="space-y-1.5 text-sm">
+    <legend class="font-medium">{i18n.t.settings.themeLabel}</legend>
+    <div class="flex flex-wrap gap-2 pt-1">
+      <button
+        type="button"
+        aria-pressed={draft.theme === "system"}
+        onclick={() => handleThemeChange("system")}
+        class="inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition {draft.theme === 'system'
+          ? 'border-primary bg-primary text-primary-foreground'
+          : 'hover:bg-accent'}"
+      >
+        <Monitor class="size-4" />
+        {i18n.t.settings.themeSystem}
+      </button>
+      <button
+        type="button"
+        aria-pressed={draft.theme === "light"}
+        onclick={() => handleThemeChange("light")}
+        class="inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition {draft.theme === 'light'
+          ? 'border-primary bg-primary text-primary-foreground'
+          : 'hover:bg-accent'}"
+      >
+        <Sun class="size-4" />
+        {i18n.t.settings.themeLight}
+      </button>
+      <button
+        type="button"
+        aria-pressed={draft.theme === "dark"}
+        onclick={() => handleThemeChange("dark")}
+        class="inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition {draft.theme === 'dark'
+          ? 'border-primary bg-primary text-primary-foreground'
+          : 'hover:bg-accent'}"
+      >
+        <Moon class="size-4" />
+        {i18n.t.settings.themeDark}
+      </button>
+    </div>
+  </fieldset>
+</section>
 
 <!-- Language selector (EN / FR / AR RTL / ES) -->
 <section class="max-w-2xl space-y-3 rounded-xl border bg-background p-5">
@@ -130,6 +179,16 @@
 <!-- Engine Flags mapped to neurobrix serve --http -->
 <form onsubmit={handleSave} class="max-w-2xl space-y-4 rounded-xl border bg-background p-5">
   <h2 class="text-lg font-semibold">{i18n.t.settings.engineFlagsSection}</h2>
+
+  <label class="block space-y-1 text-sm">
+    <span class="font-medium">{i18n.t.settings.enginePathLabel}</span>
+    <input
+      type="text"
+      bind:value={draft.engineExecutablePath}
+      placeholder={i18n.t.settings.enginePathPlaceholder}
+      class="block w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+    >
+  </label>
 
   <div class="grid gap-4 md:grid-cols-2">
     <label class="space-y-1 text-sm">

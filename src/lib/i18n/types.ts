@@ -120,10 +120,17 @@ export interface Messages {
   };
   settings: {
     title: string;
+    appearanceSection: string;
+    themeLabel: string;
+    themeSystem: string;
+    themeLight: string;
+    themeDark: string;
     languageSection: string;
     languageLabel: string;
     languageHelp: string;
     engineUpdatesSection: string;
+    enginePathLabel: string;
+    enginePathPlaceholder: string;
     checkUpdates: string;
     upgradeNow: string;
     upToDate: string;

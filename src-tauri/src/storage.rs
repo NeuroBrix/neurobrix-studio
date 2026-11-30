@@ -10,11 +10,21 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_theme() -> String {
+    "system".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSettings {
     /// UI language: "en", "fr", "ar", "es"
     pub locale: String,
+    /// UI color theme: "system", "light", or "dark"
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Optional explicit path to the `neurobrix` executable (empty = auto-detect)
+    #[serde(default)]
+    pub engine_executable_path: String,
     /// Loopback port for `neurobrix serve --http`
     pub serve_port: u16,
     /// Inference engine backend: "triton" (default, zero-Torch) or "pytorch"
@@ -37,6 +47,8 @@ impl Default for StudioSettings {
     fn default() -> Self {
         Self {
             locale: "en".into(),
+            theme: default_theme(),
+            engine_executable_path: String::new(),
             serve_port: 8765,
             backend: "triton".into(),
             device: String::new(),

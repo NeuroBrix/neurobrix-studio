@@ -1,7 +1,11 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
+export type StudioTheme = "system" | "light" | "dark";
+
 export interface StudioSettings {
   locale: string;
+  theme: StudioTheme;
+  engineExecutablePath: string;
   servePort: number;
   backend: string;
   device: string;
@@ -16,6 +20,8 @@ export interface StudioSettings {
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   locale: "en",
+  theme: "system",
+  engineExecutablePath: "",
   servePort: 8765,
   backend: "triton",
   device: "",

@@ -119,15 +119,71 @@ pub trait EngineLocator: Send + Sync {
     fn locate(&self, executable_name: &str) -> Option<PathBuf>;
 }
 
-/// PATH lookup with no hardcoded installation path. The `which` crate
-/// handles platform rules (PATHEXT on Windows, permission bits on Unix).
-/// Stage 7's embedded runtime will add a second locator, not replace this.
-pub struct PathEngineLocator;
+/// PATH lookup with optional user-configured override and standard user-bin
+/// directories (needed when macOS/Windows/Linux desktop launchers do not inherit
+/// shell PATH entries like `~/.local/bin`, `$VIRTUAL_ENV/bin`, or Homebrew).
+pub struct ConfiguredEngineLocator {
+    pub configured_path: Option<PathBuf>,
+}
 
-impl EngineLocator for PathEngineLocator {
+impl EngineLocator for ConfiguredEngineLocator {
     fn locate(&self, executable_name: &str) -> Option<PathBuf> {
-        which::which(executable_name).ok()
+        locate_executable(executable_name, self.configured_path.as_deref())
     }
+}
+
+pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = configured {
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+    }
+
+    if let Ok(found) = which::which(executable_name) {
+        return Some(found);
+    }
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    let bin_subdir = if cfg!(windows) { "Scripts" } else { "bin" };
+
+    for env_key in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
+        if let Some(prefix) = std::env::var_os(env_key) {
+            search_dirs.push(PathBuf::from(prefix).join(bin_subdir));
+        }
+    }
+
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_path = PathBuf::from(home);
+        search_dirs.push(home_path.join(".local").join("bin"));
+        search_dirs.push(home_path.join(".cargo").join("bin"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        search_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        search_dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+
+    let names: Vec<String> = if cfg!(windows) {
+        vec![
+            format!("{executable_name}.exe"),
+            format!("{executable_name}.cmd"),
+            executable_name.to_owned(),
+        ]
+    } else {
+        vec![executable_name.to_owned()]
+    };
+
+    for dir in search_dirs {
+        for name in &names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
 }
 
 #[cfg(all(test, unix))]

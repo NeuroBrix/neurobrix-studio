@@ -47,8 +47,8 @@ pub const DISCOVERY_ARGS: &[&str] = &["info", "--json"];
 pub const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Real wiring for the Tauri command; tests call `discovery::discover` with fakes.
-pub fn discover() -> EngineAvailability {
-    let locator = process::PathEngineLocator;
+pub fn discover(configured_path: Option<std::path::PathBuf>) -> EngineAvailability {
+    let locator = process::ConfiguredEngineLocator { configured_path };
     let runner = process::SystemProcessRunner;
     discovery::discover(&locator, &runner)
 }
