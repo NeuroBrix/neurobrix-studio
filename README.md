@@ -10,9 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://neurobrix.es">Website</a> &nbsp;|&nbsp;
+  <a href="https://neurobrix.org">Website</a> &nbsp;|&nbsp;
   <a href="https://github.com/NeuroBrix/neurobrix">Engine</a> &nbsp;|&nbsp;
-  <a href="https://neurobrix.es/models">Model Hub</a> &nbsp;|&nbsp;
+  <a href="https://neurobrix.org/models">Model Hub</a> &nbsp;|&nbsp;
+  <a href="docs/studio-v2-architecture.md">Architecture</a> &nbsp;|&nbsp;
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
@@ -56,8 +57,8 @@ on Studio.
 
 Each Studio release declares the range of engine versions it has been tested against — a
 range and not a pinned version, so that an engine patch release does not require a Studio
-release. Today's range is `>=0.5.4,<0.6`: `0.5.4` is the first engine that can describe
-itself to a program, so it is the oldest one Studio can talk to at all.
+release. Today's range is `>=0.7.0,<0.8`, targeting the stable `0.7.x` engine series with
+`neurobrix serve --http` (OpenAI-compatible API) and `nbx_container_version: "0.2"`.
 
 Studio and the engine version independently. Studio starting at `0.0.1` while the engine is
 at `0.5.4` is normal and expected; the two numbers are not meant to converge.
