@@ -1,0 +1,514 @@
+import { i18n } from "#lib/i18n/index.svelte.js";
+import {
+  type CatalogModel,
+  type ConversationRecord,
+  type ConversationSummary,
+  cancelInference,
+  checkEngineRelease,
+  DEFAULT_SETTINGS,
+  deleteHistoryItem,
+  fetchCatalog,
+  generateImage,
+  getNibuxStatus,
+  getServeStatus,
+  importHubModel,
+  listHistory,
+  listProjects,
+  loadHistoryItem,
+  loadSettings,
+  type ModelCatalog,
+  type NibuxAvailability,
+  type ProjectMemory,
+  type ProjectRecord,
+  type ReleaseCheck,
+  readProjectMemory,
+  runNibuxTask,
+  type ServeStatus,
+  type StoredMessage,
+  type StudioSettings,
+  saveHistoryItem,
+  saveProject,
+  saveSettings,
+  startServe,
+  stopNibuxTask,
+  stopServe,
+  streamChat,
+  type UpgradeOutcome,
+  upgradeEngine,
+  writeProjectInstructions,
+} from "#lib/services/studio.js";
+
+export interface NibuxLogLine {
+  id: string;
+  stream: "stdout" | "stderr" | "system";
+  text: string;
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export class StudioState {
+  initialized = $state(false);
+  settings = $state<StudioSettings>({ ...DEFAULT_SETTINGS });
+  catalog = $state.raw<ModelCatalog>({
+    families: [],
+    totalModels: 0,
+    installedCount: 0,
+    hubReachable: false,
+  });
+  catalogLoading = $state(false);
+
+  serveStatus = $state.raw<ServeStatus>({ state: "stopped", port: DEFAULT_SETTINGS.servePort });
+  serveStarting = $state(false);
+
+  selectedModel = $state.raw<CatalogModel | null>(null);
+  workspaceMode = $state<"chat" | "code">("chat");
+
+  // Hub download confirmation modal state
+  pendingDownloadModel = $state.raw<CatalogModel | null>(null);
+  downloading = $state(false);
+  downloadLogs = $state<string[]>([]);
+  downloadError = $state<string | null>(null);
+  downloadSuccess = $state(false);
+
+  // Conversation / generation state
+  activeConversationId = $state<string>(makeId("conv"));
+  messages = $state<StoredMessage[]>([]);
+  generating = $state(false);
+  inferenceError = $state<string | null>(null);
+
+  // History & Projects
+  history = $state.raw<ConversationSummary[]>([]);
+  projects = $state.raw<ProjectRecord[]>([]);
+  activeProjectId = $state<string | null>(null);
+  activeProjectMemory = $state.raw<ProjectMemory | null>(null);
+
+  // Release & Updater
+  releaseCheck = $state.raw<ReleaseCheck | null>(null);
+  upgrading = $state(false);
+  upgradeOutcome = $state.raw<UpgradeOutcome | null>(null);
+
+  // nibux (Code tab)
+  nibuxStatus = $state.raw<NibuxAvailability>({ available: false });
+  nibuxTaskId = $state<string | null>(null);
+  nibuxRunning = $state(false);
+  nibuxLogs = $state<NibuxLogLine[]>([]);
+
+  activeBaseUrl = $derived.by(() => {
+    if (
+      this.serveStatus.state === "running_owned" ||
+      this.serveStatus.state === "running_external"
+    ) {
+      return this.serveStatus.baseUrl;
+    }
+    return `http://127.0.0.1:${this.settings.servePort}/v1`;
+  });
+
+  async init(): Promise<void> {
+    if (this.initialized) return;
+    this.initialized = true;
+    const loaded = await loadSettings();
+    this.settings = loaded;
+    i18n.setLocale(loaded.locale);
+
+    await Promise.all([
+      this.refreshCatalog(),
+      this.refreshServeStatus(),
+      this.refreshHistory(),
+      this.refreshProjects(),
+      this.refreshNibuxStatus(),
+    ]);
+  }
+
+  async updateSettings(next: StudioSettings): Promise<void> {
+    this.settings = { ...next };
+    i18n.setLocale(next.locale);
+    await saveSettings(this.settings);
+  }
+
+  async refreshCatalog(): Promise<void> {
+    this.catalogLoading = true;
+    try {
+      this.catalog = await fetchCatalog();
+      if (!this.selectedModel) {
+        for (const group of this.catalog.families) {
+          const firstLocal = group.models.find((m) => m.installed);
+          if (firstLocal) {
+            this.selectedModel = firstLocal;
+            break;
+          }
+        }
+      }
+    } finally {
+      this.catalogLoading = false;
+    }
+  }
+
+  async refreshServeStatus(): Promise<void> {
+    this.serveStatus = await getServeStatus(this.settings.servePort);
+  }
+
+  async refreshHistory(): Promise<void> {
+    this.history = await listHistory();
+  }
+
+  async refreshProjects(): Promise<void> {
+    this.projects = await listProjects();
+  }
+
+  async refreshNibuxStatus(): Promise<void> {
+    this.nibuxStatus = await getNibuxStatus();
+  }
+
+  async selectModel(model: CatalogModel): Promise<void> {
+    if (!model.installed) {
+      this.openDownloadModal(model);
+      return;
+    }
+    this.selectedModel = model;
+    if (model.category === "CODE") {
+      // Coding models stay usable in Chat and seamlessly work in Code tab.
+    }
+    await this.ensureServing(model);
+  }
+
+  async ensureServing(model: CatalogModel): Promise<void> {
+    this.serveStarting = true;
+    this.inferenceError = null;
+    try {
+      const extraArgs = this.settings.extraServeFlags
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      this.serveStatus = await startServe({
+        model: model.slug,
+        port: this.settings.servePort,
+        backend: this.settings.backend,
+        device: this.settings.device || undefined,
+        extraArgs,
+      });
+    } finally {
+      this.serveStarting = false;
+    }
+  }
+
+  async stopDaemon(): Promise<void> {
+    this.serveStatus = await stopServe(this.settings.servePort);
+  }
+
+  openDownloadModal(model: CatalogModel): void {
+    this.pendingDownloadModel = model;
+    this.downloadLogs = [];
+    this.downloadError = null;
+    this.downloadSuccess = false;
+  }
+
+  closeDownloadModal(): void {
+    if (this.downloading) return;
+    this.pendingDownloadModel = null;
+    this.downloadLogs = [];
+    this.downloadError = null;
+    this.downloadSuccess = false;
+  }
+
+  async confirmHubDownload(): Promise<void> {
+    const target = this.pendingDownloadModel;
+    if (!target || this.downloading) return;
+    this.downloading = true;
+    this.downloadError = null;
+    this.downloadSuccess = false;
+    this.downloadLogs = [];
+
+    try {
+      await importHubModel(target.slug, true, (ev) => {
+        if (ev.event === "log") {
+          this.downloadLogs = [...this.downloadLogs.slice(-80), ev.line];
+        } else if (ev.event === "failed") {
+          this.downloadError = ev.reason;
+        } else if (ev.event === "completed") {
+          this.downloadSuccess = true;
+        }
+      });
+      this.downloadSuccess = true;
+      await this.refreshCatalog();
+      const updated = this.catalog.families
+        .flatMap((g) => g.models)
+        .find((m) => m.slug === target.slug);
+      if (updated) {
+        this.selectedModel = updated;
+      }
+    } catch (err: unknown) {
+      this.downloadError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.downloading = false;
+    }
+  }
+
+  newConversation(): void {
+    this.activeConversationId = makeId("conv");
+    this.messages = [];
+    this.inferenceError = null;
+  }
+
+  async openConversation(id: string): Promise<void> {
+    const rec = await loadHistoryItem(id);
+    this.activeConversationId = rec.id;
+    this.messages = rec.messages;
+    this.workspaceMode = rec.mode === "code" ? "code" : "chat";
+    this.activeProjectId = rec.projectId ?? null;
+    const match = this.catalog.families
+      .flatMap((g) => g.models)
+      .find((m) => m.slug === rec.modelSlug);
+    if (match) {
+      this.selectedModel = match;
+    }
+  }
+
+  async removeConversation(id: string): Promise<void> {
+    await deleteHistoryItem(id);
+    if (this.activeConversationId === id) {
+      this.newConversation();
+    }
+    await this.refreshHistory();
+  }
+
+  async persistCurrentConversation(): Promise<void> {
+    if (this.messages.length === 0) return;
+    const firstUser = this.messages.find((m) => m.role === "user");
+    const title = (firstUser?.content ?? "Session").slice(0, 64);
+    const record: ConversationRecord = {
+      id: this.activeConversationId,
+      title,
+      modelSlug: this.selectedModel?.slug ?? "",
+      family: this.selectedModel?.category ?? "LLM",
+      mode: this.workspaceMode,
+      projectId: this.activeProjectId ?? undefined,
+      updatedAt: Date.now(),
+      messages: $state.snapshot(this.messages),
+    };
+    await saveHistoryItem(record);
+    await this.refreshHistory();
+  }
+
+  async sendPrompt(prompt: string): Promise<void> {
+    const trimmed = prompt.trim();
+    if (!trimmed || this.generating) return;
+    if (!this.selectedModel) {
+      this.inferenceError = i18n.t.workspace.noModelSelected;
+      return;
+    }
+
+    if (this.workspaceMode === "code") {
+      await this.launchNibux(trimmed);
+      return;
+    }
+
+    this.inferenceError = null;
+    const userMsg: StoredMessage = {
+      id: makeId("msg"),
+      role: "user",
+      content: trimmed,
+      createdAt: Date.now(),
+    };
+    this.messages = [...this.messages, userMsg];
+    this.generating = true;
+
+    try {
+      if (this.selectedModel.category === "IMAGE") {
+        const media = await generateImage({
+          baseUrl: this.activeBaseUrl,
+          model: this.selectedModel.slug,
+          prompt: trimmed,
+          size: this.settings.imageSize,
+          steps: this.settings.imageSteps,
+        });
+        const assistantMsg: StoredMessage = {
+          id: makeId("msg"),
+          role: "assistant",
+          content: trimmed,
+          mediaDataUrl: media.dataUrl,
+          mediaPath: media.savedPath,
+          mediaMime: media.mimeType,
+          createdAt: Date.now(),
+        };
+        this.messages = [...this.messages, assistantMsg];
+      } else {
+        const assistantId = makeId("msg");
+        const assistantMsg: StoredMessage = {
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          createdAt: Date.now(),
+        };
+        this.messages = [...this.messages, assistantMsg];
+
+        const payloadMessages: { role: string; content: string }[] = [];
+        if (this.activeProjectMemory?.instructionsMarkdown.trim()) {
+          payloadMessages.push({
+            role: "system",
+            content: this.activeProjectMemory.instructionsMarkdown,
+          });
+        }
+        const historySlice = this.selectedModel.conversational
+          ? this.messages.slice(0, -1)
+          : [userMsg];
+        for (const m of historySlice) {
+          payloadMessages.push({ role: m.role, content: m.content });
+        }
+
+        await streamChat(
+          {
+            baseUrl: this.activeBaseUrl,
+            model: this.selectedModel.slug,
+            messages: payloadMessages,
+            temperature: this.settings.temperature,
+            maxTokens: this.settings.maxTokens,
+            topP: this.settings.topP,
+          },
+          (ev) => {
+            if (ev.event === "delta") {
+              this.messages = this.messages.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: m.content + ev.content,
+                      reasoning: ev.reasoning ? (m.reasoning ?? "") + ev.reasoning : m.reasoning,
+                    }
+                  : m,
+              );
+            } else if (ev.event === "error") {
+              this.inferenceError = ev.message;
+            }
+          },
+        );
+      }
+      await this.persistCurrentConversation();
+    } catch (err: unknown) {
+      this.inferenceError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.generating = false;
+    }
+  }
+
+  async stopGeneration(): Promise<void> {
+    if (this.workspaceMode === "code" && this.nibuxTaskId) {
+      await stopNibuxTask(this.nibuxTaskId);
+      this.nibuxRunning = false;
+      return;
+    }
+    await cancelInference();
+    this.generating = false;
+  }
+
+  async selectProject(projectId: string | null): Promise<void> {
+    this.activeProjectId = projectId;
+    if (!projectId) {
+      this.activeProjectMemory = null;
+      return;
+    }
+    this.activeProjectMemory = await readProjectMemory(projectId);
+  }
+
+  async createProject(name: string, rootPath: string): Promise<void> {
+    const id = makeId("proj");
+    this.projects = await saveProject({
+      id,
+      name,
+      rootPath,
+      createdAt: Date.now(),
+    });
+    await this.selectProject(id);
+  }
+
+  async saveActiveProjectMemory(markdown: string): Promise<void> {
+    if (!this.activeProjectId) return;
+    await writeProjectInstructions(this.activeProjectId, markdown);
+    this.activeProjectMemory = await readProjectMemory(this.activeProjectId);
+  }
+
+  async checkUpdates(currentVersion: string | null): Promise<void> {
+    this.releaseCheck = await checkEngineRelease(currentVersion);
+  }
+
+  async runEngineUpgrade(): Promise<void> {
+    if (this.upgrading) return;
+    this.upgrading = true;
+    this.upgradeOutcome = null;
+    try {
+      this.upgradeOutcome = await upgradeEngine();
+    } finally {
+      this.upgrading = false;
+    }
+  }
+
+  async launchNibux(prompt: string): Promise<void> {
+    if (!this.selectedModel) return;
+    const taskId = makeId("nibux");
+    this.nibuxTaskId = taskId;
+    this.nibuxRunning = true;
+    this.nibuxLogs = [
+      ...this.nibuxLogs,
+      {
+        id: makeId("log"),
+        stream: "system",
+        text: `$ nibux exec "${prompt}" --model ${this.selectedModel.slug}`,
+      },
+    ];
+    try {
+      const workingDir = this.activeProjectMemory?.rootPath;
+      await runNibuxTask(
+        {
+          taskId,
+          prompt,
+          baseUrl: this.activeBaseUrl,
+          model: this.selectedModel.slug,
+          workingDir,
+          sandbox: "project",
+          approve: "default",
+        },
+        (ev) => {
+          if (ev.event === "stdout") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs.slice(-500),
+              { id: makeId("log"), stream: "stdout", text: ev.line },
+            ];
+          } else if (ev.event === "stderr") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs.slice(-500),
+              { id: makeId("log"), stream: "stderr", text: ev.line },
+            ];
+          } else if (ev.event === "exited") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs,
+              {
+                id: makeId("log"),
+                stream: "system",
+                text: `[exited: ${ev.exit_code ?? "signal"}]`,
+              },
+            ];
+            this.nibuxRunning = false;
+          } else if (ev.event === "error") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs,
+              { id: makeId("log"), stream: "stderr", text: ev.message },
+            ];
+            this.nibuxRunning = false;
+          }
+        },
+      );
+    } catch (err: unknown) {
+      this.nibuxLogs = [
+        ...this.nibuxLogs,
+        {
+          id: makeId("log"),
+          stream: "stderr",
+          text: err instanceof Error ? err.message : String(err),
+        },
+      ];
+      this.nibuxRunning = false;
+    }
+  }
+}
+
+export const studio = new StudioState();

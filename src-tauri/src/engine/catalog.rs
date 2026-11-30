@@ -1,0 +1,545 @@
+//! Model Hub catalogue, local cache inventory, `neurobrix import` runner, and engine update checker.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tauri::ipc::Channel;
+
+use super::discovery::EXECUTABLE_NAME;
+use super::process::{EngineLocator, PathEngineLocator, ProcessRunner, SystemProcessRunner};
+
+pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
+pub const HUB_RELEASE_URL: &str = "https://neurobrix.org/api/release/latest";
+pub const HUB_REGISTRY_URL: &str = "https://neurobrix.org";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogModel {
+    pub slug: String,
+    pub name: String,
+    pub org: String,
+    pub category: String,
+    pub family: String,
+    pub description: String,
+    pub license: String,
+    pub file_size_bytes: Option<u64>,
+    pub installed: bool,
+    pub conversational: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FamilyGroup {
+    pub id: String,
+    pub models: Vec<CatalogModel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalog {
+    pub families: Vec<FamilyGroup>,
+    pub total_models: usize,
+    pub installed_count: usize,
+    pub hub_reachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ImportProgressEvent {
+    Started { slug: String },
+    Log { line: String },
+    Completed { slug: String },
+    Failed { slug: String, reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseCheck {
+    pub current_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeOutcome {
+    pub success: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HubModelRaw {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    org: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    license: String,
+    #[serde(rename = "fileSize")]
+    file_size: Option<serde_json::Value>,
+    #[serde(default)]
+    metadata: Option<HubModelMetadata>,
+}
+
+#[derive(Deserialize)]
+struct HubModelMetadata {
+    family: Option<String>,
+}
+
+pub fn is_conversational_category(category: &str) -> bool {
+    matches!(
+        category.to_ascii_uppercase().as_str(),
+        "LLM" | "CODE" | "VLM" | "MULTIMODAL" | "AUDIO_LLM"
+    )
+}
+
+fn parse_size(value: Option<&serde_json::Value>) -> Option<u64> {
+    match value {
+        Some(serde_json::Value::Number(n)) => n.as_u64(),
+        Some(serde_json::Value::String(s)) => s.parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// Query `neurobrix list --json` to discover locally cached `.nbx` containers.
+pub fn list_local_slugs() -> HashSet<String> {
+    let locator = PathEngineLocator;
+    let Some(executable) = locator.locate(EXECUTABLE_NAME) else {
+        return HashSet::new();
+    };
+    let runner = SystemProcessRunner;
+    let Ok(outcome) = runner.run(&executable, &["list", "--json"], Duration::from_secs(15)) else {
+        return HashSet::new();
+    };
+    if outcome.exit_code != Some(0) {
+        return HashSet::new();
+    }
+    parse_local_list_json(&outcome.stdout)
+}
+
+pub fn parse_local_list_json(stdout: &str) -> HashSet<String> {
+    let mut slugs = HashSet::new();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout) else {
+        return slugs;
+    };
+    let entries = val
+        .as_array()
+        .or_else(|| val.get("models").and_then(serde_json::Value::as_array));
+    if let Some(items) = entries {
+        for item in items {
+            if let Some(name) = item
+                .get("slug")
+                .or_else(|| item.get("name"))
+                .or_else(|| item.get("id"))
+                .and_then(serde_json::Value::as_str)
+            {
+                slugs.insert(name.to_owned());
+            }
+        }
+    }
+    slugs
+}
+
+/// Fetch the NeuroBrix Hub catalogue and merge it with locally cached models, grouped by family.
+pub async fn fetch_catalog() -> ModelCatalog {
+    let local_slugs = tokio::task::spawn_blocking(list_local_slugs)
+        .await
+        .unwrap_or_default();
+
+    let client = match reqwest::Client::builder()
+        .user_agent("neurobrix-studio/0.1")
+        .timeout(Duration::from_secs(15))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return offline_catalog(local_slugs, format!("HTTP client error: {err}"));
+        }
+    };
+
+    let raw_models: Vec<HubModelRaw> = match client.get(HUB_MODELS_URL).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+            Ok(val) => {
+                let arr = if val.is_array() {
+                    Some(val)
+                } else {
+                    val.get("models").or_else(|| val.get("data")).cloned()
+                };
+                match arr.and_then(|a| serde_json::from_value::<Vec<HubModelRaw>>(a).ok()) {
+                    Some(list) => list,
+                    None => {
+                        return offline_catalog(
+                            local_slugs,
+                            "Unexpected Hub catalogue JSON format.".into(),
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                return offline_catalog(
+                    local_slugs,
+                    format!("Failed to decode Hub response: {err}"),
+                );
+            }
+        },
+        Ok(resp) => {
+            return offline_catalog(local_slugs, format!("Hub returned HTTP {}.", resp.status()));
+        }
+        Err(err) => {
+            return offline_catalog(local_slugs, format!("Unable to reach NeuroBrix Hub: {err}"));
+        }
+    };
+
+    let mut grouped: BTreeMap<String, Vec<CatalogModel>> = BTreeMap::new();
+    let mut seen_slugs = HashSet::new();
+
+    for raw in raw_models {
+        let installed = local_slugs.contains(&raw.slug) || local_slugs.contains(&raw.name);
+        let category = if raw.category.trim().is_empty() {
+            "OTHER".to_owned()
+        } else {
+            raw.category.to_ascii_uppercase()
+        };
+        let family = raw
+            .metadata
+            .and_then(|m| m.family)
+            .unwrap_or_else(|| category.to_ascii_lowercase());
+        seen_slugs.insert(raw.slug.clone());
+
+        let model = CatalogModel {
+            slug: raw.slug,
+            name: raw.name,
+            org: raw.org,
+            conversational: is_conversational_category(&category),
+            category: category.clone(),
+            family,
+            description: raw.description,
+            license: raw.license,
+            file_size_bytes: parse_size(raw.file_size.as_ref()),
+            installed,
+        };
+        grouped.entry(category).or_default().push(model);
+    }
+
+    // Also include any local-only models not present in the Hub list.
+    for slug in &local_slugs {
+        if !seen_slugs.contains(slug) {
+            grouped
+                .entry("LOCAL".to_owned())
+                .or_default()
+                .push(CatalogModel {
+                    slug: slug.clone(),
+                    name: slug.rsplit('/').next().unwrap_or(slug).to_owned(),
+                    org: slug.split('/').next().unwrap_or("local").to_owned(),
+                    category: "LOCAL".to_owned(),
+                    family: "local".to_owned(),
+                    description: "Locally cached container.".into(),
+                    license: String::new(),
+                    file_size_bytes: None,
+                    installed: true,
+                    conversational: true,
+                });
+        }
+    }
+
+    let mut total_models = 0usize;
+    let mut installed_count = 0usize;
+    let families = grouped
+        .into_iter()
+        .map(|(id, mut models)| {
+            models.sort_by(|a, b| b.installed.cmp(&a.installed).then(a.name.cmp(&b.name)));
+            total_models += models.len();
+            installed_count += models.iter().filter(|m| m.installed).count();
+            FamilyGroup { id, models }
+        })
+        .collect();
+
+    ModelCatalog {
+        families,
+        total_models,
+        installed_count,
+        hub_reachable: true,
+        warning: None,
+    }
+}
+
+fn offline_catalog(local_slugs: HashSet<String>, warning: String) -> ModelCatalog {
+    let mut models: Vec<CatalogModel> = local_slugs
+        .into_iter()
+        .map(|slug| CatalogModel {
+            name: slug.rsplit('/').next().unwrap_or(&slug).to_owned(),
+            org: slug.split('/').next().unwrap_or("local").to_owned(),
+            slug,
+            category: "LOCAL".to_owned(),
+            family: "local".to_owned(),
+            description: "Locally cached container (Hub unreachable).".into(),
+            license: String::new(),
+            file_size_bytes: None,
+            installed: true,
+            conversational: true,
+        })
+        .collect();
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    let count = models.len();
+    let families = if models.is_empty() {
+        vec![]
+    } else {
+        vec![FamilyGroup {
+            id: "LOCAL".to_owned(),
+            models,
+        }]
+    };
+    ModelCatalog {
+        families,
+        total_models: count,
+        installed_count: count,
+        hub_reachable: false,
+        warning: Some(warning),
+    }
+}
+
+/// Download and import a model from the NeuroBrix Hub using `neurobrix import`.
+/// Must only be invoked after explicit user confirmation in the UI.
+pub fn import_model_blocking(
+    slug: &str,
+    accept_license: bool,
+    on_event: &Channel<ImportProgressEvent>,
+) -> Result<(), String> {
+    if !accept_license {
+        return Err(
+            "Explicit licence confirmation is required before downloading from the Hub.".into(),
+        );
+    }
+    let trimmed = slug.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
+    {
+        return Err("Invalid model identifier.".into());
+    }
+
+    let locator = PathEngineLocator;
+    let Some(executable) = locator.locate(EXECUTABLE_NAME) else {
+        return Err("The neurobrix executable was not found in PATH.".into());
+    };
+
+    let _ = on_event.send(ImportProgressEvent::Started {
+        slug: trimmed.to_owned(),
+    });
+
+    let mut cmd = Command::new(&executable);
+    cmd.args([
+        "import",
+        "--registry",
+        HUB_REGISTRY_URL,
+        "--accept-license",
+        trimmed,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start import: {e}"))?;
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            let _ = on_event.send(ImportProgressEvent::Log { line });
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for import: {e}"))?;
+
+    if status.success() {
+        let _ = on_event.send(ImportProgressEvent::Completed {
+            slug: trimmed.to_owned(),
+        });
+        Ok(())
+    } else {
+        let reason = format!(
+            "Model import failed (exit code: {}).",
+            status
+                .code()
+                .map_or_else(|| "signal".into(), |c| c.to_string())
+        );
+        let _ = on_event.send(ImportProgressEvent::Failed {
+            slug: trimmed.to_owned(),
+            reason: reason.clone(),
+        });
+        Err(reason)
+    }
+}
+
+/// Compare the locally installed engine version against `https://neurobrix.org/api/release/latest`.
+pub async fn check_latest_release(current_version: Option<String>) -> ReleaseCheck {
+    let client = match reqwest::Client::builder()
+        .user_agent("neurobrix-studio/0.1")
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return ReleaseCheck {
+                current_version,
+                latest_version: None,
+                update_available: false,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+
+    let latest = match client.get(HUB_RELEASE_URL).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+            Ok(val) => val
+                .get("version")
+                .or_else(|| val.get("latest"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            Err(err) => {
+                return ReleaseCheck {
+                    current_version,
+                    latest_version: None,
+                    update_available: false,
+                    error: Some(format!("Invalid release payload: {err}")),
+                };
+            }
+        },
+        Ok(resp) => {
+            return ReleaseCheck {
+                current_version,
+                latest_version: None,
+                update_available: false,
+                error: Some(format!("Release API returned HTTP {}.", resp.status())),
+            };
+        }
+        Err(err) => {
+            return ReleaseCheck {
+                current_version,
+                latest_version: None,
+                update_available: false,
+                error: Some(format!("Could not reach release API: {err}")),
+            };
+        }
+    };
+
+    let update_available = match (&current_version, &latest) {
+        (Some(cur), Some(lat)) => {
+            match (semver::Version::parse(cur), semver::Version::parse(lat)) {
+                (Ok(c), Ok(l)) => l > c,
+                _ => false,
+            }
+        }
+        (None, Some(_)) => true,
+        _ => false,
+    };
+
+    ReleaseCheck {
+        current_version,
+        latest_version: latest,
+        update_available,
+        error: None,
+    }
+}
+
+/// Trigger an engine upgrade strictly through public CLI surfaces (`neurobrix` or `uv tool`).
+/// Studio never addresses the underlying runtime directly from `src/engine/`.
+pub fn upgrade_engine_blocking() -> UpgradeOutcome {
+    let runner = SystemProcessRunner;
+    let locator = PathEngineLocator;
+
+    if let Some(executable) = locator.locate(EXECUTABLE_NAME) {
+        if let Ok(out) = runner.run(&executable, &["upgrade"], Duration::from_secs(180)) {
+            if out.exit_code == Some(0) {
+                return UpgradeOutcome {
+                    success: true,
+                    message: "NeuroBrix engine upgraded via public CLI.".into(),
+                    diagnostics: None,
+                };
+            }
+        }
+    }
+
+    if let Ok(uv_path) = which::which("uv") {
+        match runner.run(
+            &uv_path,
+            &["tool", "upgrade", "neurobrix"],
+            Duration::from_secs(180),
+        ) {
+            Ok(out) if out.exit_code == Some(0) => {
+                return UpgradeOutcome {
+                    success: true,
+                    message: "NeuroBrix engine upgraded via uv tool.".into(),
+                    diagnostics: None,
+                };
+            }
+            Ok(out) => {
+                return UpgradeOutcome {
+                    success: false,
+                    message: "Engine self-upgrade is not supported by this installation yet. Upgrade neurobrix from your package environment and refresh Settings.".into(),
+                    diagnostics: Some(out.stderr),
+                };
+            }
+            Err(_) => {}
+        }
+    }
+
+    UpgradeOutcome {
+        success: false,
+        message: "No supported automated updater (neurobrix upgrade or uv tool) was found in PATH."
+            .into(),
+        diagnostics: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_local_list_schema_array_and_object() {
+        let array_json =
+            r#"[{"slug":"TinyLlama/TinyLlama-1.1B-Chat-v1.0"},{"name":"Qwen/Qwen2.5-Coder-7B"}]"#;
+        let set = parse_local_list_json(array_json);
+        assert!(set.contains("TinyLlama/TinyLlama-1.1B-Chat-v1.0"));
+        assert!(set.contains("Qwen/Qwen2.5-Coder-7B"));
+
+        let obj_json =
+            r#"{"schema":2,"models":[{"name":"xinntao/Real-ESRGAN-RealESRGAN_x4plus"}]}"#;
+        let set2 = parse_local_list_json(obj_json);
+        assert!(set2.contains("xinntao/Real-ESRGAN-RealESRGAN_x4plus"));
+    }
+
+    #[test]
+    fn classifies_conversational_categories() {
+        assert!(is_conversational_category("LLM"));
+        assert!(is_conversational_category("CODE"));
+        assert!(is_conversational_category("VLM"));
+        assert!(!is_conversational_category("IMAGE"));
+        assert!(!is_conversational_category("VIDEO"));
+        assert!(!is_conversational_category("UPSCALER"));
+    }
+}

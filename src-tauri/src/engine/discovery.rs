@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn absent_when_executable_is_not_found() {
-        let runner = runner_with(ok(&info_record("0.5.4")));
+        let runner = runner_with(ok(&info_record("0.7.1")));
         let result = discover(&FixedLocator(None), &runner);
         assert!(matches!(result, EngineAvailability::Absent));
         // The probe must never run when nothing was found.
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn executable_found_runs_probe_on_located_path() {
-        let runner = runner_with(ok(&info_record("0.5.4")));
+        let runner = runner_with(ok(&info_record("0.7.1")));
         let result = discover(&FixedLocator(Some(EXECUTABLE.into())), &runner);
         assert!(matches!(result, EngineAvailability::Compatible { .. }));
         let (program, _) = runner.seen.lock().expect("fake runner lock").clone();
@@ -217,14 +217,14 @@ mod tests {
 
     #[test]
     fn compatible_version_passes_the_reported_payload_through() {
-        let result = discover_with(ok(&info_record("0.5.4")));
+        let result = discover_with(ok(&info_record("0.7.1")));
         match result {
             EngineAvailability::Compatible {
                 engine_version,
                 protocol_version,
                 capabilities,
             } => {
-                assert_eq!(engine_version, "0.5.4");
+                assert_eq!(engine_version, "0.7.1");
                 assert_eq!(protocol_version, Some("1".to_owned()));
                 assert_eq!(
                     capabilities,
@@ -245,13 +245,13 @@ mod tests {
 
     #[test]
     fn incompatible_reports_version_and_supported_range() {
-        let result = discover_with(ok(&info_record("0.7.0")));
+        let result = discover_with(ok(&info_record("0.6.16")));
         match result {
             EngineAvailability::Incompatible {
                 engine_version,
                 supported_range,
             } => {
-                assert_eq!(engine_version, "0.7.0");
+                assert_eq!(engine_version, "0.6.16");
                 assert_eq!(supported_range, SUPPORTED_ENGINE_RANGE);
             }
             other => panic!("expected Incompatible, got {other:?}"),
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn missing_daemon_block_still_reports_compatible() {
         // Windows named instance, no port file: the daemon block becomes one key.
-        let record = r#"{"schema":"neurobrix.info/1","engine":"0.5.4","cache":"/home/user/.neurobrix/cache","store":"/home/user/.neurobrix/store","daemon":"unavailable (no port file)"}"#;
+        let record = r#"{"schema":"neurobrix.info/1","engine":"0.7.1","cache":"/home/user/.neurobrix/cache","store":"/home/user/.neurobrix/store","daemon":"unavailable (no port file)"}"#;
         let result = discover_with(ok(record));
         match result {
             EngineAvailability::Compatible {
@@ -269,7 +269,7 @@ mod tests {
                 protocol_version,
                 capabilities,
             } => {
-                assert_eq!(engine_version, "0.5.4");
+                assert_eq!(engine_version, "0.7.1");
                 assert_eq!(protocol_version, None);
                 assert_eq!(capabilities, None);
             }
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn uses_the_fixed_argument_array_with_no_shell_string() {
-        let runner = runner_with(ok(&info_record("0.5.4")));
+        let runner = runner_with(ok(&info_record("0.7.1")));
         discover(&FixedLocator(Some(EXECUTABLE.into())), &runner);
         let (program, args) = runner.seen.lock().expect("fake runner lock").clone();
         assert_eq!(program.as_deref(), Some(Path::new(EXECUTABLE)));

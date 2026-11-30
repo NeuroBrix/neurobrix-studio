@@ -1,0 +1,296 @@
+//! Typed HTTP/SSE inference client proxying Studio requests to `neurobrix serve --http`.
+//!
+//! Routing inference through Rust avoids webview CORS restrictions across macOS, Linux,
+//! and Windows while supporting explicit cancellation and direct disk saving of media outputs.
+
+use base64::Engine as _;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::ipc::Channel;
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessagePayload {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStreamRequest {
+    pub base_url: String,
+    pub model: String,
+    pub messages: Vec<ChatMessagePayload>,
+    pub temperature: Option<f32>,
+    pub max_tokens: Option<u32>,
+    pub top_p: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Delta {
+        content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+    },
+    Done,
+    Cancelled,
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGenRequest {
+    pub base_url: String,
+    pub model: String,
+    pub prompt: String,
+    pub size: Option<String>,
+    pub steps: Option<u32>,
+    pub seed: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedMedia {
+    pub data_url: String,
+    pub saved_path: String,
+    pub mime_type: String,
+}
+
+#[derive(Default)]
+pub struct InferenceManager {
+    cancel_tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl InferenceManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) -> bool {
+        let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
+        if let Some(tx) = guard.take() {
+            let _ = tx.send(());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn chat_stream(
+        &self,
+        req: ChatStreamRequest,
+        on_event: Channel<StreamEvent>,
+    ) -> Result<(), String> {
+        // Cancel any previous stream cleanly before starting a new one.
+        let _ = self.cancel();
+        let (tx, mut rx) = oneshot::channel::<()>();
+        {
+            let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
+            *guard = Some(tx);
+        }
+
+        let mut body = serde_json::json!({
+            "model": req.model,
+            "messages": req.messages,
+            "stream": true,
+        });
+        if let Some(temp) = req.temperature {
+            body["temperature"] = serde_json::json!(temp);
+        }
+        if let Some(max_t) = req.max_tokens {
+            body["max_tokens"] = serde_json::json!(max_t);
+        }
+        if let Some(top_p) = req.top_p {
+            body["top_p"] = serde_json::json!(top_p);
+        }
+
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let endpoint = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
+        let resp = match client.post(&endpoint).json(&body).send().await {
+            Ok(r) => r,
+            Err(err) => {
+                let msg = format!("Could not reach inference endpoint: {err}");
+                let _ = on_event.send(StreamEvent::Error {
+                    message: msg.clone(),
+                });
+                return Err(msg);
+            }
+        };
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            let msg = format!("Engine returned HTTP {status}: {text}");
+            let _ = on_event.send(StreamEvent::Error {
+                message: msg.clone(),
+            });
+            return Err(msg);
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut buffer = String::new();
+
+        loop {
+            tokio::select! {
+                _ = &mut rx => {
+                    let _ = on_event.send(StreamEvent::Cancelled);
+                    return Ok(());
+                }
+                maybe_chunk = stream.next() => {
+                    match maybe_chunk {
+                        None => {
+                            let _ = on_event.send(StreamEvent::Done);
+                            return Ok(());
+                        }
+                        Some(Err(err)) => {
+                            let msg = format!("Stream interrupted: {err}");
+                            let _ = on_event.send(StreamEvent::Error { message: msg.clone() });
+                            return Err(msg);
+                        }
+                        Some(Ok(bytes)) => {
+                            buffer.push_str(&String::from_utf8_lossy(&bytes));
+                            while let Some(pos) = buffer.find('\n') {
+                                let line = buffer[..pos].trim().to_owned();
+                                buffer.drain(..=pos);
+                                if line.is_empty() || line.starts_with(':') {
+                                    continue;
+                                }
+                                if let Some(data) = line.strip_prefix("data:") {
+                                    let payload = data.trim();
+                                    if payload == "[DONE]" {
+                                        let _ = on_event.send(StreamEvent::Done);
+                                        return Ok(());
+                                    }
+                                    if let Some((content, reasoning)) = parse_sse_delta(payload) {
+                                        let _ = on_event.send(StreamEvent::Delta { content, reasoning });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_sse_delta(payload: &str) -> Option<(String, Option<String>)> {
+    let val: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let delta = val.get("choices")?.get(0)?.get("delta")?;
+    let content = delta
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let reasoning = delta
+        .get("reasoning_content")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if content.is_empty() && reasoning.is_none() {
+        None
+    } else {
+        Some((content, reasoning))
+    }
+}
+
+/// Call `/v1/images/generations` and persist the resulting PNG into `output_dir`.
+pub async fn generate_image(
+    req: ImageGenRequest,
+    output_dir: &Path,
+) -> Result<GeneratedMedia, String> {
+    let mut body = serde_json::json!({
+        "model": req.model,
+        "prompt": req.prompt,
+        "response_format": "b64_json",
+    });
+    if let Some(size) = req.size {
+        body["size"] = serde_json::json!(size);
+    }
+    if let Some(steps) = req.steps {
+        body["num_inference_steps"] = serde_json::json!(steps);
+    }
+    if let Some(seed) = req.seed {
+        body["seed"] = serde_json::json!(seed);
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let endpoint = format!("{}/images/generations", req.base_url.trim_end_matches('/'));
+    let resp = client
+        .post(&endpoint)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Image generation request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("Engine returned HTTP {status}: {text}"));
+    }
+
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to decode image response: {e}"))?;
+    let b64 = val
+        .get("data")
+        .and_then(|d| d.get(0))
+        .and_then(|item| item.get("b64_json"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Engine response did not include base64 image data.".to_owned())?;
+
+    let raw_bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("Invalid base64 image payload: {e}"))?;
+
+    std::fs::create_dir_all(output_dir)
+        .map_err(|e| format!("Could not create outputs dir: {e}"))?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let file_path = output_dir.join(format!("image_{ts}.png"));
+    std::fs::write(&file_path, &raw_bytes)
+        .map_err(|e| format!("Could not write generated image: {e}"))?;
+
+    Ok(GeneratedMedia {
+        data_url: format!("data:image/png;base64,{b64}"),
+        saved_path: file_path.to_string_lossy().into_owned(),
+        mime_type: "image/png".to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_openai_sse_content_and_reasoning() {
+        let chunk = r#"{"choices":[{"delta":{"content":"Hello","reasoning_content":"Thinking"}}]}"#;
+        let parsed = parse_sse_delta(chunk).expect("valid delta");
+        assert_eq!(parsed.0, "Hello");
+        assert_eq!(parsed.1.as_deref(), Some("Thinking"));
+    }
+
+    #[test]
+    fn ignores_empty_deltas() {
+        let chunk = r#"{"choices":[{"delta":{}}]}"#;
+        assert!(parse_sse_delta(chunk).is_none());
+    }
+}

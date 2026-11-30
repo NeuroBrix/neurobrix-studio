@@ -1,5 +1,9 @@
+pub mod catalog;
 pub mod discovery;
+pub mod inference;
+pub mod nibux;
 pub mod process;
+pub mod serve;
 pub mod version;
 
 use serde::Serialize;

@@ -1,0 +1,343 @@
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+
+export interface StudioSettings {
+  locale: string;
+  servePort: number;
+  backend: string;
+  device: string;
+  temperature: number;
+  maxTokens: number;
+  topP: number;
+  imageSteps: number;
+  imageSize: string;
+  autoCheckUpdates: boolean;
+  extraServeFlags: string;
+}
+
+export const DEFAULT_SETTINGS: StudioSettings = {
+  locale: "en",
+  servePort: 8765,
+  backend: "triton",
+  device: "",
+  temperature: 0.7,
+  maxTokens: 2048,
+  topP: 0.95,
+  imageSteps: 20,
+  imageSize: "1024x1024",
+  autoCheckUpdates: true,
+  extraServeFlags: "",
+};
+
+export interface CatalogModel {
+  slug: string;
+  name: string;
+  org: string;
+  category: string;
+  family: string;
+  description: string;
+  license: string;
+  fileSizeBytes: number | null;
+  installed: boolean;
+  conversational: boolean;
+}
+
+export interface FamilyGroup {
+  id: string;
+  models: CatalogModel[];
+}
+
+export interface ModelCatalog {
+  families: FamilyGroup[];
+  totalModels: number;
+  installedCount: number;
+  hubReachable: boolean;
+  warning?: string;
+}
+
+export type ServeStatus =
+  | { state: "stopped"; port: number }
+  | { state: "running_owned"; model: string; baseUrl: string; port: number }
+  | { state: "running_external"; models: string[]; baseUrl: string; port: number }
+  | { state: "failed"; reason: string; diagnostics?: string };
+
+export interface ReleaseCheck {
+  currentVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  error?: string;
+}
+
+export interface UpgradeOutcome {
+  success: boolean;
+  message: string;
+  diagnostics?: string;
+}
+
+export interface StoredMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  reasoning?: string;
+  mediaDataUrl?: string;
+  mediaPath?: string;
+  mediaMime?: string;
+  createdAt: number;
+}
+
+export interface ConversationRecord {
+  id: string;
+  title: string;
+  modelSlug: string;
+  family: string;
+  mode: "chat" | "code";
+  projectId?: string;
+  updatedAt: number;
+  messages: StoredMessage[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  modelSlug: string;
+  family: string;
+  mode: string;
+  projectId?: string;
+  updatedAt: number;
+  messageCount: number;
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  rootPath: string;
+  createdAt: number;
+}
+
+export interface MemoryFileEntry {
+  name: string;
+  content: string;
+}
+
+export interface ProjectMemory {
+  projectId: string;
+  rootPath: string;
+  instructionsMarkdown: string;
+  memoryFiles: MemoryFileEntry[];
+}
+
+export interface NibuxAvailability {
+  available: boolean;
+  executablePath?: string;
+}
+
+export type StreamEvent =
+  | { event: "delta"; content: string; reasoning?: string }
+  | { event: "done" }
+  | { event: "cancelled" }
+  | { event: "error"; message: string };
+
+export type ImportProgressEvent =
+  | { event: "started"; slug: string }
+  | { event: "log"; line: string }
+  | { event: "completed"; slug: string }
+  | { event: "failed"; slug: string; reason: string };
+
+export type NibuxStreamEvent =
+  | { event: "started"; task_id: string }
+  | { event: "stdout"; task_id: string; line: string }
+  | { event: "stderr"; task_id: string; line: string }
+  | { event: "exited"; task_id: string; exit_code: number | null }
+  | { event: "error"; task_id: string; message: string };
+
+export interface GeneratedMedia {
+  dataUrl: string;
+  savedPath: string;
+  mimeType: string;
+}
+
+export function isNativeRuntime(): boolean {
+  return isTauri();
+}
+
+export async function loadSettings(): Promise<StudioSettings> {
+  if (!isTauri()) return { ...DEFAULT_SETTINGS };
+  return invoke<StudioSettings>("settings_load");
+}
+
+export async function saveSettings(settings: StudioSettings): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("settings_save", { settings });
+}
+
+export async function fetchCatalog(): Promise<ModelCatalog> {
+  if (!isTauri()) {
+    return {
+      families: [],
+      totalModels: 0,
+      installedCount: 0,
+      hubReachable: false,
+      warning: "Native Tauri runtime required to inspect local cache and Hub.",
+    };
+  }
+  return invoke<ModelCatalog>("catalog_fetch");
+}
+
+export async function importHubModel(
+  slug: string,
+  acceptLicense: boolean,
+  onProgress: (ev: ImportProgressEvent) => void,
+): Promise<void> {
+  if (!isTauri()) throw new Error("Native Tauri runtime required to import models.");
+  const channel = new Channel<ImportProgressEvent>();
+  channel.onmessage = onProgress;
+  await invoke("catalog_import_model", { slug, acceptLicense, onEvent: channel });
+}
+
+export async function getServeStatus(port: number): Promise<ServeStatus> {
+  if (!isTauri()) return { state: "stopped", port };
+  return invoke<ServeStatus>("serve_status", { port });
+}
+
+export async function startServe(config: {
+  model: string;
+  port: number;
+  backend?: string;
+  device?: string;
+  extraArgs?: string[];
+}): Promise<ServeStatus> {
+  if (!isTauri()) {
+    return { state: "failed", reason: "Native Tauri runtime required to start the engine." };
+  }
+  return invoke<ServeStatus>("serve_start", { config });
+}
+
+export async function stopServe(port: number): Promise<ServeStatus> {
+  if (!isTauri()) return { state: "stopped", port };
+  return invoke<ServeStatus>("serve_stop", { port });
+}
+
+export async function checkEngineRelease(currentVersion: string | null): Promise<ReleaseCheck> {
+  if (!isTauri()) {
+    return { currentVersion, latestVersion: null, updateAvailable: false };
+  }
+  return invoke<ReleaseCheck>("engine_check_release", { currentVersion });
+}
+
+export async function upgradeEngine(): Promise<UpgradeOutcome> {
+  if (!isTauri()) {
+    return { success: false, message: "Native Tauri runtime required." };
+  }
+  return invoke<UpgradeOutcome>("engine_upgrade");
+}
+
+export async function streamChat(
+  request: {
+    baseUrl: string;
+    model: string;
+    messages: { role: string; content: string }[];
+    temperature?: number;
+    maxTokens?: number;
+    topP?: number;
+  },
+  onEvent: (ev: StreamEvent) => void,
+): Promise<void> {
+  if (!isTauri()) throw new Error("Native Tauri runtime required for inference.");
+  const channel = new Channel<StreamEvent>();
+  channel.onmessage = onEvent;
+  await invoke("inference_chat_stream", { request, onEvent: channel });
+}
+
+export async function cancelInference(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("inference_cancel");
+}
+
+export async function generateImage(request: {
+  baseUrl: string;
+  model: string;
+  prompt: string;
+  size?: string;
+  steps?: number;
+  seed?: number;
+}): Promise<GeneratedMedia> {
+  if (!isTauri()) throw new Error("Native Tauri runtime required for image generation.");
+  return invoke<GeneratedMedia>("inference_generate_image", { request });
+}
+
+export async function listHistory(): Promise<ConversationSummary[]> {
+  if (!isTauri()) return [];
+  return invoke<ConversationSummary[]>("history_list");
+}
+
+export async function loadHistoryItem(id: string): Promise<ConversationRecord> {
+  return invoke<ConversationRecord>("history_load", { id });
+}
+
+export async function saveHistoryItem(record: ConversationRecord): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("history_save", { record });
+}
+
+export async function deleteHistoryItem(id: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("history_delete", { id });
+}
+
+export async function listProjects(): Promise<ProjectRecord[]> {
+  if (!isTauri()) return [];
+  return invoke<ProjectRecord[]>("projects_list");
+}
+
+export async function saveProject(project: ProjectRecord): Promise<ProjectRecord[]> {
+  if (!isTauri()) return [];
+  return invoke<ProjectRecord[]>("projects_save", { project });
+}
+
+export async function readProjectMemory(projectId: string): Promise<ProjectMemory> {
+  return invoke<ProjectMemory>("projects_read_memory", { projectId });
+}
+
+export async function writeProjectInstructions(projectId: string, markdown: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("projects_write_instructions", { projectId, markdown });
+}
+
+export async function getNibuxStatus(): Promise<NibuxAvailability> {
+  if (!isTauri()) return { available: false };
+  return invoke<NibuxAvailability>("nibux_status");
+}
+
+export async function runNibuxTask(
+  request: {
+    taskId: string;
+    prompt: string;
+    baseUrl: string;
+    model: string;
+    workingDir?: string;
+    sandbox?: string;
+    approve?: string;
+  },
+  onEvent: (ev: NibuxStreamEvent) => void,
+): Promise<void> {
+  if (!isTauri()) throw new Error("Native Tauri runtime required to run nibux.");
+  const channel = new Channel<NibuxStreamEvent>();
+  channel.onmessage = onEvent;
+  await invoke("nibux_run", { request, onEvent: channel });
+}
+
+export async function stopNibuxTask(taskId: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("nibux_stop", { taskId });
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}

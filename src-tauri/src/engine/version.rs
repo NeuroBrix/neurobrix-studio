@@ -1,10 +1,9 @@
 use semver::{Version, VersionReq};
 
 /// The tested engine range — the single source of truth (README points
-/// here); changing it is deliberate, never a drive-by. The floor is
-/// 0.5.4, the first engine that answers `neurobrix info --json`;
-/// 0.5.3 cannot be probed at all.
-pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.5.4,<0.6";
+/// here); changing it is deliberate, never a drive-by. Studio v2 targets
+/// the stable 0.7.x engine series (`neurobrix serve --http`, container v0.2).
+pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.7.0,<0.8";
 
 #[derive(Debug, PartialEq)]
 pub enum VersionCheck {
@@ -36,7 +35,7 @@ mod tests {
 
     #[test]
     fn versions_inside_the_range_are_compatible() {
-        for version in ["0.5.4", "0.5.5"] {
+        for version in ["0.7.0", "0.7.1", "0.7.9"] {
             assert_eq!(
                 check_supported(version),
                 Ok(VersionCheck::Compatible),
@@ -47,10 +46,9 @@ mod tests {
 
     #[test]
     fn versions_outside_the_range_are_incompatible() {
-        // 0.5.3 predates `info --json`; it cannot answer discovery.
-        // Pre-releases of an out-of-range version are excluded too: an
-        // untested 0.6.0 candidate is not a tested engine.
-        for version in ["0.5.2", "0.5.3", "0.6.0", "0.6.0-rc.1", "1.0.0"] {
+        // Older 0.5.x / 0.6.x series and untested 0.8.x+ releases are outside
+        // the tested Studio v2 contract.
+        for version in ["0.5.4", "0.6.16", "0.7.0-rc.1", "0.8.0", "1.0.0"] {
             assert_eq!(
                 check_supported(version),
                 Ok(VersionCheck::Incompatible),
