@@ -293,7 +293,7 @@ export class StudioState {
 
   async sendPrompt(prompt: string): Promise<void> {
     const trimmed = prompt.trim();
-    if (!trimmed || this.generating) return;
+    if (!trimmed || this.generating || this.nibuxRunning) return;
     if (!this.selectedModel) {
       this.inferenceError = i18n.t.workspace.noModelSelected;
       return;

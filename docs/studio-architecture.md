@@ -54,7 +54,7 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
 
 ### 3.4 History, Projects & File-Based Memory
 - **Conversation & generation history**: stored locally on disk (managed by Rust under `appDataDir`) with search, reload, export, and deletion.
-- **Projects & shared file memory**: each Project maps to a workspace directory containing `NEUROBRIX.md` and `.nibux/memory/*.md` — the exact same convention used by `nibux`, so project memory is natively shared between `Chat` and `Code` modes.
+- **Projects & shared file memory**: each Project maps to a workspace directory containing `nibux.md` and `.nibux/memory/*.md` — the exact same convention used by `nibux`, so project memory is natively shared between `Chat` and `Code` modes.
 
 ### 3.5 Dynamic Settings & Engine Auto-Update
 - **Language selector**: `en`, `fr`, `ar` (RTL), `es`.

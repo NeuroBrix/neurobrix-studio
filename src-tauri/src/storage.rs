@@ -3,7 +3,7 @@
 //! Stores:
 //! - Application settings & engine flag defaults (`settings.json`)
 //! - Conversation / generation history (`conversations/*.json`)
-//! - Projects & shared file-based memory (`projects.json`, `<root>/NEUROBRIX.md`,
+//! - Projects & shared file-based memory (`projects.json`, `<root>/nibux.md`,
 //!   `<root>/.nibux/memory/*.md`) — natively compatible with `nibux` (NBX Code).
 
 use serde::{Deserialize, Serialize};
@@ -208,12 +208,14 @@ pub fn delete_conversation(app_data_dir: &Path, id: &str) -> Result<(), String> 
     Ok(())
 }
 
-pub fn list_projects(app_data_dir: &Path) -> Vec<ProjectRecord> {
+pub fn list_projects(app_data_dir: &Path) -> Result<Vec<ProjectRecord>, String> {
     let path = app_data_dir.join("projects.json");
-    match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => vec![],
+    if !path.exists() {
+        return Ok(vec![]);
     }
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("Could not read projects.json: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("Corrupt projects.json: {e}"))
 }
 
 pub fn save_project(
@@ -224,6 +226,7 @@ pub fn save_project(
     if project.name.trim().is_empty() {
         return Err("Project name must not be empty.".into());
     }
+    let mut projects = list_projects(app_data_dir)?;
     let root = if project.root_path.trim().is_empty() {
         app_data_dir.join("projects").join(&safe_id)
     } else {
@@ -231,17 +234,16 @@ pub fn save_project(
     };
     fs::create_dir_all(root.join(".nibux").join("memory"))
         .map_err(|e| format!("Could not initialize project memory directory: {e}"))?;
-    let instructions_path = root.join("NEUROBRIX.md");
+    let instructions_path = root.join("nibux.md");
     if !instructions_path.exists() {
         let initial = format!(
             "# {}\n\nProject instructions and shared memory for NeuroBrix Studio and nibux.\n",
             project.name.trim()
         );
         fs::write(&instructions_path, initial)
-            .map_err(|e| format!("Could not create NEUROBRIX.md: {e}"))?;
+            .map_err(|e| format!("Could not create nibux.md: {e}"))?;
     }
 
-    let mut projects = list_projects(app_data_dir);
     let record = ProjectRecord {
         id: safe_id.clone(),
         name: project.name.trim().to_owned(),
@@ -262,13 +264,13 @@ pub fn save_project(
 }
 
 pub fn read_project_memory(app_data_dir: &Path, project_id: &str) -> Result<ProjectMemory, String> {
-    let projects = list_projects(app_data_dir);
+    let projects = list_projects(app_data_dir)?;
     let project = projects
         .into_iter()
         .find(|p| p.id == project_id)
         .ok_or_else(|| "Project not found.".to_owned())?;
     let root = PathBuf::from(&project.root_path);
-    let instructions_markdown = fs::read_to_string(root.join("NEUROBRIX.md")).unwrap_or_default();
+    let instructions_markdown = fs::read_to_string(root.join("nibux.md")).unwrap_or_default();
 
     let mut memory_files = Vec::new();
     let mem_dir = root.join(".nibux").join("memory");
@@ -303,15 +305,14 @@ pub fn write_project_instructions(
     project_id: &str,
     markdown: &str,
 ) -> Result<(), String> {
-    let projects = list_projects(app_data_dir);
+    let projects = list_projects(app_data_dir)?;
     let project = projects
         .into_iter()
         .find(|p| p.id == project_id)
         .ok_or_else(|| "Project not found.".to_owned())?;
     let root = PathBuf::from(&project.root_path);
     fs::create_dir_all(&root).map_err(|e| format!("Could not create project dir: {e}"))?;
-    fs::write(root.join("NEUROBRIX.md"), markdown)
-        .map_err(|e| format!("Could not save NEUROBRIX.md: {e}"))
+    fs::write(root.join("nibux.md"), markdown).map_err(|e| format!("Could not save nibux.md: {e}"))
 }
 
 #[cfg(test)]
@@ -368,7 +369,32 @@ mod tests {
     }
 
     #[test]
-    fn project_memory_creates_neurobrix_md() {
+    fn corrupt_projects_json_returns_error_and_blocks_overwrite() {
+        let dir = unique_temp_dir("corrupt_proj");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("projects.json"), "{not valid json").expect("write corrupt");
+
+        assert!(list_projects(&dir).is_err());
+        assert!(save_project(
+            &dir,
+            ProjectRecord {
+                id: "p1".into(),
+                name: "Test".into(),
+                root_path: String::new(),
+                created_at: 1,
+            }
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("projects.json")).expect("still intact"),
+            "{not valid json"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_memory_creates_nibux_md() {
         let dir = unique_temp_dir("proj");
         let _ = fs::remove_dir_all(&dir);
 

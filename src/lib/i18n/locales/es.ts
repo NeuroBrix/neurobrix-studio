@@ -43,9 +43,9 @@ export const es: Messages = {
     nibuxIdle: "Listo",
     projectLabel: "Proyecto",
     noProject: "Sin proyecto",
-    editMemory: "Memoria del proyecto (NEUROBRIX.md)",
+    editMemory: "Memoria del proyecto (nibux.md)",
     saveMemory: "Guardar memoria",
-    memorySaved: "Guardado en NEUROBRIX.md",
+    memorySaved: "Guardado en nibux.md",
   },
   hubModal: {
     title: "Descargar modelo desde NeuroBrix Hub",
@@ -87,7 +87,7 @@ export const es: Messages = {
     downloadAction: "Descargar",
   },
   history: {
-    title: "Historial y Proyectos",
+    title: "Historial",
     subtitle: "Conversaciones guardadas en disco y memoria de proyectos compartida con nibux.",
     empty: "Aún no hay sesiones guardadas.",
     open: "Abrir",

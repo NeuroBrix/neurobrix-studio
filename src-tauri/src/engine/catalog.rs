@@ -363,12 +363,37 @@ pub fn import_model_blocking(
         .spawn()
         .map_err(|e| format!("Failed to start import: {e}"))?;
 
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            let _ = on_event.send(ImportProgressEvent::Log { line });
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let out_ch = on_event.clone();
+    let out_handle = std::thread::spawn(move || {
+        if let Some(pipe) = stdout_pipe {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                let _ = out_ch.send(ImportProgressEvent::Log { line });
+            }
         }
-    }
+    });
+
+    let err_ch = on_event.clone();
+    let err_handle = std::thread::spawn(move || {
+        let mut last_lines: Vec<String> = Vec::new();
+        if let Some(pipe) = stderr_pipe {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                let _ = err_ch.send(ImportProgressEvent::Log { line: line.clone() });
+                if last_lines.len() >= 10 {
+                    last_lines.remove(0);
+                }
+                last_lines.push(line);
+            }
+        }
+        last_lines
+    });
+
+    let _ = out_handle.join();
+    let stderr_tail = err_handle.join().unwrap_or_default();
 
     let status = child
         .wait()
@@ -380,8 +405,13 @@ pub fn import_model_blocking(
         });
         Ok(())
     } else {
+        let detail = if stderr_tail.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", stderr_tail.join(" | "))
+        };
         let reason = format!(
-            "Model import failed (exit code: {}).",
+            "Model import failed (exit code: {}){detail}",
             status
                 .code()
                 .map_or_else(|| "signal".into(), |c| c.to_string())

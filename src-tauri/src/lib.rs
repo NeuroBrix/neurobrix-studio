@@ -166,7 +166,7 @@ fn projects_list(app: AppHandle) -> Result<Vec<ProjectRecord>, String> {
         .path()
         .app_data_dir()
         .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
-    Ok(storage::list_projects(&dir))
+    storage::list_projects(&dir)
 }
 
 #[tauri::command]

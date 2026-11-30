@@ -88,10 +88,11 @@ impl ServeManager {
             "serve".to_owned(),
             "--model".to_owned(),
             config.model.trim().to_owned(),
+            "--foreground".to_owned(),
             "--http".to_owned(),
-            "--host".to_owned(),
+            "--http-host".to_owned(),
             DEFAULT_SERVE_HOST.to_owned(),
-            "--port".to_owned(),
+            "--http-port".to_owned(),
             config.port.to_string(),
         ];
 
@@ -331,7 +332,6 @@ impl Drop for ServeManager {
 
 #[derive(Deserialize)]
 struct ModelsResponse {
-    #[serde(default)]
     data: Vec<ModelIdEntry>,
 }
 
@@ -377,10 +377,11 @@ mod tests {
                 "serve",
                 "--model",
                 "Qwen/Qwen2.5-Coder-7B",
+                "--foreground",
                 "--http",
-                "--host",
+                "--http-host",
                 "127.0.0.1",
-                "--port",
+                "--http-port",
                 "8765",
                 "--triton",
             ]

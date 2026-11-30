@@ -144,7 +144,7 @@
               title={i18n.t.workspace.editMemory}
             >
               <FileText class="size-3.5" />
-              NEUROBRIX.md
+              nibux.md
             </button>
           {/if}
         </div>

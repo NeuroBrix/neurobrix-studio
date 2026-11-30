@@ -118,14 +118,20 @@ impl InferenceManager {
             .map_err(|e| e.to_string())?;
 
         let endpoint = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
-        let resp = match client.post(&endpoint).json(&body).send().await {
-            Ok(r) => r,
-            Err(err) => {
-                let msg = format!("Could not reach inference endpoint: {err}");
-                let _ = on_event.send(StreamEvent::Error {
-                    message: msg.clone(),
-                });
-                return Err(msg);
+        let resp = tokio::select! {
+            _ = &mut rx => {
+                let _ = on_event.send(StreamEvent::Cancelled);
+                return Ok(());
+            }
+            sent = client.post(&endpoint).json(&body).send() => match sent {
+                Ok(r) => r,
+                Err(err) => {
+                    let msg = format!("Could not reach inference endpoint: {err}");
+                    let _ = on_event.send(StreamEvent::Error {
+                        message: msg.clone(),
+                    });
+                    return Err(msg);
+                }
             }
         };
 

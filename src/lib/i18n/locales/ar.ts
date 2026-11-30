@@ -43,9 +43,9 @@ export const ar: Messages = {
     nibuxIdle: "جاهز",
     projectLabel: "المشروع",
     noProject: "بدون مشروع",
-    editMemory: "ذاكرة المشروع (NEUROBRIX.md)",
+    editMemory: "ذاكرة المشروع (nibux.md)",
     saveMemory: "حفظ الذاكرة",
-    memorySaved: "تم الحفظ في NEUROBRIX.md",
+    memorySaved: "تم الحفظ في nibux.md",
   },
   hubModal: {
     title: "تحميل النموذج من مركز NeuroBrix",
@@ -87,7 +87,7 @@ export const ar: Messages = {
     downloadAction: "تنزيل",
   },
   history: {
-    title: "السجل والمشاريع",
+    title: "السجل",
     subtitle: "المحادثات المحفوظة على القرص وملفات ذاكرة المشاريع المشتركة مع nibux.",
     empty: "لا توجد جلسات محفوظة بعد.",
     open: "فتح",
