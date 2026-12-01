@@ -132,6 +132,22 @@ impl EngineLocator for ConfiguredEngineLocator {
     }
 }
 
+fn push_versioned_subdirs(parent: &Path, leaf: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    // Reverse lexical sort prefers newer Python versions (e.g. 3.13, 3.12 over 3.9).
+    dirs.sort_by(|a, b| b.cmp(a));
+    for dir in dirs {
+        out.push(dir.join(leaf));
+    }
+}
+
 pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = configured {
         if path.is_file() {
@@ -156,12 +172,58 @@ pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Op
         let home_path = PathBuf::from(home);
         search_dirs.push(home_path.join(".local").join("bin"));
         search_dirs.push(home_path.join(".cargo").join("bin"));
+        search_dirs.push(home_path.join(".pyenv").join("shims"));
+        for conda_dir in ["miniconda3", "anaconda3", "miniforge3", "mambaforge"] {
+            search_dirs.push(home_path.join(conda_dir).join(bin_subdir));
+        }
+        push_versioned_subdirs(
+            &home_path
+                .join(".local")
+                .join("share")
+                .join("uv")
+                .join("tools"),
+            bin_subdir,
+            &mut search_dirs,
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            // macOS user-level CLI entrypoints installed under ~/Library/Python/<ver>/bin
+            push_versioned_subdirs(
+                &home_path.join("Library").join("Python"),
+                "bin",
+                &mut search_dirs,
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]
     {
         search_dirs.push(PathBuf::from("/opt/homebrew/bin"));
         search_dirs.push(PathBuf::from("/usr/local/bin"));
+        push_versioned_subdirs(
+            Path::new("/Library/Frameworks/Python.framework/Versions"),
+            "bin",
+            &mut search_dirs,
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            push_versioned_subdirs(
+                &PathBuf::from(appdata).join("Python"),
+                "Scripts",
+                &mut search_dirs,
+            );
+        }
+        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
+            push_versioned_subdirs(
+                &PathBuf::from(local_appdata).join("Programs").join("Python"),
+                "Scripts",
+                &mut search_dirs,
+            );
+        }
     }
 
     let names: Vec<String> = if cfg!(windows) {

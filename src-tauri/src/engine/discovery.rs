@@ -5,7 +5,7 @@ use super::version::{check_supported, VersionCheck, VersionError, SUPPORTED_ENGI
 use super::{DetectedGpu, EngineAvailability, EngineBranches, DISCOVERY_ARGS, DISCOVERY_TIMEOUT};
 
 pub const EXECUTABLE_NAME: &str = "neurobrix";
-const INFO_SCHEMA: &str = "neurobrix.info/1";
+const SUPPORTED_INFO_SCHEMAS: &[&str] = &["neurobrix.info/1", "neurobrix.info/2"];
 const DIAGNOSTIC_LIMIT: usize = 400;
 
 /// Engine→Rust contract for `info --json`. Unknown fields ignored;
@@ -84,7 +84,7 @@ pub fn discover(locator: &dyn EngineLocator, runner: &dyn ProcessRunner) -> Engi
         }
     };
 
-    if record.schema != INFO_SCHEMA {
+    if !SUPPORTED_INFO_SCHEMAS.contains(&record.schema.as_str()) {
         return EngineAvailability::ContractFailure {
             reason: format!(
                 "The engine reported status schema '{}', which this version of \
@@ -265,6 +265,30 @@ mod tests {
     }
 
     #[test]
+    fn compatible_version_accepts_info_schema_v2_payload() {
+        let payload = r#"{"schema":"neurobrix.info/2","engine":"0.7.3","version":"0.7.3","hardware_profiles":["default","v100-16g"],"gpus":[{"index":0,"name":"Apple M4 Pro","memory_bytes":25769803776,"brand":"apple","architecture":"apple_m4_pro","unified_memory":true}],"branches":{"torch":"2.14.0","triton":"3.8.0"}}"#;
+        match discover_with(ok(payload)) {
+            EngineAvailability::Compatible {
+                engine_version,
+                hardware_profiles,
+                gpus,
+                branches,
+                ..
+            } => {
+                assert_eq!(engine_version, "0.7.3");
+                assert_eq!(
+                    hardware_profiles,
+                    vec!["default".to_owned(), "v100-16g".to_owned()]
+                );
+                assert_eq!(gpus.len(), 1);
+                assert_eq!(gpus[0].name, "Apple M4 Pro");
+                assert_eq!(branches.and_then(|b| b.triton), Some("3.8.0".to_owned()));
+            }
+            other => panic!("expected Compatible for info/2, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn incompatible_reports_version_and_supported_range() {
         let result = discover_with(ok(&info_record("0.6.16")));
         match result {
@@ -334,10 +358,10 @@ mod tests {
 
     #[test]
     fn contract_failure_for_unsupported_schema() {
-        let result = discover_with(ok(r#"{"schema":"neurobrix.info/2","engine":"0.5.4"}"#));
+        let result = discover_with(ok(r#"{"schema":"neurobrix.info/99","engine":"0.7.3"}"#));
         match result {
             EngineAvailability::ContractFailure { reason, .. } => {
-                assert!(reason.contains("neurobrix.info/2"));
+                assert!(reason.contains("neurobrix.info/99"));
             }
             other => panic!("expected ContractFailure, got {other:?}"),
         }
