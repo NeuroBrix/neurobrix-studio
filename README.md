@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://neurobrix.es">Website</a> &nbsp;|&nbsp;
+  <a href="https://neurobrix.org">Website</a> &nbsp;|&nbsp;
   <a href="https://github.com/NeuroBrix/neurobrix">Engine</a> &nbsp;|&nbsp;
-  <a href="https://neurobrix.es/models">Model Hub</a> &nbsp;|&nbsp;
+  <a href="https://neurobrix.org/models">Model Hub</a> &nbsp;|&nbsp;
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
