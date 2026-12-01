@@ -89,6 +89,7 @@ export class StudioState {
 
   serveStatus = $state.raw<ServeStatus>({ state: "stopped", port: DEFAULT_SETTINGS.servePort });
   serveStarting = $state(false);
+  private servePromise: Promise<void> | null = null;
 
   selectedModel = $state.raw<CatalogModel | null>(null);
   workspaceMode = $state<"chat" | "code">("chat");
@@ -237,32 +238,43 @@ export class StudioState {
   }
 
   async ensureServing(model: CatalogModel): Promise<void> {
+    if (this.servePromise) {
+      await this.servePromise;
+      if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
+        return;
+      }
+    }
     this.serveStarting = true;
     this.inferenceError = null;
-    try {
-      const extraArgs = this.settings.extraServeFlags
-        .split(/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      this.serveStatus = await startServe({
-        model: model.slug,
-        host: this.settings.serveHost || undefined,
-        port: this.settings.servePort,
-        backend: this.settings.backend,
-        hardwareProfile: this.settings.hardwareProfile || undefined,
-        gpuSelectionMode: this.settings.gpuSelectionMode,
-        selectedGpuIndices: this.settings.selectedGpuIndices,
-        keepAlive: this.settings.keepAlive,
-        maxContext: this.settings.maxContext,
-        timeout: this.settings.serveTimeout,
-        apiKeyFile: this.settings.apiKeyFile || undefined,
-        verbosity: this.settings.verbosity,
-        disableUpdateCheck: this.settings.disableUpdateCheck,
-        extraArgs,
-      });
-    } finally {
-      this.serveStarting = false;
-    }
+    const run = (async () => {
+      try {
+        const extraArgs = this.settings.extraServeFlags
+          .split(/\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        this.serveStatus = await startServe({
+          model: model.slug,
+          host: this.settings.serveHost || undefined,
+          port: this.settings.servePort,
+          backend: this.settings.backend,
+          hardwareProfile: this.settings.hardwareProfile || undefined,
+          gpuSelectionMode: this.settings.gpuSelectionMode,
+          selectedGpuIndices: this.settings.selectedGpuIndices,
+          keepAlive: this.settings.keepAlive,
+          maxContext: this.settings.maxContext,
+          timeout: this.settings.serveTimeout,
+          apiKeyFile: this.settings.apiKeyFile || undefined,
+          verbosity: this.settings.verbosity,
+          disableUpdateCheck: this.settings.disableUpdateCheck,
+          extraArgs,
+        });
+      } finally {
+        this.serveStarting = false;
+        this.servePromise = null;
+      }
+    })();
+    this.servePromise = run;
+    await run;
   }
 
   async stopDaemon(): Promise<void> {
@@ -387,6 +399,20 @@ export class StudioState {
     this.generating = true;
 
     try {
+      if (this.servePromise) {
+        await this.servePromise;
+      }
+      const ready =
+        this.serveStatus.state === "running_external" ||
+        (this.serveStatus.state === "running_owned" &&
+          this.serveStatus.model === this.selectedModel.slug);
+      if (!ready) {
+        await this.ensureServing(this.selectedModel);
+      }
+      if (this.serveStatus.state === "failed") {
+        this.inferenceError = this.serveStatus.reason;
+        return;
+      }
       if (this.selectedModel.category === "IMAGE") {
         const media = await generateImage({
           baseUrl: this.activeBaseUrl,

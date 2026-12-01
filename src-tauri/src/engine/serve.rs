@@ -68,7 +68,7 @@ fn default_port() -> u16 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ServeStatus {
     Stopped {
         port: u16,
@@ -688,5 +688,28 @@ mod tests {
             ..Default::default()
         };
         assert!(ServeManager::build_env(&empty_selection).is_err());
+    }
+
+    #[test]
+    fn serve_status_serializes_base_url_as_camel_case() {
+        let owned = ServeStatus::RunningOwned {
+            model: "Z-Image-Turbo".into(),
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            port: 8765,
+        };
+        let v = serde_json::to_value(&owned).expect("serialize RunningOwned");
+        assert_eq!(v["state"], "running_owned");
+        assert_eq!(v["baseUrl"], "http://127.0.0.1:8765/v1");
+        assert!(v.get("base_url").is_none());
+
+        let external = ServeStatus::RunningExternal {
+            models: vec!["Z-Image-Turbo".into()],
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            port: 8765,
+        };
+        let v2 = serde_json::to_value(&external).expect("serialize RunningExternal");
+        assert_eq!(v2["state"], "running_external");
+        assert_eq!(v2["baseUrl"], "http://127.0.0.1:8765/v1");
+        assert!(v2.get("base_url").is_none());
     }
 }
