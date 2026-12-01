@@ -14,6 +14,18 @@ fn default_theme() -> String {
     "system".into()
 }
 
+fn default_serve_host() -> String {
+    "127.0.0.1".into()
+}
+
+fn default_gpu_selection_mode() -> String {
+    "all".into()
+}
+
+fn default_verbosity() -> String {
+    "normal".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSettings {
@@ -25,18 +37,55 @@ pub struct StudioSettings {
     /// Optional explicit path to the `neurobrix` executable (empty = auto-detect)
     #[serde(default)]
     pub engine_executable_path: String,
-    /// Loopback port for `neurobrix serve --http`
+    /// Bind host for `neurobrix serve --http` (`--http-host`)
+    #[serde(default = "default_serve_host")]
+    pub serve_host: String,
+    /// Loopback port for `neurobrix serve --http` (`--http-port`)
     pub serve_port: u16,
-    /// Inference engine backend: "triton" (default, zero-Torch) or "pytorch"
+    /// Execution engine mode: "auto", "triton", "triton_sequential", "compiled" (or legacy "pytorch"), "sequential"
     pub backend: String,
-    /// Optional device override (e.g., "cuda:0", "mps", "cpu", or empty for auto)
-    pub device: String,
-    /// Default sampling / generation flags mapped to the engine
+    /// Prism hardware profile ID (`--hardware <id>`); empty = engine auto-generated default
+    #[serde(default)]
+    pub hardware_profile: String,
+    /// GPU visibility mode: "all" (default), "selected" (e.g. single GPU), or "cpu_only"
+    #[serde(default = "default_gpu_selection_mode")]
+    pub gpu_selection_mode: String,
+    /// Specific GPU indices when `gpu_selection_mode == "selected"` (sets CUDA/HIP/ROCR_VISIBLE_DEVICES)
+    #[serde(default)]
+    pub selected_gpu_indices: Vec<u32>,
+    /// Idle VRAM auto-unload TTL in seconds (`--keep-alive`): None = default, 0 = unload after request, -1 = stay resident
+    #[serde(default)]
+    pub keep_alive: Option<f64>,
+    /// Cap serving KV cache context window in tokens (`--max-context`)
+    #[serde(default)]
+    pub max_context: Option<u32>,
+    /// Server idle timeout in seconds (`--timeout`, default 1800)
+    #[serde(default)]
+    pub serve_timeout: Option<u32>,
+    /// Optional path to API key file for HTTP bearer auth (`--api-key-file`)
+    #[serde(default)]
+    pub api_key_file: String,
+    /// Default text sampling / generation flags mapped to `/v1/chat/completions`
     pub temperature: f32,
     pub max_tokens: u32,
     pub top_p: f32,
+    #[serde(default)]
+    pub top_k: Option<u32>,
+    #[serde(default)]
+    pub repetition_penalty: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    /// Default image / media generation flags mapped to `/v1/images/generations`
     pub image_steps: u32,
     pub image_size: String,
+    #[serde(default)]
+    pub image_guidance_scale: Option<f32>,
+    /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv)
+    #[serde(default = "default_verbosity")]
+    pub verbosity: String,
+    /// Suppress engine daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`)
+    #[serde(default)]
+    pub disable_update_check: bool,
     /// Automatically check `neurobrix.org/api/release/latest` on startup
     pub auto_check_updates: bool,
     /// Extra CLI flags passed to `neurobrix serve`
@@ -49,14 +98,27 @@ impl Default for StudioSettings {
             locale: "en".into(),
             theme: default_theme(),
             engine_executable_path: String::new(),
+            serve_host: default_serve_host(),
             serve_port: 8765,
-            backend: "triton".into(),
-            device: String::new(),
+            backend: "auto".into(),
+            hardware_profile: String::new(),
+            gpu_selection_mode: default_gpu_selection_mode(),
+            selected_gpu_indices: vec![],
+            keep_alive: None,
+            max_context: None,
+            serve_timeout: None,
+            api_key_file: String::new(),
             temperature: 0.7,
             max_tokens: 2048,
             top_p: 0.95,
+            top_k: None,
+            repetition_penalty: None,
+            seed: None,
             image_steps: 20,
             image_size: "1024x1024".into(),
+            image_guidance_scale: None,
+            verbosity: default_verbosity(),
+            disable_update_check: false,
             auto_check_updates: true,
             extra_serve_flags: String::new(),
         }

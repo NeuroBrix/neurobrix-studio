@@ -28,6 +28,12 @@ pub struct ChatStreamRequest {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub top_p: Option<f32>,
+    #[serde(default)]
+    pub top_k: Option<u32>,
+    #[serde(default)]
+    pub repetition_penalty: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +59,8 @@ pub struct ImageGenRequest {
     pub prompt: String,
     pub size: Option<String>,
     pub steps: Option<u32>,
+    #[serde(default)]
+    pub guidance_scale: Option<f32>,
     pub seed: Option<i64>,
 }
 
@@ -110,6 +118,15 @@ impl InferenceManager {
         }
         if let Some(top_p) = req.top_p {
             body["top_p"] = serde_json::json!(top_p);
+        }
+        if let Some(top_k) = req.top_k {
+            body["top_k"] = serde_json::json!(top_k);
+        }
+        if let Some(rep) = req.repetition_penalty {
+            body["repetition_penalty"] = serde_json::json!(rep);
+        }
+        if let Some(seed) = req.seed {
+            body["seed"] = serde_json::json!(seed);
         }
 
         let client = reqwest::Client::builder()
@@ -226,7 +243,10 @@ pub async fn generate_image(
         body["size"] = serde_json::json!(size);
     }
     if let Some(steps) = req.steps {
-        body["num_inference_steps"] = serde_json::json!(steps);
+        body["steps"] = serde_json::json!(steps);
+    }
+    if let Some(guidance) = req.guidance_scale {
+        body["guidance_scale"] = serde_json::json!(guidance);
     }
     if let Some(seed) = req.seed {
         body["seed"] = serde_json::json!(seed);

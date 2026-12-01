@@ -17,16 +17,44 @@ pub const DEFAULT_SERVE_PORT: u16 = 8765;
 const READINESS_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ServeStartConfig {
     pub model: String,
+    #[serde(default)]
+    pub host: Option<String>,
     #[serde(default = "default_port")]
     pub port: u16,
-    /// Optional backend flag: "triton" (default, zero-Torch) or "pytorch".
+    /// Execution mode: "auto" (engine default), "triton", "triton_sequential", "compiled" (or "pytorch"), "sequential".
+    #[serde(default)]
     pub backend: Option<String>,
-    /// Optional device override (e.g., "cuda:0", "mps", "cpu").
-    pub device: Option<String>,
+    /// Prism hardware profile ID (`--hardware <id>`). None/empty = auto-generated default.
+    #[serde(default)]
+    pub hardware_profile: Option<String>,
+    /// GPU visibility mode: "all" (default), "selected" (e.g. single GPU), or "cpu_only".
+    #[serde(default)]
+    pub gpu_selection_mode: Option<String>,
+    /// Physical GPU indices when `gpu_selection_mode == "selected"`.
+    #[serde(default)]
+    pub selected_gpu_indices: Vec<u32>,
+    /// Idle VRAM auto-unload TTL in seconds (`--keep-alive`).
+    #[serde(default)]
+    pub keep_alive: Option<f64>,
+    /// Cap serving KV cache context window in tokens (`--max-context`).
+    #[serde(default)]
+    pub max_context: Option<u32>,
+    /// Server idle timeout in seconds (`--timeout`).
+    #[serde(default)]
+    pub timeout: Option<u32>,
+    /// Optional API key file path (`--api-key-file`).
+    #[serde(default)]
+    pub api_key_file: Option<String>,
+    /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv).
+    #[serde(default)]
+    pub verbosity: Option<String>,
+    /// Suppress daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`).
+    #[serde(default)]
+    pub disable_update_check: bool,
     /// Optional extra CLI flags validated as plain tokens (never passed through a shell).
     #[serde(default)]
     pub extra_args: Vec<String>,
@@ -84,6 +112,19 @@ impl ServeManager {
             return Err("Serve port must be non-zero.".into());
         }
 
+        let host = config
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .unwrap_or(DEFAULT_SERVE_HOST);
+        if host
+            .chars()
+            .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
+        {
+            return Err(format!("Rejected unsafe serve host: '{host}'."));
+        }
+
         let mut args = vec![
             "serve".to_owned(),
             "--model".to_owned(),
@@ -91,27 +132,88 @@ impl ServeManager {
             "--foreground".to_owned(),
             "--http".to_owned(),
             "--http-host".to_owned(),
-            DEFAULT_SERVE_HOST.to_owned(),
+            host.to_owned(),
             "--http-port".to_owned(),
             config.port.to_string(),
         ];
 
+        if let Some(hw) = config
+            .hardware_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if hw
+                .chars()
+                .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
+            {
+                return Err(format!("Rejected unsafe hardware profile ID: '{hw}'."));
+            }
+            args.push("--hardware".to_owned());
+            args.push(hw.to_owned());
+        }
+
         if let Some(backend) = config.backend.as_deref().map(str::trim) {
             match backend {
-                "" | "triton" => args.push("--triton".to_owned()),
+                "" | "auto" => {}
+                "triton" => args.push("--triton".to_owned()),
+                "triton_sequential" | "triton-sequential" => {
+                    args.push("--triton-sequential".to_owned())
+                }
                 "pytorch" | "compiled" => args.push("--compiled".to_owned()),
+                "sequential" => args.push("--sequential".to_owned()),
                 other => {
                     return Err(format!(
-                        "Unsupported backend '{other}'. Expected 'triton' or 'pytorch'."
+                        "Unsupported execution mode '{other}'. Expected 'auto', 'triton', 'triton_sequential', 'compiled', or 'sequential'."
                     ));
                 }
             }
         }
 
-        if let Some(device) = config.device.as_deref().map(str::trim) {
-            if !device.is_empty() {
-                args.push("--device".to_owned());
-                args.push(device.to_owned());
+        if let Some(keep_alive) = config.keep_alive {
+            if !keep_alive.is_finite() {
+                return Err("Keep-alive value must be a finite number.".into());
+            }
+            args.push("--keep-alive".to_owned());
+            args.push(keep_alive.to_string());
+        }
+
+        if let Some(max_ctx) = config.max_context {
+            if max_ctx == 0 {
+                return Err("Max context must be greater than zero.".into());
+            }
+            args.push("--max-context".to_owned());
+            args.push(max_ctx.to_string());
+        }
+
+        if let Some(timeout) = config.timeout {
+            if timeout == 0 {
+                return Err("Serve timeout must be greater than zero.".into());
+            }
+            args.push("--timeout".to_owned());
+            args.push(timeout.to_string());
+        }
+
+        if let Some(key_file) = config
+            .api_key_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push("--api-key-file".to_owned());
+            args.push(key_file.to_owned());
+        }
+
+        if let Some(verbosity) = config.verbosity.as_deref().map(str::trim) {
+            match verbosity {
+                "" | "normal" => {}
+                "verbose" => args.push("-v".to_owned()),
+                "debug" => args.push("-vv".to_owned()),
+                other => {
+                    return Err(format!(
+                        "Unsupported verbosity '{other}'. Expected 'normal', 'verbose', or 'debug'."
+                    ));
+                }
             }
         }
 
@@ -132,8 +234,62 @@ impl ServeManager {
         Ok(args)
     }
 
+    /// Build process environment overrides (e.g. GPU visibility for single-GPU / CPU-only Prism placement).
+    pub fn build_env(config: &ServeStartConfig) -> Result<Vec<(String, String)>, String> {
+        let mut envs = Vec::new();
+        let mode = config
+            .gpu_selection_mode
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("all");
+
+        match mode {
+            "" | "all" => {}
+            "cpu_only" => {
+                envs.push(("CUDA_VISIBLE_DEVICES".to_owned(), String::new()));
+                envs.push(("HIP_VISIBLE_DEVICES".to_owned(), String::new()));
+                envs.push(("ROCR_VISIBLE_DEVICES".to_owned(), String::new()));
+            }
+            "selected" => {
+                if config.selected_gpu_indices.is_empty() {
+                    return Err(
+                        "GPU selection mode is 'selected', but no GPU indices were chosen.".into(),
+                    );
+                }
+                let joined = config
+                    .selected_gpu_indices
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                envs.push(("CUDA_VISIBLE_DEVICES".to_owned(), joined.clone()));
+                envs.push(("HIP_VISIBLE_DEVICES".to_owned(), joined.clone()));
+                envs.push(("ROCR_VISIBLE_DEVICES".to_owned(), joined));
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported GPU selection mode '{other}'. Expected 'all', 'selected', or 'cpu_only'."
+                ));
+            }
+        }
+
+        if config.disable_update_check {
+            envs.push(("NEUROBRIX_NO_UPDATE_CHECK".to_owned(), "1".to_owned()));
+        }
+
+        Ok(envs)
+    }
+
+    pub fn base_url_for_host(host: Option<&str>, port: u16) -> String {
+        let client_host = match host.map(str::trim).filter(|h| !h.is_empty()) {
+            None | Some("0.0.0.0") | Some("::") => DEFAULT_SERVE_HOST,
+            Some(other) => other,
+        };
+        format!("http://{client_host}:{port}/v1")
+    }
+
     pub fn base_url(port: u16) -> String {
-        format!("http://{DEFAULT_SERVE_HOST}:{port}/v1")
+        Self::base_url_for_host(None, port)
     }
 
     /// Query current status: checks owned child health first, then probes loopback `/v1/models`.
@@ -215,11 +371,20 @@ impl ServeManager {
                 };
             }
         };
+        let envs = match Self::build_env(&config) {
+            Ok(envs) => envs,
+            Err(reason) => {
+                return ServeStatus::Failed {
+                    reason,
+                    diagnostics: None,
+                };
+            }
+        };
 
         // Stop any previously owned daemon before starting the new model.
         self.stop_owned_sync();
 
-        let base_url = Self::base_url(config.port);
+        let base_url = Self::base_url_for_host(config.host.as_deref(), config.port);
 
         // If an external daemon is already listening on this port, do not collide or kill it.
         if let Ok(models) = probe_models(&base_url).await {
@@ -240,6 +405,7 @@ impl ServeManager {
 
         let mut cmd = Command::new(&executable);
         cmd.args(&args)
+            .envs(envs)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -371,8 +537,7 @@ mod tests {
             model: "Qwen/Qwen2.5-Coder-7B".into(),
             port: 8765,
             backend: Some("triton".into()),
-            device: None,
-            extra_args: vec![],
+            ..Default::default()
         };
         let args = ServeManager::build_args(&cfg).expect("valid config");
         assert_eq!(
@@ -397,35 +562,89 @@ mod tests {
         let empty = ServeStartConfig {
             model: "   ".into(),
             port: 8765,
-            backend: None,
-            device: None,
-            extra_args: vec![],
+            ..Default::default()
         };
         assert!(ServeManager::build_args(&empty).is_err());
 
         let unsafe_flag = ServeStartConfig {
             model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
             port: 8765,
-            backend: None,
-            device: None,
             extra_args: vec!["--foo;rm".into()],
+            ..Default::default()
         };
         assert!(ServeManager::build_args(&unsafe_flag).is_err());
     }
 
     #[test]
-    fn supports_pytorch_backend_and_device_override() {
+    fn supports_hardware_profile_all_engine_modes_and_serve_tuning_flags() {
         let cfg = ServeStartConfig {
             model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            host: Some("0.0.0.0".into()),
             port: 9000,
-            backend: Some("pytorch".into()),
-            device: Some("cuda:0".into()),
-            extra_args: vec!["--max-tokens".into(), "512".into()],
+            backend: Some("compiled".into()),
+            hardware_profile: Some("v100-16g".into()),
+            keep_alive: Some(-1.0),
+            max_context: Some(4096),
+            timeout: Some(3600),
+            api_key_file: Some("/etc/nbx.key".into()),
+            verbosity: Some("debug".into()),
+            extra_args: vec!["--extra".into()],
+            ..Default::default()
         };
         let args = ServeManager::build_args(&cfg).expect("valid config");
+        assert!(args.contains(&"--http-host".to_owned()));
+        assert!(args.contains(&"0.0.0.0".to_owned()));
+        assert!(args.contains(&"--hardware".to_owned()));
+        assert!(args.contains(&"v100-16g".to_owned()));
         assert!(args.contains(&"--compiled".to_owned()));
-        assert!(args.contains(&"--device".to_owned()));
-        assert!(args.contains(&"cuda:0".to_owned()));
-        assert!(args.contains(&"--max-tokens".to_owned()));
+        assert!(args.contains(&"--keep-alive".to_owned()));
+        assert!(args.contains(&"-1".to_owned()));
+        assert!(args.contains(&"--max-context".to_owned()));
+        assert!(args.contains(&"4096".to_owned()));
+        assert!(args.contains(&"--timeout".to_owned()));
+        assert!(args.contains(&"3600".to_owned()));
+        assert!(args.contains(&"--api-key-file".to_owned()));
+        assert!(args.contains(&"/etc/nbx.key".to_owned()));
+        assert!(args.contains(&"-vv".to_owned()));
+        assert!(args.contains(&"--extra".to_owned()));
+        assert_eq!(
+            ServeManager::base_url_for_host(cfg.host.as_deref(), cfg.port),
+            "http://127.0.0.1:9000/v1"
+        );
+    }
+
+    #[test]
+    fn builds_gpu_visibility_env_for_single_gpu_and_cpu_only() {
+        let single_gpu = ServeStartConfig {
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            port: 8765,
+            gpu_selection_mode: Some("selected".into()),
+            selected_gpu_indices: vec![0],
+            disable_update_check: true,
+            ..Default::default()
+        };
+        let envs = ServeManager::build_env(&single_gpu).expect("valid env");
+        assert!(envs.contains(&("CUDA_VISIBLE_DEVICES".to_owned(), "0".to_owned())));
+        assert!(envs.contains(&("HIP_VISIBLE_DEVICES".to_owned(), "0".to_owned())));
+        assert!(envs.contains(&("ROCR_VISIBLE_DEVICES".to_owned(), "0".to_owned())));
+        assert!(envs.contains(&("NEUROBRIX_NO_UPDATE_CHECK".to_owned(), "1".to_owned())));
+
+        let cpu_only = ServeStartConfig {
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            port: 8765,
+            gpu_selection_mode: Some("cpu_only".into()),
+            ..Default::default()
+        };
+        let cpu_envs = ServeManager::build_env(&cpu_only).expect("valid cpu env");
+        assert!(cpu_envs.contains(&("CUDA_VISIBLE_DEVICES".to_owned(), String::new())));
+
+        let empty_selection = ServeStartConfig {
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            port: 8765,
+            gpu_selection_mode: Some("selected".into()),
+            selected_gpu_indices: vec![],
+            ..Default::default()
+        };
+        assert!(ServeManager::build_env(&empty_selection).is_err());
     }
 }

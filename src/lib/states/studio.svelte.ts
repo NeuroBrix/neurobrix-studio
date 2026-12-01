@@ -195,9 +195,18 @@ export class StudioState {
         .filter(Boolean);
       this.serveStatus = await startServe({
         model: model.slug,
+        host: this.settings.serveHost || undefined,
         port: this.settings.servePort,
         backend: this.settings.backend,
-        device: this.settings.device || undefined,
+        hardwareProfile: this.settings.hardwareProfile || undefined,
+        gpuSelectionMode: this.settings.gpuSelectionMode,
+        selectedGpuIndices: this.settings.selectedGpuIndices,
+        keepAlive: this.settings.keepAlive,
+        maxContext: this.settings.maxContext,
+        timeout: this.settings.serveTimeout,
+        apiKeyFile: this.settings.apiKeyFile || undefined,
+        verbosity: this.settings.verbosity,
+        disableUpdateCheck: this.settings.disableUpdateCheck,
         extraArgs,
       });
     } finally {
@@ -334,6 +343,8 @@ export class StudioState {
           prompt: trimmed,
           size: this.settings.imageSize,
           steps: this.settings.imageSteps,
+          guidanceScale: this.settings.imageGuidanceScale,
+          seed: this.settings.seed,
         });
         const assistantMsg: StoredMessage = {
           id: makeId("msg"),
@@ -377,6 +388,9 @@ export class StudioState {
             temperature: this.settings.temperature,
             maxTokens: this.settings.maxTokens,
             topP: this.settings.topP,
+            topK: this.settings.topK,
+            repetitionPenalty: this.settings.repetitionPenalty,
+            seed: this.settings.seed,
           },
           (ev) => {
             if (ev.event === "delta") {

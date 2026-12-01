@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 use super::process::{EngineLocator, ProcessFailure, ProcessRunner};
 use super::version::{check_supported, VersionCheck, VersionError, SUPPORTED_ENGINE_RANGE};
-use super::{EngineAvailability, DISCOVERY_ARGS, DISCOVERY_TIMEOUT};
+use super::{DetectedGpu, EngineAvailability, EngineBranches, DISCOVERY_ARGS, DISCOVERY_TIMEOUT};
 
 pub const EXECUTABLE_NAME: &str = "neurobrix";
 const INFO_SCHEMA: &str = "neurobrix.info/1";
@@ -18,6 +18,15 @@ struct InfoRecord {
     protocol: Option<u32>,
     /// Dispatcher method names, surfaced as `capabilities`.
     operations: Option<Vec<String>>,
+    /// Hardware profile IDs known to Prism (committed + machine-generated).
+    #[serde(default)]
+    hardware_profiles: Vec<String>,
+    /// Accelerators detected by Prism's hardware-agnostic probe.
+    #[serde(default)]
+    gpus: Vec<DetectedGpu>,
+    /// Installed compute branches (e.g. triton, torch).
+    #[serde(default)]
+    branches: Option<EngineBranches>,
 }
 
 /// Read-only probe; every failure maps to a typed availability state.
@@ -91,6 +100,9 @@ pub fn discover(locator: &dyn EngineLocator, runner: &dyn ProcessRunner) -> Engi
             engine_version: record.engine,
             protocol_version: record.protocol.map(|value| value.to_string()),
             capabilities: record.operations,
+            hardware_profiles: record.hardware_profiles,
+            gpus: record.gpus,
+            branches: record.branches,
         },
         Ok(VersionCheck::Incompatible) => EngineAvailability::Incompatible {
             engine_version: record.engine,
@@ -223,6 +235,9 @@ mod tests {
                 engine_version,
                 protocol_version,
                 capabilities,
+                hardware_profiles,
+                gpus,
+                branches,
             } => {
                 assert_eq!(engine_version, "0.7.1");
                 assert_eq!(protocol_version, Some("1".to_owned()));
@@ -238,6 +253,12 @@ mod tests {
                         "shutdown".to_owned(),
                     ])
                 );
+                assert_eq!(
+                    hardware_profiles,
+                    vec!["a100-80g".to_owned(), "h100-80g".to_owned()]
+                );
+                assert!(gpus.is_empty());
+                assert!(branches.is_none());
             }
             other => panic!("expected Compatible, got {other:?}"),
         }
@@ -268,6 +289,7 @@ mod tests {
                 engine_version,
                 protocol_version,
                 capabilities,
+                ..
             } => {
                 assert_eq!(engine_version, "0.7.1");
                 assert_eq!(protocol_version, None);

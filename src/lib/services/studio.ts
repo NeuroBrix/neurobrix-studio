@@ -1,19 +1,35 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
 export type StudioTheme = "system" | "light" | "dark";
+export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
+export type GpuSelectionMode = "all" | "selected" | "cpu_only";
+export type EngineVerbosity = "normal" | "verbose" | "debug";
 
 export interface StudioSettings {
   locale: string;
   theme: StudioTheme;
   engineExecutablePath: string;
+  serveHost: string;
   servePort: number;
   backend: string;
-  device: string;
+  hardwareProfile: string;
+  gpuSelectionMode: GpuSelectionMode;
+  selectedGpuIndices: number[];
+  keepAlive: number | null;
+  maxContext: number | null;
+  serveTimeout: number | null;
+  apiKeyFile: string;
   temperature: number;
   maxTokens: number;
   topP: number;
+  topK: number | null;
+  repetitionPenalty: number | null;
+  seed: number | null;
   imageSteps: number;
   imageSize: string;
+  imageGuidanceScale: number | null;
+  verbosity: EngineVerbosity;
+  disableUpdateCheck: boolean;
   autoCheckUpdates: boolean;
   extraServeFlags: string;
 }
@@ -22,14 +38,27 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   locale: "en",
   theme: "system",
   engineExecutablePath: "",
+  serveHost: "127.0.0.1",
   servePort: 8765,
-  backend: "triton",
-  device: "",
+  backend: "auto",
+  hardwareProfile: "",
+  gpuSelectionMode: "all",
+  selectedGpuIndices: [],
+  keepAlive: null,
+  maxContext: null,
+  serveTimeout: null,
+  apiKeyFile: "",
   temperature: 0.7,
   maxTokens: 2048,
   topP: 0.95,
+  topK: null,
+  repetitionPenalty: null,
+  seed: null,
   imageSteps: 20,
   imageSize: "1024x1024",
+  imageGuidanceScale: null,
+  verbosity: "normal",
+  disableUpdateCheck: false,
   autoCheckUpdates: true,
   extraServeFlags: "",
 };
@@ -206,9 +235,18 @@ export async function getServeStatus(port: number): Promise<ServeStatus> {
 
 export async function startServe(config: {
   model: string;
+  host?: string;
   port: number;
   backend?: string;
-  device?: string;
+  hardwareProfile?: string;
+  gpuSelectionMode?: GpuSelectionMode;
+  selectedGpuIndices?: number[];
+  keepAlive?: number | null;
+  maxContext?: number | null;
+  timeout?: number | null;
+  apiKeyFile?: string;
+  verbosity?: EngineVerbosity;
+  disableUpdateCheck?: boolean;
   extraArgs?: string[];
 }): Promise<ServeStatus> {
   if (!isTauri()) {
@@ -244,6 +282,9 @@ export async function streamChat(
     temperature?: number;
     maxTokens?: number;
     topP?: number;
+    topK?: number | null;
+    repetitionPenalty?: number | null;
+    seed?: number | null;
   },
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
@@ -264,7 +305,8 @@ export async function generateImage(request: {
   prompt: string;
   size?: string;
   steps?: number;
-  seed?: number;
+  guidanceScale?: number | null;
+  seed?: number | null;
 }): Promise<GeneratedMedia> {
   if (!isTauri()) throw new Error("Native Tauri runtime required for image generation.");
   return invoke<GeneratedMedia>("inference_generate_image", { request });
