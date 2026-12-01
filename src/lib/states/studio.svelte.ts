@@ -74,7 +74,10 @@ export class StudioState {
   authSigningIn = $state(false);
   authError = $state<string | null>(null);
   isAuthGateActive = $derived(
-    isNativeRuntime() && !this.authChecking && this.authStatus.state !== "signed_in",
+    !(import.meta.env.DEV && import.meta.env.VITE_STUDIO_DEMO_AUTH === "1") &&
+      isNativeRuntime() &&
+      !this.authChecking &&
+      this.authStatus.state !== "signed_in",
   );
   catalog = $state.raw<ModelCatalog>({
     families: [],
