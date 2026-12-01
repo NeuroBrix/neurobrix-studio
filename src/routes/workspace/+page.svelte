@@ -197,7 +197,18 @@
     </div>
   </div>
 
-  <!-- Optional inline NEUROBRIX.md project memory editor -->
+  {#if studio.serveStatus.state === "failed" && studio.serveStatus.diagnostics}
+    <div
+      role="alert"
+      class="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+    >
+      <p class="font-semibold">{studio.serveStatus.reason}</p>
+      <pre class="mt-1.5 whitespace-pre-wrap font-mono text-[11px] opacity-90">{studio.serveStatus
+          .diagnostics}</pre>
+    </div>
+  {/if}
+
+  <!-- Optional inline nibux.md project memory editor -->
   {#if memoryDrawerOpen && studio.activeProjectMemory}
     <div class="rounded-lg border bg-muted/20 p-4">
       <div class="mb-2 flex items-center justify-between">

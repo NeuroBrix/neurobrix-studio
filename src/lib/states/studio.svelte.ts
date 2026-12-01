@@ -1,17 +1,21 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
 import {
+  type AuthStatus,
   type CatalogModel,
   type ConversationRecord,
   type ConversationSummary,
+  cancelHubSignIn,
   cancelInference,
   checkEngineRelease,
   DEFAULT_SETTINGS,
   deleteHistoryItem,
   fetchCatalog,
   generateImage,
+  getAuthStatus,
   getNibuxStatus,
   getServeStatus,
   importHubModel,
+  isNativeRuntime,
   listHistory,
   listProjects,
   loadHistoryItem,
@@ -29,6 +33,8 @@ import {
   saveHistoryItem,
   saveProject,
   saveSettings,
+  signInWithHub,
+  signOutFromHub,
   startServe,
   stopNibuxTask,
   stopServe,
@@ -61,6 +67,15 @@ function applyThemeToDocument(theme: string): void {
 export class StudioState {
   initialized = $state(false);
   settings = $state<StudioSettings>({ ...DEFAULT_SETTINGS });
+
+  // Enterprise Hub Authentication (RFC 8252 PKCE)
+  authStatus = $state.raw<AuthStatus>({ state: "signed_out" });
+  authChecking = $state(true);
+  authSigningIn = $state(false);
+  authError = $state<string | null>(null);
+  isAuthGateActive = $derived(
+    isNativeRuntime() && !this.authChecking && this.authStatus.state !== "signed_in",
+  );
   catalog = $state.raw<ModelCatalog>({
     families: [],
     totalModels: 0,
@@ -124,12 +139,45 @@ export class StudioState {
     applyThemeToDocument(loaded.theme);
 
     await Promise.all([
+      this.refreshAuthStatus(),
       this.refreshCatalog(),
       this.refreshServeStatus(),
       this.refreshHistory(),
       this.refreshProjects(),
       this.refreshNibuxStatus(),
     ]);
+  }
+
+  async refreshAuthStatus(): Promise<void> {
+    this.authChecking = true;
+    try {
+      this.authStatus = await getAuthStatus();
+    } finally {
+      this.authChecking = false;
+    }
+  }
+
+  async signIn(mode: "login" | "register" = "login"): Promise<void> {
+    if (this.authSigningIn) return;
+    this.authSigningIn = true;
+    this.authError = null;
+    try {
+      this.authStatus = await signInWithHub(mode);
+    } catch (err: unknown) {
+      this.authError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.authSigningIn = false;
+    }
+  }
+
+  async cancelSignIn(): Promise<void> {
+    await cancelHubSignIn();
+    this.authSigningIn = false;
+  }
+
+  async signOut(): Promise<void> {
+    this.authError = null;
+    this.authStatus = await signOutFromHub();
   }
 
   async updateSettings(next: StudioSettings): Promise<void> {

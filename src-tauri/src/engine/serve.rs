@@ -5,8 +5,10 @@
 //! Studio reports it as `External` and never terminates it.
 
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::discovery::EXECUTABLE_NAME;
@@ -16,6 +18,7 @@ pub const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_SERVE_PORT: u16 = 8765;
 const READINESS_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
+const MAX_STDERR_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -408,7 +411,7 @@ impl ServeManager {
             .envs(envs)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
 
         #[cfg(windows)]
         {
@@ -417,7 +420,7 @@ impl ServeManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
                 return ServeStatus::Failed {
@@ -426,6 +429,27 @@ impl ServeManager {
                 };
             }
         };
+
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(mut pipe) = child.stderr.take() {
+            let sink = Arc::clone(&stderr_buf);
+            thread::spawn(move || {
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let text = String::from_utf8_lossy(&chunk[..n]);
+                            if let Ok(mut buf) = sink.lock() {
+                                if buf.len() < MAX_STDERR_BYTES {
+                                    buf.push_str(&text);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
 
         {
             let mut guard = self.owned.lock().expect("serve manager lock");
@@ -439,23 +463,36 @@ impl ServeManager {
         let deadline = Instant::now() + READINESS_TIMEOUT;
         while Instant::now() < deadline {
             // Check whether the child died while loading weights.
-            {
+            let exited: Option<Option<i32>> = {
                 let mut guard = self.owned.lock().expect("serve manager lock");
                 if let Some(daemon) = guard.as_mut() {
                     if let Ok(Some(status)) = daemon.child.try_wait() {
                         let code = status.code();
                         *guard = None;
-                        return ServeStatus::Failed {
-                            reason: format!(
-                                "neurobrix serve exited before becoming ready (exit code: {}).",
-                                code.map_or_else(|| "signal".into(), |c| c.to_string())
-                            ),
-                            diagnostics: None,
-                        };
+                        Some(code)
+                    } else {
+                        None
                     }
                 } else {
                     return ServeStatus::Stopped { port: config.port };
                 }
+            };
+
+            if let Some(code) = exited {
+                // Give the stderr reader thread a brief moment to flush final lines.
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let diag = stderr_buf
+                    .lock()
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                return ServeStatus::Failed {
+                    reason: format!(
+                        "neurobrix serve exited before becoming ready (exit code: {}).",
+                        code.map_or_else(|| "signal".into(), |c| c.to_string())
+                    ),
+                    diagnostics: diag,
+                };
             }
 
             if probe_models(&base_url).await.is_ok() {
@@ -470,12 +507,17 @@ impl ServeManager {
         }
 
         self.stop_owned_sync();
+        let diag = stderr_buf
+            .lock()
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         ServeStatus::Failed {
             reason: format!(
                 "Timed out waiting {}s for neurobrix serve --http to become ready.",
                 READINESS_TIMEOUT.as_secs()
             ),
-            diagnostics: None,
+            diagnostics: diag,
         }
     }
 

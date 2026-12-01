@@ -1,8 +1,10 @@
 mod app_info;
 mod architecture;
+mod auth;
 mod engine;
 mod storage;
 
+use auth::{AuthManager, AuthStatus};
 use engine::catalog::{ImportProgressEvent, ModelCatalog, ReleaseCheck, UpgradeOutcome};
 use engine::inference::{
     ChatStreamRequest, GeneratedMedia, ImageGenRequest, InferenceManager, StreamEvent,
@@ -16,6 +18,7 @@ use storage::{
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 fn configured_engine_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     let dir = app.path().app_data_dir().ok()?;
@@ -247,6 +250,56 @@ fn nibux_stop(task_id: String, manager: State<'_, Arc<NibuxManager>>) -> bool {
     manager.stop_task(&task_id)
 }
 
+#[tauri::command]
+async fn auth_status(
+    app: AppHandle,
+    manager: State<'_, AuthManager>,
+) -> Result<AuthStatus, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    Ok(manager.status(&dir).await)
+}
+
+#[tauri::command]
+async fn auth_sign_in(
+    mode: String,
+    app: AppHandle,
+    manager: State<'_, AuthManager>,
+) -> Result<AuthStatus, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    let opener_app = app.clone();
+    manager
+        .sign_in(&dir, &mode, move |url| {
+            opener_app
+                .opener()
+                .open_url(url, None::<&str>)
+                .map_err(|e| format!("Could not open system browser: {e}"))
+        })
+        .await
+}
+
+#[tauri::command]
+fn auth_cancel_sign_in(manager: State<'_, AuthManager>) -> bool {
+    manager.cancel_sign_in()
+}
+
+#[tauri::command]
+async fn auth_sign_out(
+    app: AppHandle,
+    manager: State<'_, AuthManager>,
+) -> Result<AuthStatus, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    Ok(manager.sign_out(&dir).await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -257,12 +310,17 @@ pub fn run() {
         .plugin(tauri_plugin_wdio::init());
 
     builder
+        .manage(AuthManager::new())
         .manage(ServeManager::new())
         .manage(InferenceManager::new())
         .manage(Arc::new(NibuxManager::new()))
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             app_info::get_app_info,
+            auth_status,
+            auth_sign_in,
+            auth_cancel_sign_in,
+            auth_sign_out,
             engine_discovery,
             serve_status,
             serve_start,

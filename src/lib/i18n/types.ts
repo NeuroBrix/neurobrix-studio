@@ -190,4 +190,15 @@ export interface Messages {
     saveSettings: string;
     settingsSaved: string;
   };
+  auth: {
+    signIn: string;
+    signOut: string;
+    createAccount: string;
+    gateTitle: string;
+    gateSubtitle: string;
+    gateProvidersNote: string;
+    waitingForBrowser: string;
+    cancelSignIn: string;
+    signedInAs: string;
+  };
 }

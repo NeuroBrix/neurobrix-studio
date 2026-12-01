@@ -174,4 +174,17 @@ export const es: Messages = {
     saveSettings: "Guardar ajustes",
     settingsSaved: "Ajustes guardados.",
   },
+  auth: {
+    signIn: "Iniciar sesión",
+    signOut: "Cerrar sesión",
+    createAccount: "Crear cuenta en Hub",
+    gateTitle: "Inicia sesión en NeuroBrix Studio",
+    gateSubtitle:
+      "Se requiere una cuenta gratuita de NeuroBrix Hub para usar Studio y descargar modelos certificados.",
+    gateProvidersNote:
+      "Abre tu navegador de forma segura (RFC 8252 PKCE) — compatible con Google, GitHub, X y correo.",
+    waitingForBrowser: "Esperando inicio de sesión en tu navegador…",
+    cancelSignIn: "Cancelar",
+    signedInAs: "Conectado",
+  },
 };

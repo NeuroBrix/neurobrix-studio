@@ -172,4 +172,16 @@ export const ar: Messages = {
     saveSettings: "حفظ الإعدادات",
     settingsSaved: "تم حفظ الإعدادات.",
   },
+  auth: {
+    signIn: "تسجيل الدخول",
+    signOut: "تسجيل الخروج",
+    createAccount: "إنشاء حساب Hub",
+    gateTitle: "تسجيل الدخول إلى NeuroBrix Studio",
+    gateSubtitle: "يلزم وجود حساب مجاني على NeuroBrix Hub لاستخدام Studio وتنزيل النماذج المعتمدة.",
+    gateProvidersNote:
+      "يفتح المتصفح بأمان (RFC 8252 PKCE) — يدعم Google وGitHub وX والبريد الإلكتروني.",
+    waitingForBrowser: "بانتظار إكمال تسجيل الدخول في المتصفح…",
+    cancelSignIn: "إلغاء",
+    signedInAs: "مسجل الدخول",
+  },
 };

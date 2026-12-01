@@ -184,6 +184,17 @@ export type NibuxStreamEvent =
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
 
+export interface HubUser {
+  id: string;
+  name?: string | null;
+  username?: string | null;
+  email?: string | null;
+  image?: string | null;
+  role: string;
+}
+
+export type AuthStatus = { state: "signed_out" } | { state: "signed_in"; user: HubUser };
+
 export interface GeneratedMedia {
   dataUrl: string;
   savedPath: string;
@@ -192,6 +203,28 @@ export interface GeneratedMedia {
 
 export function isNativeRuntime(): boolean {
   return isTauri();
+}
+
+export async function getAuthStatus(): Promise<AuthStatus> {
+  if (!isTauri()) return { state: "signed_out" };
+  return invoke<AuthStatus>("auth_status");
+}
+
+export async function signInWithHub(mode: "login" | "register" = "login"): Promise<AuthStatus> {
+  if (!isTauri()) {
+    throw new Error("Native Tauri runtime required for Hub sign-in.");
+  }
+  return invoke<AuthStatus>("auth_sign_in", { mode });
+}
+
+export async function cancelHubSignIn(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("auth_cancel_sign_in");
+}
+
+export async function signOutFromHub(): Promise<AuthStatus> {
+  if (!isTauri()) return { state: "signed_out" };
+  return invoke<AuthStatus>("auth_sign_out");
 }
 
 export async function loadSettings(): Promise<StudioSettings> {
