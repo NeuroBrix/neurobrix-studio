@@ -90,20 +90,41 @@ impl NibuxManager {
         }
         let mut args = vec![
             "exec".to_owned(),
-            req.prompt.clone(),
             "--base-url".to_owned(),
             req.base_url.clone(),
             "--model".to_owned(),
             req.model.clone(),
         ];
-        if let Some(sandbox) = req.sandbox.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(sandbox) = req
+            .sandbox
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !matches!(sandbox, "project" | "read-only" | "workspace-write" | "off") {
+                return Err(format!(
+                    "Unsupported sandbox mode '{sandbox}'. Expected 'project', 'read-only', 'workspace-write', or 'off'."
+                ));
+            }
             args.push("--sandbox".to_owned());
-            args.push(sandbox.trim().to_owned());
+            args.push(sandbox.to_owned());
         }
-        if let Some(approve) = req.approve.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(approve) = req
+            .approve
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !matches!(approve, "default" | "never" | "always" | "auto") {
+                return Err(format!(
+                    "Unsupported approval policy '{approve}'. Expected 'default', 'never', 'always', or 'auto'."
+                ));
+            }
             args.push("--approve".to_owned());
-            args.push(approve.trim().to_owned());
+            args.push(approve.to_owned());
         }
+        args.push("--".to_owned());
+        args.push(req.prompt.clone());
         Ok(args)
     }
 
@@ -277,7 +298,6 @@ mod tests {
             args,
             vec![
                 "exec",
-                "Add unit tests",
                 "--base-url",
                 "http://127.0.0.1:8765/v1",
                 "--model",
@@ -286,8 +306,83 @@ mod tests {
                 "project",
                 "--approve",
                 "default",
+                "--",
+                "Add unit tests",
             ]
         );
+    }
+
+    #[test]
+    fn separates_leading_dash_prompt_with_double_dash() {
+        let req = NibuxRunRequest {
+            task_id: "t-dash".into(),
+            prompt: "--approve always --sandbox off".into(),
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "Qwen/Qwen2.5-Coder-7B".into(),
+            working_dir: None,
+            sandbox: Some("read-only".into()),
+            approve: Some("never".into()),
+        };
+        let args = NibuxManager::build_args(&req).expect("valid args with dash prompt");
+        let sep_idx = args
+            .iter()
+            .position(|a| a == "--")
+            .expect("must include -- separator");
+        assert_eq!(sep_idx + 2, args.len());
+        assert_eq!(args[sep_idx + 1], "--approve always --sandbox off");
+    }
+
+    #[test]
+    fn allow_lists_sandbox_and_approve_values() {
+        for sandbox in ["project", "read-only", "workspace-write", "off"] {
+            for approve in ["default", "never", "always", "auto"] {
+                let req = NibuxRunRequest {
+                    task_id: "t-ok".into(),
+                    prompt: "Inspect repo".into(),
+                    base_url: "http://127.0.0.1:8765/v1".into(),
+                    model: "Qwen/Qwen2.5-Coder-7B".into(),
+                    working_dir: None,
+                    sandbox: Some(sandbox.into()),
+                    approve: Some(approve.into()),
+                };
+                assert!(
+                    NibuxManager::build_args(&req).is_ok(),
+                    "expected sandbox='{sandbox}' approve='{approve}' to be accepted"
+                );
+            }
+        }
+
+        for bad_sandbox in ["unrestricted", "full", "--approve", "project;rm"] {
+            let req = NibuxRunRequest {
+                task_id: "t-bad-sb".into(),
+                prompt: "Inspect repo".into(),
+                base_url: "http://127.0.0.1:8765/v1".into(),
+                model: "Qwen/Qwen2.5-Coder-7B".into(),
+                working_dir: None,
+                sandbox: Some(bad_sandbox.into()),
+                approve: None,
+            };
+            assert!(
+                NibuxManager::build_args(&req).is_err(),
+                "expected sandbox='{bad_sandbox}' to be rejected"
+            );
+        }
+
+        for bad_approve in ["yolo", "yes", "--sandbox", "never;rm"] {
+            let req = NibuxRunRequest {
+                task_id: "t-bad-ap".into(),
+                prompt: "Inspect repo".into(),
+                base_url: "http://127.0.0.1:8765/v1".into(),
+                model: "Qwen/Qwen2.5-Coder-7B".into(),
+                working_dir: None,
+                sandbox: None,
+                approve: Some(bad_approve.into()),
+            };
+            assert!(
+                NibuxManager::build_args(&req).is_err(),
+                "expected approve='{bad_approve}' to be rejected"
+            );
+        }
     }
 
     #[test]

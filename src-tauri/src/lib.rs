@@ -145,6 +145,15 @@ fn settings_load(app: AppHandle) -> Result<StudioSettings, String> {
 
 #[tauri::command]
 fn settings_save(settings: StudioSettings, app: AppHandle) -> Result<(), String> {
+    let trimmed_engine = settings.engine_executable_path.trim();
+    if !trimmed_engine.is_empty()
+        && !engine::process::is_valid_engine_executable_path(std::path::Path::new(trimmed_engine))
+    {
+        return Err(
+            "Configured engine path must point to a neurobrix executable (neurobrix, neurobrix.exe, neurobrix.cmd, or neurobrix.bat)."
+                .into(),
+        );
+    }
     let dir = app
         .path()
         .app_data_dir()

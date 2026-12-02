@@ -40,6 +40,16 @@ Download the installer for your platform from the [Releases](https://github.com/
 | **Linux** | `x86_64` | `.deb`, `.AppImage` |
 | **Windows** | `x86_64` | `.exe` (NSIS), `.msi` |
 
+### Unsigned installers (v0.1.0)
+
+`v0.1.0` installers are not yet notarized or code-signed. Always verify the downloaded file against `SHA256SUMS.txt` before installing:
+
+- **macOS (Gatekeeper):** After dragging **NeuroBrix Studio.app** to `/Applications`, clear the quarantine attribute before launching:
+  ```sh
+  xattr -cr "/Applications/NeuroBrix Studio.app"
+  ```
+- **Windows (SmartScreen):** When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
+
 ### Engine Requirement
 
 NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine and never imports Python internals or fabricates inference results.

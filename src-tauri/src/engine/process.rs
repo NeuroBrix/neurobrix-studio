@@ -154,9 +154,33 @@ fn push_versioned_subdirs(parent: &Path, leaf: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Returns `true` when `path` names a valid `executable_name` CLI binary
+/// (`<name>`, `<name>.exe`, `<name>.cmd`, or `<name>.bat`, case-insensitive).
+pub fn is_valid_configured_executable(executable_name: &str, path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = file_name.to_ascii_lowercase();
+    let expected = executable_name.to_ascii_lowercase();
+    lower == expected
+        || lower == format!("{expected}.exe")
+        || lower == format!("{expected}.cmd")
+        || lower == format!("{expected}.bat")
+}
+
+/// Returns `true` when `path` names a `neurobrix` executable
+/// (`neurobrix`, `neurobrix.exe`, `neurobrix.cmd`, or `neurobrix.bat`,
+/// case-insensitive).
+pub fn is_valid_engine_executable_path(path: &Path) -> bool {
+    is_valid_configured_executable("neurobrix", path)
+}
+
 pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = configured {
-        if path.is_file() {
+        if !is_valid_configured_executable(executable_name, path) {
+            return None;
+        }
+        if is_executable_file(path) {
             return Some(path.to_path_buf());
         }
     }
@@ -268,10 +292,74 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+mod common_tests {
+    use super::*;
+
+    #[test]
+    fn validates_engine_executable_file_names() {
+        for valid in [
+            "/usr/local/bin/neurobrix",
+            "/opt/venv/bin/NEUROBRIX",
+            "C:/Tools/NeuroBrix/neurobrix.exe",
+            "C:/Tools/NeuroBrix/NeuroBrix.EXE",
+            "C:/tools/neurobrix.cmd",
+            "C:/tools/neurobrix.bat",
+            "neurobrix",
+        ] {
+            assert!(
+                is_valid_engine_executable_path(Path::new(valid)),
+                "expected '{valid}' to be accepted"
+            );
+        }
+
+        for invalid in [
+            "",
+            "/bin/sh",
+            "/usr/bin/env",
+            "/tmp/evil-neurobrix",
+            "/tmp/neurobrix.sh",
+            "/tmp/neurobrix.bin",
+            "cmd.exe",
+            "/",
+        ] {
+            assert!(
+                !is_valid_engine_executable_path(Path::new(invalid)),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn locate_executable_refuses_arbitrary_configured_binary() {
+        let dir =
+            std::env::temp_dir().join(format!("nbx-studio-locate-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let arbitrary = dir.join("evil");
+        std::fs::write(&arbitrary, "#!/bin/sh\nexit 0\n").expect("write evil");
+        std::fs::set_permissions(&arbitrary, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        assert!(locate_executable("neurobrix", Some(&arbitrary)).is_none());
+
+        let valid = dir.join("neurobrix");
+        std::fs::write(&valid, "#!/bin/sh\nexit 0\n").expect("write neurobrix");
+        std::fs::set_permissions(&valid, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        assert_eq!(
+            locate_executable("neurobrix", Some(&valid)),
+            Some(valid.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn non_executable_file_is_not_treated_as_executable() {

@@ -20,6 +20,33 @@ const READINESS_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 const MAX_STDERR_BYTES: usize = 8192;
 
+const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &[
+    "--max-context",
+    "--max-tokens",
+    "--timeout",
+    "--gpu-memory-utilization",
+    "--dtype",
+    "--seed",
+    "--kv-cache-dtype",
+    "--batch-size",
+];
+const ALLOWED_EXTRA_BOOL_FLAGS: &[&str] = &["--verbose", "-v"];
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    unbracketed
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ServeStartConfig {
@@ -101,8 +128,23 @@ struct OwnedDaemon {
 }
 
 #[derive(Default)]
+struct ServeState {
+    shutting_down: bool,
+    owned: Option<OwnedDaemon>,
+}
+
 pub struct ServeManager {
-    owned: Mutex<Option<OwnedDaemon>>,
+    state: Mutex<ServeState>,
+    start_lock: tokio::sync::Mutex<()>,
+}
+
+impl Default for ServeManager {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(ServeState::default()),
+            start_lock: tokio::sync::Mutex::new(()),
+        }
+    }
 }
 
 impl ServeManager {
@@ -136,6 +178,17 @@ impl ServeManager {
             .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
         {
             return Err(format!("Rejected unsafe serve host: '{host}'."));
+        }
+
+        let has_api_key = config
+            .api_key_file
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !is_loopback_host(host) && !has_api_key {
+            return Err(format!(
+                "Refusing to bind serve to non-loopback host '{host}' without an API key file."
+            ));
         }
 
         let mut args = vec![
@@ -230,6 +283,7 @@ impl ServeManager {
             }
         }
 
+        let mut expect_value = false;
         for token in &config.extra_args {
             let trimmed = token.trim();
             if trimmed.is_empty() {
@@ -241,15 +295,48 @@ impl ServeManager {
             {
                 return Err(format!("Rejected unsafe flag token: '{trimmed}'."));
             }
-            let flag_name = trimmed.split('=').next().unwrap_or(trimmed);
-            if matches!(flag_name, "--model" | "-m" | "--http-host" | "--http-port")
-                || (trimmed.starts_with("-m") && !trimmed.starts_with("--"))
-            {
+            if expect_value {
+                let looks_like_flag = trimmed.starts_with("--")
+                    || (trimmed.starts_with('-')
+                        && !trimmed[1..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_digit()));
+                if looks_like_flag {
+                    return Err(format!(
+                        "Expected a value for the preceding extra argument, got flag '{trimmed}'."
+                    ));
+                }
+                args.push(trimmed.to_owned());
+                expect_value = false;
+                continue;
+            }
+
+            if let Some((flag_name, value)) = trimmed.split_once('=') {
+                if !ALLOWED_EXTRA_VALUE_FLAGS.contains(&flag_name) {
+                    return Err(format!(
+                        "Extra argument '{flag_name}' is not in the allowed tuning flag list."
+                    ));
+                }
+                if value.is_empty() {
+                    return Err(format!(
+                        "Extra argument '{flag_name}' requires a non-empty value."
+                    ));
+                }
+                args.push(trimmed.to_owned());
+            } else if ALLOWED_EXTRA_BOOL_FLAGS.contains(&trimmed) {
+                args.push(trimmed.to_owned());
+            } else if ALLOWED_EXTRA_VALUE_FLAGS.contains(&trimmed) {
+                args.push(trimmed.to_owned());
+                expect_value = true;
+            } else {
                 return Err(format!(
-                    "Extra arguments cannot override lifecycle-managed option '{flag_name}'."
+                    "Extra argument '{trimmed}' is not in the allowed tuning flag list."
                 ));
             }
-            args.push(trimmed.to_owned());
+        }
+        if expect_value {
+            return Err("Extra argument flag is missing its value.".into());
         }
 
         Ok(args)
@@ -322,12 +409,12 @@ impl ServeManager {
     /// Query current status: checks owned child health first, then probes loopback `/v1/models`.
     pub async fn status(&self, port: u16) -> ServeStatus {
         let owned_info = {
-            let mut guard = self.owned.lock().expect("serve manager lock");
-            if let Some(daemon) = guard.as_mut() {
+            let mut guard = self.state.lock().expect("serve manager lock");
+            if let Some(daemon) = guard.owned.as_mut() {
                 match daemon.child.try_wait() {
                     Ok(Some(exit)) => {
                         let code = exit.code();
-                        *guard = None;
+                        guard.owned = None;
                         return ServeStatus::Failed {
                             reason: format!(
                                 "The engine daemon exited unexpectedly (exit code: {}).",
@@ -383,12 +470,55 @@ impl ServeManager {
         }
     }
 
+    fn kill_owned_only(&self) {
+        let daemon = {
+            let mut guard = self.state.lock().expect("serve manager lock");
+            guard.owned.take()
+        };
+        if let Some(mut daemon) = daemon {
+            let _ = daemon.child.kill();
+            let _ = daemon.child.wait();
+        }
+    }
+
+    fn register_owned_child(
+        &self,
+        mut child: Child,
+        model: String,
+        port: u16,
+    ) -> Result<(), String> {
+        let previous = {
+            let mut guard = self.state.lock().expect("serve manager lock");
+            if guard.shutting_down {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Studio is shutting down.".into());
+            }
+            guard.owned.replace(OwnedDaemon { child, model, port })
+        };
+        if let Some(mut prev) = previous {
+            let _ = prev.child.kill();
+            let _ = prev.child.wait();
+        }
+        Ok(())
+    }
+
     /// Start (or switch) a Studio-owned `neurobrix serve --http` process and wait for readiness.
     pub async fn start(
         &self,
         config: ServeStartConfig,
         configured_path: Option<std::path::PathBuf>,
     ) -> ServeStatus {
+        let _start_guard = self.start_lock.lock().await;
+
+        if self.state.lock().expect("serve manager lock").shutting_down {
+            return ServeStatus::Failed {
+                reason: "Studio is shutting down.".into(),
+                diagnostics: None,
+            };
+        }
+
         let args = match Self::build_args(&config) {
             Ok(args) => args,
             Err(reason) => {
@@ -409,7 +539,7 @@ impl ServeManager {
         };
 
         // Stop any previously owned daemon before starting the new model.
-        self.stop_owned_sync();
+        self.kill_owned_only();
 
         let base_url = Self::base_url_for_host(config.host.as_deref(), config.port);
 
@@ -419,6 +549,13 @@ impl ServeManager {
                 models,
                 base_url,
                 port: config.port,
+            };
+        }
+
+        if self.state.lock().expect("serve manager lock").shutting_down {
+            return ServeStatus::Failed {
+                reason: "Studio is shutting down.".into(),
+                diagnostics: None,
             };
         }
 
@@ -475,24 +612,28 @@ impl ServeManager {
             });
         }
 
-        {
-            let mut guard = self.owned.lock().expect("serve manager lock");
-            *guard = Some(OwnedDaemon {
-                child,
-                model: config.model.clone(),
-                port: config.port,
-            });
+        if let Err(reason) = self.register_owned_child(child, config.model.clone(), config.port) {
+            return ServeStatus::Failed {
+                reason,
+                diagnostics: None,
+            };
         }
 
         let deadline = Instant::now() + READINESS_TIMEOUT;
         while Instant::now() < deadline {
-            // Check whether the child died while loading weights.
+            // Check whether the child died while loading weights or Studio is shutting down.
             let exited: Option<Option<i32>> = {
-                let mut guard = self.owned.lock().expect("serve manager lock");
-                if let Some(daemon) = guard.as_mut() {
+                let mut guard = self.state.lock().expect("serve manager lock");
+                if guard.shutting_down {
+                    return ServeStatus::Failed {
+                        reason: "Studio is shutting down.".into(),
+                        diagnostics: None,
+                    };
+                }
+                if let Some(daemon) = guard.owned.as_mut() {
                     if let Ok(Some(status)) = daemon.child.try_wait() {
                         let code = status.code();
-                        *guard = None;
+                        guard.owned = None;
                         Some(code)
                     } else {
                         None
@@ -530,7 +671,7 @@ impl ServeManager {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
 
-        self.stop_owned_sync();
+        self.kill_owned_only();
         let diag = stderr_buf
             .lock()
             .ok()
@@ -547,13 +688,18 @@ impl ServeManager {
 
     /// Stop only a Studio-owned daemon. External daemons are never terminated.
     pub fn stop(&self, port: u16) -> ServeStatus {
-        self.stop_owned_sync();
+        self.kill_owned_only();
         ServeStatus::Stopped { port }
     }
 
+    /// Permanently mark shutdown and terminate any Studio-owned daemon.
     pub fn stop_owned_sync(&self) {
-        let mut guard = self.owned.lock().expect("serve manager lock");
-        if let Some(mut daemon) = guard.take() {
+        let daemon = {
+            let mut guard = self.state.lock().expect("serve manager lock");
+            guard.shutting_down = true;
+            guard.owned.take()
+        };
+        if let Some(mut daemon) = daemon {
             let _ = daemon.child.kill();
             let _ = daemon.child.wait();
         }
@@ -660,16 +806,15 @@ mod tests {
             .spawn()
             .expect("spawn sleep child");
         let pid = child.id();
-        {
-            let mut guard = manager.owned.lock().expect("serve manager lock");
-            *guard = Some(OwnedDaemon {
-                child,
-                model: "test-model".into(),
-                port: 8765,
-            });
-        }
+        manager
+            .register_owned_child(child, "test-model".into(), 8765)
+            .expect("register child");
         manager.stop_owned_sync();
-        assert!(manager.owned.lock().expect("serve manager lock").is_none());
+        {
+            let guard = manager.state.lock().expect("serve manager lock");
+            assert!(guard.shutting_down);
+            assert!(guard.owned.is_none());
+        }
         // Confirm the child process is no longer alive (kill -0 fails).
         let alive = Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -680,6 +825,140 @@ mod tests {
             !alive,
             "owned serve child (PID {pid}) outlived stop_owned_sync"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn register_owned_child_reaps_when_shutting_down_and_replaces_previous() {
+        let manager = ServeManager::new();
+        let child1 = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child1");
+        let pid1 = child1.id();
+        manager
+            .register_owned_child(child1, "model-1".into(), 8765)
+            .expect("register child1");
+
+        let child2 = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child2");
+        let pid2 = child2.id();
+        manager
+            .register_owned_child(child2, "model-2".into(), 8765)
+            .expect("register child2");
+
+        // child1 must be killed and reaped when replaced.
+        let alive1 = Command::new("kill")
+            .args(["-0", &pid1.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive1, "previous child (PID {pid1}) was not reaped");
+
+        // Regular stop kills child2 without marking shutting_down.
+        assert_eq!(manager.stop(8765), ServeStatus::Stopped { port: 8765 });
+        let alive2 = Command::new("kill")
+            .args(["-0", &pid2.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive2, "stopped child (PID {pid2}) outlived stop()");
+        assert!(!manager.state.lock().expect("lock").shutting_down);
+
+        // Shutdown marks shutting_down = true; any newly spawned child is reaped immediately.
+        manager.stop_owned_sync();
+        let late_child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn late child");
+        let late_pid = late_child.id();
+        let err = manager
+            .register_owned_child(late_child, "late-model".into(), 8765)
+            .expect_err("must reject child after shutdown");
+        assert!(err.contains("shutting down"));
+        let late_alive = Command::new("kill")
+            .args(["-0", &late_pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !late_alive,
+            "late child (PID {late_pid}) was left orphaned after shutdown"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_aborts_cleanly_after_stop_owned_sync() {
+        let manager = ServeManager::new();
+        manager.stop_owned_sync();
+        let cfg = ServeStartConfig {
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            port: 8765,
+            ..Default::default()
+        };
+        match manager.start(cfg, None).await {
+            ServeStatus::Failed { reason, .. } => {
+                assert!(
+                    reason.contains("shutting down"),
+                    "unexpected failure reason: {reason}"
+                );
+            }
+            other => panic!("expected Failed on shutdown, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn refuses_non_loopback_host_without_api_key_and_accepts_with_api_key() {
+        for host in ["0.0.0.0", "::", "192.168.1.25", "example.com"] {
+            let without_key = ServeStartConfig {
+                model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+                host: Some(host.into()),
+                port: 8765,
+                api_key_file: None,
+                ..Default::default()
+            };
+            assert!(
+                ServeManager::build_args(&without_key).is_err(),
+                "expected non-loopback host '{host}' without API key to be refused"
+            );
+
+            let with_key = ServeStartConfig {
+                model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+                host: Some(host.into()),
+                port: 8765,
+                api_key_file: Some("/etc/nbx.key".into()),
+                ..Default::default()
+            };
+            assert!(
+                ServeManager::build_args(&with_key).is_ok(),
+                "expected non-loopback host '{host}' with API key to be accepted"
+            );
+        }
+
+        for loopback in ["127.0.0.1", "::1", "[::1]", "localhost"] {
+            let cfg = ServeStartConfig {
+                model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+                host: Some(loopback.into()),
+                port: 8765,
+                api_key_file: None,
+                ..Default::default()
+            };
+            assert!(
+                ServeManager::build_args(&cfg).is_ok(),
+                "expected loopback host '{loopback}' without API key to be accepted"
+            );
+        }
     }
 
     #[test]
@@ -695,7 +974,7 @@ mod tests {
             timeout: Some(3600),
             api_key_file: Some("/etc/nbx.key".into()),
             verbosity: Some("debug".into()),
-            extra_args: vec!["--extra".into()],
+            extra_args: vec!["--verbose".into(), "--batch-size=4".into()],
             ..Default::default()
         };
         let args = ServeManager::build_args(&cfg).expect("valid config");
@@ -713,7 +992,8 @@ mod tests {
         assert!(args.contains(&"--api-key-file".to_owned()));
         assert!(args.contains(&"/etc/nbx.key".to_owned()));
         assert!(args.contains(&"-vv".to_owned()));
-        assert!(args.contains(&"--extra".to_owned()));
+        assert!(args.contains(&"--verbose".to_owned()));
+        assert!(args.contains(&"--batch-size=4".to_owned()));
         assert_eq!(
             ServeManager::base_url_for_host(cfg.host.as_deref(), cfg.port),
             "http://127.0.0.1:9000/v1"
@@ -779,16 +1059,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_extra_args_overriding_managed_model_or_endpoint() {
+    fn rejects_extra_args_not_in_tuning_allow_list() {
         for forbidden in [
             "--model",
             "--model=other/model",
+            "--mod=evil",
             "-m",
             "-mother",
             "--http-host",
             "--http-host=0.0.0.0",
+            "--http-ho=0.0.0.0",
             "--http-port",
             "--http-port=9999",
+            "--extra",
+            "--unknown=1",
         ] {
             let cfg = ServeStartConfig {
                 model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
@@ -805,12 +1089,30 @@ mod tests {
         let allowed = ServeStartConfig {
             model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
             port: 8765,
-            extra_args: vec!["--extra".into(), "--max-batch=4".into()],
+            extra_args: vec![
+                "--max-context=8192".into(),
+                "--max-tokens".into(),
+                "1024".into(),
+                "--timeout=600".into(),
+                "--gpu-memory-utilization=0.85".into(),
+                "--dtype=bf16".into(),
+                "--seed".into(),
+                "42".into(),
+                "--verbose".into(),
+                "-v".into(),
+                "--kv-cache-dtype=fp8".into(),
+                "--batch-size=4".into(),
+            ],
             ..Default::default()
         };
-        let args = ServeManager::build_args(&allowed).expect("unrelated extra flags allowed");
-        assert!(args.contains(&"--extra".to_owned()));
-        assert!(args.contains(&"--max-batch=4".to_owned()));
+        let args = ServeManager::build_args(&allowed).expect("allow-listed tuning flags accepted");
+        assert!(args.contains(&"--max-context=8192".to_owned()));
+        assert!(args.contains(&"--max-tokens".to_owned()));
+        assert!(args.contains(&"1024".to_owned()));
+        assert!(args.contains(&"--gpu-memory-utilization=0.85".to_owned()));
+        assert!(args.contains(&"--dtype=bf16".to_owned()));
+        assert!(args.contains(&"--kv-cache-dtype=fp8".to_owned()));
+        assert!(args.contains(&"--batch-size=4".to_owned()));
     }
 
     #[test]
