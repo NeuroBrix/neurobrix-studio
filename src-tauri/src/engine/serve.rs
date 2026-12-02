@@ -719,8 +719,17 @@ impl ServeManager {
     }
 
     /// Stop only a Studio-owned daemon. External daemons are never terminated.
-    pub fn stop(&self, port: u16) -> ServeStatus {
-        self.kill_owned_only();
+    pub async fn stop(&self, port: u16) -> ServeStatus {
+        let daemon = {
+            let mut guard = self.state.lock().expect("serve manager lock");
+            guard.owned.take()
+        };
+        if let Some(mut daemon) = daemon {
+            let _ = tokio::task::spawn_blocking(move || {
+                terminate_gracefully(&mut daemon.child, GRACEFUL_STOP_TIMEOUT);
+            })
+            .await;
+        }
         ServeStatus::Stopped { port }
     }
 
@@ -860,8 +869,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn register_owned_child_reaps_when_shutting_down_and_replaces_previous() {
+    #[tokio::test]
+    async fn register_owned_child_reaps_when_shutting_down_and_replaces_previous() {
         let manager = ServeManager::new();
         let child1 = Command::new("sh")
             .args(["-c", "sleep 60"])
@@ -896,7 +905,10 @@ mod tests {
         assert!(!alive1, "previous child (PID {pid1}) was not reaped");
 
         // Regular stop kills child2 without marking shutting_down.
-        assert_eq!(manager.stop(8765), ServeStatus::Stopped { port: 8765 });
+        assert_eq!(
+            manager.stop(8765).await,
+            ServeStatus::Stopped { port: 8765 }
+        );
         let alive2 = Command::new("kill")
             .args(["-0", &pid2.to_string()])
             .status()
@@ -1172,36 +1184,35 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn stop_sends_sigterm_so_daemon_cleans_instance_files() {
+    #[tokio::test]
+    async fn stop_sends_sigterm_so_daemon_cleans_instance_files() {
         let tmp =
             std::env::temp_dir().join(format!("nbx_studio_graceful_stop_{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        let script = format!(
-            r#"f='{}'; trap 'rm -f "$f"; exit 0' TERM; touch "$f"; while true; do sleep 0.05; done"#,
-            tmp.display()
-        );
         let child = Command::new("sh")
-            .args(["-c", &script])
+            .arg("-c")
+            .arg(r#"f="$1"; trap 'rm -f "$f"; exit 0' TERM; touch "$f"; while true; do sleep 0.05; done"#)
+            .arg("_")
+            .arg(&tmp)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn sh trap test child");
 
-        // Wait until the child has created the sentinel file (simulating daemon.sock/daemon.pid).
-        let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !tmp.exists() && std::time::Instant::now() < wait_deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(tmp.exists(), "sentinel file must exist before stop");
-
         let manager = ServeManager::new();
         manager
             .register_owned_child(child, "test-model".into(), 18765)
             .expect("register owned child");
 
-        let status = manager.stop(18765);
+        // Wait until the child has created the sentinel file (simulating daemon.sock/daemon.pid).
+        let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !tmp.exists() && std::time::Instant::now() < wait_deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(tmp.exists(), "sentinel file must exist before stop");
+
+        let status = manager.stop(18765).await;
         assert!(matches!(status, ServeStatus::Stopped { port: 18765 }));
         assert!(
             !tmp.exists(),
