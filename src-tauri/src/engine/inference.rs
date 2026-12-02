@@ -12,6 +12,33 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
+pub const ACCEPT_SLOW_HEADER: &str = "X-NeuroBrix-Accept-Slow";
+pub const ACCEPT_SLOW_HEADER_VALUE: &str = "1";
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const STANDARD_IMAGE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Return the total HTTP request timeout for `/v1/images/generations`.
+///
+/// Standard requests keep a 10-minute upper bound. Consented slow requests
+/// (`accept_slow = true`) omit the total request deadline because execution
+/// may legitimately exceed an hour; connection establishment still uses
+/// [`CONNECT_TIMEOUT`] and cancellation is handled via [`InferenceManager::cancel`].
+pub fn image_request_timeout(accept_slow: bool) -> Option<Duration> {
+    if accept_slow {
+        None
+    } else {
+        Some(STANDARD_IMAGE_TIMEOUT)
+    }
+}
+
+fn build_image_client(accept_slow: bool) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+    if let Some(timeout) = image_request_timeout(accept_slow) {
+        builder = builder.timeout(timeout);
+    }
+    builder.build()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessagePayload {
@@ -34,6 +61,8 @@ pub struct ChatStreamRequest {
     pub repetition_penalty: Option<f32>,
     #[serde(default)]
     pub seed: Option<i64>,
+    #[serde(default)]
+    pub accept_slow: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +91,8 @@ pub struct ImageGenRequest {
     #[serde(default)]
     pub guidance_scale: Option<f32>,
     pub seed: Option<i64>,
+    #[serde(default)]
+    pub accept_slow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,17 +161,21 @@ impl InferenceManager {
         }
 
         let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())?;
 
         let endpoint = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
+        let mut request_builder = client.post(&endpoint).json(&body);
+        if req.accept_slow {
+            request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
+        }
         let resp = tokio::select! {
             _ = &mut rx => {
                 let _ = on_event.send(StreamEvent::Cancelled);
                 return Ok(());
             }
-            sent = client.post(&endpoint).json(&body).send() => match sent {
+            sent = request_builder.send() => match sent {
                 Ok(r) => r,
                 Err(err) => {
                     let msg = format!("Could not reach inference endpoint: {err}");
@@ -207,6 +242,21 @@ impl InferenceManager {
             }
         }
     }
+    /// Call `/v1/images/generations` with explicit cancellation via [`Self::cancel`]
+    /// and persist the resulting PNG into `output_dir`.
+    pub async fn generate_image(
+        &self,
+        req: ImageGenRequest,
+        output_dir: &Path,
+    ) -> Result<GeneratedMedia, String> {
+        let _ = self.cancel();
+        let (tx, rx) = oneshot::channel::<()>();
+        {
+            let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
+            *guard = Some(tx);
+        }
+        generate_image_with_cancel(req, output_dir, Some(rx)).await
+    }
 }
 
 pub fn parse_sse_delta(payload: &str) -> Option<(String, Option<String>)> {
@@ -229,10 +279,10 @@ pub fn parse_sse_delta(payload: &str) -> Option<(String, Option<String>)> {
     }
 }
 
-/// Call `/v1/images/generations` and persist the resulting PNG into `output_dir`.
-pub async fn generate_image(
+async fn generate_image_with_cancel(
     req: ImageGenRequest,
     output_dir: &Path,
+    mut cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<GeneratedMedia, String> {
     let mut body = serde_json::json!({
         "model": req.model,
@@ -252,18 +302,23 @@ pub async fn generate_image(
         body["seed"] = serde_json::json!(seed);
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_image_client(req.accept_slow).map_err(|e| e.to_string())?;
 
     let endpoint = format!("{}/images/generations", req.base_url.trim_end_matches('/'));
-    let resp = client
-        .post(&endpoint)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Image generation request failed: {e}"))?;
+    let mut request_builder = client.post(&endpoint).json(&body);
+    if req.accept_slow {
+        request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
+    }
+    let resp = match cancel_rx.as_mut() {
+        Some(rx) => tokio::select! {
+            _ = rx => return Err("Image generation cancelled.".to_owned()),
+            sent = request_builder.send() => sent.map_err(|e| format!("Image generation request failed: {e}"))?,
+        },
+        None => request_builder
+            .send()
+            .await
+            .map_err(|e| format!("Image generation request failed: {e}"))?,
+    };
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -271,10 +326,16 @@ pub async fn generate_image(
         return Err(format!("Engine returned HTTP {status}: {text}"));
     }
 
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to decode image response: {e}"))?;
+    let val: serde_json::Value = match cancel_rx.as_mut() {
+        Some(rx) => tokio::select! {
+            _ = rx => return Err("Image generation cancelled.".to_owned()),
+            decoded = resp.json() => decoded.map_err(|e| format!("Failed to decode image response: {e}"))?,
+        },
+        None => resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to decode image response: {e}"))?,
+    };
     let b64 = val
         .get("data")
         .and_then(|d| d.get(0))
@@ -318,5 +379,34 @@ mod tests {
     fn ignores_empty_deltas() {
         let chunk = r#"{"choices":[{"delta":{}}]}"#;
         assert!(parse_sse_delta(chunk).is_none());
+    }
+
+    #[test]
+    fn accept_slow_defaults_false_and_deserializes_true() {
+        let default_chat: ChatStreamRequest = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:8765/v1","model":"m","messages":[]}"#,
+        )
+        .expect("default chat request");
+        assert!(!default_chat.accept_slow);
+
+        let consented_chat: ChatStreamRequest = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:8765/v1","model":"m","messages":[],"acceptSlow":true}"#,
+        )
+        .expect("consented chat request");
+        assert!(consented_chat.accept_slow);
+
+        let consented_image: ImageGenRequest = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:8765/v1","model":"m","prompt":"cat","acceptSlow":true}"#,
+        )
+        .expect("consented image request");
+        assert!(consented_image.accept_slow);
+    }
+
+    #[test]
+    fn image_timeout_policy_disables_total_deadline_only_when_accept_slow() {
+        assert_eq!(image_request_timeout(false), Some(STANDARD_IMAGE_TIMEOUT));
+        assert_eq!(image_request_timeout(true), None);
+        assert!(build_image_client(false).is_ok());
+        assert!(build_image_client(true).is_ok());
     }
 }

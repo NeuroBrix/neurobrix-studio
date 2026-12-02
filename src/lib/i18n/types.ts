@@ -79,6 +79,16 @@ export interface Messages {
     completed: string;
     failed: string;
   };
+  slowPlanModal: {
+    title: string;
+    warning: string;
+    modelLabel: string;
+    strategyLabel: string;
+    estimateLabel: string;
+    estimateUnknown: string;
+    accept: string;
+    cancel: string;
+  };
   families: {
     LLM: string;
     CODE: string;
