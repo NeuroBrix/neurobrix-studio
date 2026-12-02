@@ -1,4 +1,25 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  parseSlowPlanConsentFromError,
+  type SlowPlanConsentPayload,
+  SlowPlanConsentRequiredError,
+} from "./slow-plan-consent.js";
+
+export {
+  ACCEPT_SLOW_HEADER,
+  ACCEPT_SLOW_HEADER_VALUE,
+  buildInferenceHeaders,
+  fetchInference,
+  parseSlowPlanConsentFromError,
+  parseSlowPlanConsentFromResponse,
+  parseSlowPlanConsentPayload,
+  SLOW_PLAN_CONSENT_ERROR_CODE,
+  type SlowPlanConsentPayload,
+  SlowPlanConsentRequiredError,
+  type SlowPlanEstimateRate,
+  slowPlanConsentPayloadSchema,
+  slowPlanEstimateRateSchema,
+} from "./slow-plan-consent.js";
 
 export type StudioTheme = "system" | "light" | "dark";
 export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
@@ -318,13 +339,35 @@ export async function streamChat(
     topK?: number | null;
     repetitionPenalty?: number | null;
     seed?: number | null;
+    acceptSlow?: boolean;
   },
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native Tauri runtime required for inference.");
   const channel = new Channel<StreamEvent>();
-  channel.onmessage = onEvent;
-  await invoke("inference_chat_stream", { request, onEvent: channel });
+  let consentPayload: SlowPlanConsentPayload | null = null;
+  channel.onmessage = (ev) => {
+    if (ev.event === "error") {
+      const parsed = parseSlowPlanConsentFromError(ev.message);
+      if (parsed) {
+        consentPayload = parsed;
+        return;
+      }
+    }
+    onEvent(ev);
+  };
+  try {
+    await invoke("inference_chat_stream", { request, onEvent: channel });
+  } catch (err: unknown) {
+    const parsed = consentPayload ?? parseSlowPlanConsentFromError(err);
+    if (parsed) {
+      throw new SlowPlanConsentRequiredError(parsed);
+    }
+    throw err;
+  }
+  if (consentPayload) {
+    throw new SlowPlanConsentRequiredError(consentPayload);
+  }
 }
 
 export async function cancelInference(): Promise<boolean> {
@@ -340,9 +383,18 @@ export async function generateImage(request: {
   steps?: number;
   guidanceScale?: number | null;
   seed?: number | null;
+  acceptSlow?: boolean;
 }): Promise<GeneratedMedia> {
   if (!isTauri()) throw new Error("Native Tauri runtime required for image generation.");
-  return invoke<GeneratedMedia>("inference_generate_image", { request });
+  try {
+    return await invoke<GeneratedMedia>("inference_generate_image", { request });
+  } catch (err: unknown) {
+    const parsed = parseSlowPlanConsentFromError(err);
+    if (parsed) {
+      throw new SlowPlanConsentRequiredError(parsed);
+    }
+    throw err;
+  }
 }
 
 export async function listHistory(): Promise<ConversationSummary[]> {

@@ -60,6 +60,16 @@ export const en: Messages = {
     completed: "Model downloaded and ready.",
     failed: "Download failed",
   },
+  slowPlanModal: {
+    title: "Slow execution plan",
+    warning: "This may take a very long time.",
+    modelLabel: "Model",
+    strategyLabel: "Execution strategy",
+    estimateLabel: "Estimated time / speed",
+    estimateUnknown: "unknown",
+    accept: "Accept",
+    cancel: "Cancel",
+  },
   families: {
     LLM: "Language (LLM)",
     CODE: "Coding",

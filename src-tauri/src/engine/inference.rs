@@ -12,6 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
+pub const ACCEPT_SLOW_HEADER: &str = "X-NeuroBrix-Accept-Slow";
+pub const ACCEPT_SLOW_HEADER_VALUE: &str = "1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessagePayload {
@@ -34,6 +37,8 @@ pub struct ChatStreamRequest {
     pub repetition_penalty: Option<f32>,
     #[serde(default)]
     pub seed: Option<i64>,
+    #[serde(default)]
+    pub accept_slow: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +67,8 @@ pub struct ImageGenRequest {
     #[serde(default)]
     pub guidance_scale: Option<f32>,
     pub seed: Option<i64>,
+    #[serde(default)]
+    pub accept_slow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,12 +142,16 @@ impl InferenceManager {
             .map_err(|e| e.to_string())?;
 
         let endpoint = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
+        let mut request_builder = client.post(&endpoint).json(&body);
+        if req.accept_slow {
+            request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
+        }
         let resp = tokio::select! {
             _ = &mut rx => {
                 let _ = on_event.send(StreamEvent::Cancelled);
                 return Ok(());
             }
-            sent = client.post(&endpoint).json(&body).send() => match sent {
+            sent = request_builder.send() => match sent {
                 Ok(r) => r,
                 Err(err) => {
                     let msg = format!("Could not reach inference endpoint: {err}");
@@ -258,9 +269,11 @@ pub async fn generate_image(
         .map_err(|e| e.to_string())?;
 
     let endpoint = format!("{}/images/generations", req.base_url.trim_end_matches('/'));
-    let resp = client
-        .post(&endpoint)
-        .json(&body)
+    let mut request_builder = client.post(&endpoint).json(&body);
+    if req.accept_slow {
+        request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
+    }
+    let resp = request_builder
         .send()
         .await
         .map_err(|e| format!("Image generation request failed: {e}"))?;
@@ -318,5 +331,26 @@ mod tests {
     fn ignores_empty_deltas() {
         let chunk = r#"{"choices":[{"delta":{}}]}"#;
         assert!(parse_sse_delta(chunk).is_none());
+    }
+
+    #[test]
+    fn accept_slow_defaults_false_and_deserializes_true() {
+        let default_chat: ChatStreamRequest = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:8765/v1","model":"m","messages":[]}"#,
+        )
+        .expect("default chat request");
+        assert!(!default_chat.accept_slow);
+
+        let consented_chat: ChatStreamRequest = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:8765/v1","model":"m","messages":[],"acceptSlow":true}"#,
+        )
+        .expect("consented chat request");
+        assert!(consented_chat.accept_slow);
+
+        let consented_image: ImageGenRequest = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:8765/v1","model":"m","prompt":"cat","acceptSlow":true}"#,
+        )
+        .expect("consented image request");
+        assert!(consented_image.accept_slow);
     }
 }

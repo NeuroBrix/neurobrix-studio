@@ -28,6 +28,8 @@ import {
   readProjectMemory,
   runNibuxTask,
   type ServeStatus,
+  type SlowPlanConsentPayload,
+  SlowPlanConsentRequiredError,
   type StoredMessage,
   type StudioSettings,
   saveHistoryItem,
@@ -48,6 +50,12 @@ export interface NibuxLogLine {
   id: string;
   stream: "stdout" | "stderr" | "system";
   text: string;
+}
+
+export interface PendingSlowPlanConsent {
+  payload: SlowPlanConsentPayload;
+  prompt: string;
+  retry: () => Promise<void>;
 }
 
 const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
@@ -104,6 +112,9 @@ export class StudioState {
 
   // Start-on-send confirmation modal state (prevents silent multi-GB start when idle)
   pendingStartConfirm = $state.raw<{ model: CatalogModel; prompt: string } | null>(null);
+
+  // Slow-plan consent modal state (HTTP 409 slow_plan_consent_required)
+  pendingSlowPlanConsent = $state.raw<PendingSlowPlanConsent | null>(null);
 
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
@@ -478,7 +489,23 @@ export class StudioState {
     await this.sendPrompt(pending.prompt, { confirmedStart: true });
   }
 
-  async sendPrompt(prompt: string, options?: { confirmedStart?: boolean }): Promise<void> {
+  cancelSlowPlanConsent(): string | null {
+    const prompt = this.pendingSlowPlanConsent?.prompt ?? null;
+    this.pendingSlowPlanConsent = null;
+    return prompt;
+  }
+
+  async confirmSlowPlanConsent(): Promise<void> {
+    const pending = this.pendingSlowPlanConsent;
+    if (!pending) return;
+    this.pendingSlowPlanConsent = null;
+    await pending.retry();
+  }
+
+  async sendPrompt(
+    prompt: string,
+    options?: { confirmedStart?: boolean; acceptSlow?: boolean },
+  ): Promise<void> {
     const trimmed = prompt.trim();
     if (!trimmed || this.generating || this.nibuxRunning) return;
     if (!this.selectedModel) {
@@ -508,6 +535,7 @@ export class StudioState {
     const capturedMode = this.workspaceMode;
     const capturedProjectId = this.activeProjectId;
     const capturedInstructions = this.activeProjectMemory?.instructionsMarkdown.trim() ?? "";
+    const messagesBeforeSend = this.messages;
 
     this.inferenceError = null;
     this.generating = true;
@@ -535,6 +563,7 @@ export class StudioState {
           steps: this.settings.imageSteps,
           guidanceScale: this.settings.imageGuidanceScale,
           seed: this.settings.seed,
+          acceptSlow: options?.acceptSlow,
         });
         const assistantMsg: StoredMessage = {
           id: makeId("msg"),
@@ -579,6 +608,7 @@ export class StudioState {
             topK: this.settings.topK,
             repetitionPenalty: this.settings.repetitionPenalty,
             seed: this.settings.seed,
+            acceptSlow: options?.acceptSlow,
           },
           (ev) => {
             if (ev.event === "delta") {
@@ -605,7 +635,20 @@ export class StudioState {
         projectId: capturedProjectId,
       });
     } catch (err: unknown) {
-      this.inferenceError = err instanceof Error ? err.message : String(err);
+      if (err instanceof SlowPlanConsentRequiredError) {
+        this.messages = messagesBeforeSend;
+        this.inferenceError = null;
+        this.pendingSlowPlanConsent = {
+          payload: err.payload,
+          prompt: trimmed,
+          retry: async () => {
+            this.selectedModel = capturedModel;
+            await this.sendPrompt(trimmed, { confirmedStart: true, acceptSlow: true });
+          },
+        };
+      } else {
+        this.inferenceError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
       this.generating = false;
     }

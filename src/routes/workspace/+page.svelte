@@ -10,6 +10,7 @@
     Terminal,
   } from "@lucide/svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
+  import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
@@ -41,6 +42,13 @@
 
   function handleCancelStart(): void {
     const restored = studio.cancelPendingStart();
+    if (restored && !promptDraft.trim()) {
+      promptDraft = restored;
+    }
+  }
+
+  function handleCancelSlowPlan(): void {
+    const restored = studio.cancelSlowPlanConsent();
     if (restored && !promptDraft.trim()) {
       promptDraft = restored;
     }
@@ -516,4 +524,9 @@
       </div>
     </div>
   {/if}
+  <SlowPlanConsentModal
+    payload={studio.pendingSlowPlanConsent?.payload ?? null}
+    oncancel={handleCancelSlowPlan}
+    onaccept={() => void studio.confirmSlowPlanConsent()}
+  />
 </section>

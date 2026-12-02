@@ -60,6 +60,16 @@ export const ar: Messages = {
     completed: "تم تحميل النموذج وهو جاهز.",
     failed: "فشل التحميل",
   },
+  slowPlanModal: {
+    title: "خطة تنفيذ بطيئة",
+    warning: "قد يستغرق هذا وقتاً طويلاً جداً.",
+    modelLabel: "النموذج",
+    strategyLabel: "استراتيجية التنفيذ",
+    estimateLabel: "الوقت / السرعة المقدّرة",
+    estimateUnknown: "غير معروف",
+    accept: "قبول",
+    cancel: "إلغاء",
+  },
   families: {
     LLM: "اللغة (LLM)",
     CODE: "البرمجة",

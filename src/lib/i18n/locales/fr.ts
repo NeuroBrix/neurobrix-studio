@@ -60,6 +60,16 @@ export const fr: Messages = {
     completed: "Modèle téléchargé et prêt.",
     failed: "Échec du téléchargement",
   },
+  slowPlanModal: {
+    title: "Plan d'exécution lent",
+    warning: "Cette opération peut prendre beaucoup de temps.",
+    modelLabel: "Modèle",
+    strategyLabel: "Stratégie d'exécution",
+    estimateLabel: "Temps / vitesse estimé",
+    estimateUnknown: "inconnu",
+    accept: "Accepter",
+    cancel: "Annuler",
+  },
   families: {
     LLM: "Langage (LLM)",
     CODE: "Code",
