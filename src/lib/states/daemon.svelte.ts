@@ -28,11 +28,11 @@ export type DaemonLifecycleState =
 export class DaemonLifecycle {
   status = $state.raw<DaemonStatus | undefined>(undefined);
   failure = $state.raw<string | null>(null);
-  isMutating = $state(false);
+  pendingAction = $state<"starting" | "stopping" | null>(null);
+  isRefreshing = $state(false);
 
   #pollHandle: ReturnType<typeof setTimeout> | undefined;
   #disposed = false;
-  #polling = false;
   /** Bumped by every mutation: a read that was in flight when a mutation
    * completed is superseded and discarded, so a stale Ready never
    * resurrects the stop control over a confirmed Stopped. */
@@ -40,6 +40,10 @@ export class DaemonLifecycle {
   /** A mutation's failure stays visible across polls — only the user's
    * next action (a retry or a successful mutation) replaces it. */
   #failureIsFromMutation = false;
+
+  get isMutating(): boolean {
+    return this.pendingAction !== null;
+  }
 
   constructor(
     private readonly pollIntervalMs = 5_000,
@@ -68,8 +72,8 @@ export class DaemonLifecycle {
     // A read concurrent with a mutation answers the state from before it:
     // it may not overwrite what the mutation committed. The mutation's own
     // completion schedules the next read, so nothing is lost here.
-    if (this.#disposed || this.#polling || this.isMutating) return;
-    this.#polling = true;
+    if (this.#disposed || this.isRefreshing || this.isMutating) return;
+    this.isRefreshing = true;
     const epoch = this.#epoch;
     try {
       const status = await this.read();
@@ -85,7 +89,7 @@ export class DaemonLifecycle {
         this.#failureIsFromMutation = false;
       }
     } finally {
-      this.#polling = false;
+      this.isRefreshing = false;
     }
     this.#scheduleNext();
   }
@@ -127,7 +131,7 @@ export class DaemonLifecycle {
    * diagnostics, never silently retried. */
   async start(modelId: string): Promise<void> {
     if (this.#rejectWhenBusy("A daemon start or stop is already in progress.")) return;
-    this.isMutating = true;
+    this.pendingAction = "starting";
     this.#epoch++;
     try {
       this.status = await this.startCall(modelId);
@@ -136,7 +140,7 @@ export class DaemonLifecycle {
     } catch (error) {
       this.#surface(error);
     } finally {
-      this.isMutating = false;
+      this.pendingAction = null;
       this.#scheduleNext();
     }
   }
@@ -145,7 +149,7 @@ export class DaemonLifecycle {
    * does not own, and so does this. */
   async stop(): Promise<void> {
     if (this.#rejectWhenBusy("A daemon stop is already in progress.")) return;
-    this.isMutating = true;
+    this.pendingAction = "stopping";
     this.#epoch++;
     try {
       this.status = await this.stopCall();
@@ -154,7 +158,7 @@ export class DaemonLifecycle {
     } catch (error) {
       this.#surface(error);
     } finally {
-      this.isMutating = false;
+      this.pendingAction = null;
       this.#scheduleNext();
     }
   }

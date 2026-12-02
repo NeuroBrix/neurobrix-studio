@@ -170,17 +170,17 @@ describe("DaemonLifecycle", () => {
     // serving daemon after a confirmed stop.
     const readGate = Promise.withResolvers<DaemonStatus>();
     const mutationGate = Promise.withResolvers<DaemonStatus>();
-    const daemon = new DaemonLifecycle(
-      5_000,
-      () => readGate.promise,
-      () => mutationGate.promise,
-    );
+    const read = vi.fn(() => readGate.promise);
+    const daemon = new DaemonLifecycle(5_000, read, () => mutationGate.promise);
     daemon.status = ready;
 
     const mutation = daemon.start("x");
+    expect(daemon.pendingAction).toBe("starting");
     const poll = daemon.refresh();
+    expect(read).not.toHaveBeenCalled();
     mutationGate.resolve(stopped);
     await mutation;
+    expect(daemon.pendingAction).toBeNull();
     expect(daemon.status).toEqual(stopped);
 
     readGate.resolve(ready);

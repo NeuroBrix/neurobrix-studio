@@ -89,12 +89,94 @@ test("an expected death reports the recorded idle timeout", async () => {
 
 test("a starting daemon offers the stop that recovers a wedged load", async () => {
   const { daemon, stopCall } = scripted({ state: "starting", model: "TinyLlama-1.1B-Chat-v1.0" });
+  stopCall.mockResolvedValue({ state: "stopped", stale_files: false });
   const screen = await render(DaemonPanel, { daemon });
   await expect
     .element(screen.getByText("Starting the daemon for TinyLlama-1.1B-Chat-v1.0…"))
     .toBeVisible();
   await screen.getByRole("button", { name: "Stop daemon" }).click();
   expect(stopCall).toHaveBeenCalledTimes(1);
+  await expect.element(screen.getByRole("button", { name: "Start daemon" })).toBeVisible();
+});
+
+test("pending start and stop mutations render their own state without stale status", async () => {
+  const startGate = Promise.withResolvers<DaemonStatus>();
+  const stopGate = Promise.withResolvers<DaemonStatus>();
+  const daemon = new DaemonLifecycle(
+    60_000,
+    vi.fn().mockResolvedValue({ state: "stopped", stale_files: false }),
+    vi.fn(() => startGate.promise),
+    vi.fn(() => stopGate.promise),
+  );
+  daemon.status = { state: "stopped", stale_files: false };
+  const screen = await render(DaemonPanel, { daemon });
+
+  await screen.getByRole("textbox").fill("TinyLlama-1.1B-Chat-v1.0");
+  await screen.getByRole("button", { name: "Start daemon" }).click();
+  await expect.element(screen.getByText("Starting the daemon…")).toBeVisible();
+  expect(screen.container.querySelector("button")).toBeNull();
+  startGate.resolve(ready);
+  await expect.element(screen.getByRole("button", { name: "Stop daemon" })).toBeVisible();
+
+  await screen.getByRole("button", { name: "Stop daemon" }).click();
+  await expect.element(screen.getByText("Stopping the daemon…")).toBeVisible();
+  stopGate.resolve({ state: "stopped", stale_files: false });
+  await expect.element(screen.getByText("No daemon is running.")).toBeVisible();
+});
+
+test("an owned contract failure keeps the Stop daemon button beside Check again", async () => {
+  const { daemon, stopCall } = scripted({
+    state: "contract_failure",
+    reason: "the response speaks protocol version 2",
+    diagnostics: "handshake refused",
+    owned: true,
+  });
+  stopCall.mockResolvedValue({ state: "stopped", stale_files: false });
+  const screen = await render(DaemonPanel, { daemon });
+  await expect.element(screen.getByText(/protocol version 2/)).toBeVisible();
+  await expect.element(screen.getByText("handshake refused")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Check again" })).toBeVisible();
+  await screen.getByRole("button", { name: "Stop daemon" }).click();
+  expect(stopCall).toHaveBeenCalledTimes(1);
+  await expect.element(screen.getByRole("button", { name: "Start daemon" })).toBeVisible();
+});
+
+test("an unowned contract failure does not offer a Stop daemon button", async () => {
+  const { daemon } = scripted({
+    state: "contract_failure",
+    reason: "the response speaks protocol version 2",
+    owned: false,
+  });
+  const screen = await render(DaemonPanel, { daemon });
+  await expect.element(screen.getByText(/protocol version 2/)).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Check again" })).toBeVisible();
+  expect(
+    Array.from(screen.container.querySelectorAll("button")).map((b) => b.textContent?.trim()),
+  ).toEqual(["Check again"]);
+});
+
+test("Check again shows Checking… and is disabled while a refresh is in flight", async () => {
+  const readGate = Promise.withResolvers<DaemonStatus>();
+  const daemon = new DaemonLifecycle(
+    60_000,
+    vi.fn(() => readGate.promise),
+  );
+  daemon.status = {
+    state: "unavailable",
+    reason: "No NeuroBrix engine was found on this computer.",
+  };
+  const screen = await render(DaemonPanel, { daemon });
+  const checkingBtn = screen.getByRole("button", { name: "Checking…" });
+  await expect.element(checkingBtn).toBeVisible();
+  await expect.element(checkingBtn).toBeDisabled();
+
+  readGate.resolve({
+    state: "unavailable",
+    reason: "No NeuroBrix engine was found on this computer.",
+  });
+  const idleBtn = screen.getByRole("button", { name: "Check again" });
+  await expect.element(idleBtn).toBeVisible();
+  await expect.element(idleBtn).toBeEnabled();
 });
 
 test("a crash renders the failure path, its diagnostics, and a restart", async () => {

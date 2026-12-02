@@ -50,7 +50,8 @@ describe("daemonStatusSchema", () => {
     ],
     ["died unexpected with only the required fields", { state: "died", expected: false }],
     ["unavailable", { state: "unavailable", reason: "no engine" }],
-    ["contract failure", { state: "contract_failure", reason: "bad stamps" }],
+    ["contract failure", { state: "contract_failure", reason: "bad stamps", owned: false }],
+    ["owned contract failure", { state: "contract_failure", reason: "bad stamps", owned: true }],
   ])("accepts the documented %s response", (_name, input) => {
     expect(v.parse(daemonStatusSchema, input)).toBeTruthy();
   });

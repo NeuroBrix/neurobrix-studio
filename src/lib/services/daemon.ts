@@ -45,6 +45,7 @@ export const daemonStatusSchema = v.union([
     state: v.literal("contract_failure"),
     reason: v.string(),
     diagnostics: v.optional(v.string()),
+    owned: v.optional(v.boolean()),
   }),
 ]);
 
@@ -92,6 +93,7 @@ export type DaemonMutationFailure = v.InferOutput<typeof daemonMutationFailureSc
 const STATUS_CONTRACT_FAILURE: DaemonStatus = {
   state: "contract_failure",
   reason: "The desktop shell returned a daemon status this Studio build does not recognize.",
+  owned: false,
 };
 
 function parseStatus(response: unknown): DaemonStatus {

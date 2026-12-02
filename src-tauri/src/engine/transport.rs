@@ -292,7 +292,7 @@ impl std::fmt::Display for EnvelopeError {
             ),
             EnvelopeError::UnexpectedVariant => write!(
                 f,
-                "the response carries both or neither of result and error"
+                "the response carries both or neither of result and error, or a non-string error"
             ),
         }
     }

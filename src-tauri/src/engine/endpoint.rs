@@ -102,8 +102,12 @@ pub enum ConnectAddress {
 pub enum ResolveError {
     /// Nothing names a port: no daemon ever ran on this instance.
     NoDaemon,
-    /// The port file exists but names no usable port — reported, never
-    /// guessed around.
+    /// The port file exists on disk but is currently empty — e.g. created in
+    /// place by a starting Windows daemon before the port is written.
+    /// Transient during startup; reportable if it persists.
+    EmptyPortFile(String),
+    /// The port file exists but cannot be read or names no usable port —
+    /// reported with its cause, never guessed around.
     UnusablePortFile(String),
 }
 
@@ -113,8 +117,11 @@ impl std::fmt::Display for ResolveError {
             ResolveError::NoDaemon => {
                 write!(f, "no daemon is running on this instance")
             }
-            ResolveError::UnusablePortFile(path) => {
-                write!(f, "the instance's port file ({path}) names no usable port")
+            ResolveError::EmptyPortFile(path) => {
+                write!(f, "the instance's port file ({path}) is empty")
+            }
+            ResolveError::UnusablePortFile(detail) => {
+                write!(f, "the instance's port file is unusable ({detail})")
             }
         }
     }
@@ -154,19 +161,29 @@ impl EndpointRecord {
 }
 
 fn read_port_file(file: &Path) -> Result<u16, ResolveError> {
-    // A missing port file is the engine's "no daemon for this instance":
-    // a normal stopped state, refused by name.
-    if !file.exists() {
-        return Err(ResolveError::NoDaemon);
+    let path = file.to_string_lossy().into_owned();
+    // Read once without a prior `exists()` check: only `NotFound` is the
+    // normal stopped state; permission or metadata errors surface with their
+    // OS cause instead of looking like "no daemon".
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ResolveError::NoDaemon);
+        }
+        Err(error) => {
+            return Err(ResolveError::UnusablePortFile(format!("{path}: {error}")));
+        }
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(ResolveError::EmptyPortFile(path));
     }
-    let unusable = || ResolveError::UnusablePortFile(file.to_string_lossy().into_owned());
-    let text = std::fs::read_to_string(file).map_err(|_| unusable())?;
     // Zero is what the OS hands a daemon at bind, not a dialable port.
-    text.trim()
+    trimmed
         .parse::<u16>()
         .ok()
         .filter(|port| *port != 0)
-        .ok_or_else(unusable)
+        .ok_or_else(|| ResolveError::UnusablePortFile(format!("{path}: names no usable port")))
 }
 
 #[cfg(test)]
@@ -259,7 +276,10 @@ mod tests {
         }))
         .expect("the engine's named-instance shape parses");
         match record.resolve() {
-            Err(ResolveError::UnusablePortFile(named)) => assert!(named.ends_with(".port")),
+            Err(ResolveError::UnusablePortFile(detail)) => {
+                assert!(detail.contains(".port"), "detail: {detail}");
+                assert!(detail.contains("no usable port"), "detail: {detail}");
+            }
             other => panic!("expected an unusable port file refusal, got {other:?}"),
         }
     }
@@ -292,8 +312,56 @@ mod tests {
         }))
         .expect("the engine's named-instance shape parses");
         match record.resolve() {
-            Err(ResolveError::UnusablePortFile(named)) => assert!(named.ends_with(".port")),
+            Err(ResolveError::UnusablePortFile(detail)) => {
+                assert!(detail.contains(".port"), "detail: {detail}");
+                assert!(detail.contains("no usable port"), "detail: {detail}");
+            }
             other => panic!("expected an unusable port file refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_port_file_is_distinct_from_missing_and_invalid_content() {
+        // Engine 0.6.2 writes the port file in place: a startup poll can
+        // observe it created before the port is written.
+        let file = temp_port_file("empty", "  \n");
+        let record: EndpointRecord = serde_json::from_value(json!({
+            "kind": "tcp",
+            "address": "127.0.0.1",
+            "port": null,
+            "port_file": file.to_string_lossy()
+        }))
+        .expect("the engine's named-instance shape parses");
+        match record.resolve() {
+            Err(ResolveError::EmptyPortFile(named)) => assert!(named.ends_with(".port")),
+            other => panic!("expected an empty port file refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_non_not_found_io_error_surfaces_its_os_cause_instead_of_no_daemon() {
+        // Reading a directory as a port file produces a real OS I/O error
+        // (IsADirectory / PermissionDenied) — never mapped to NoDaemon.
+        let dir = std::env::temp_dir()
+            .join("nbx-studio-endpoint-tests")
+            .join(format!("not-a-file-{}.port", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let record: EndpointRecord = serde_json::from_value(json!({
+            "kind": "tcp",
+            "address": "127.0.0.1",
+            "port": null,
+            "port_file": dir.to_string_lossy()
+        }))
+        .expect("the engine's named-instance shape parses");
+        match record.resolve() {
+            Err(ResolveError::UnusablePortFile(detail)) => {
+                assert!(detail.contains(".port"), "detail: {detail}");
+                assert!(
+                    !detail.contains("no usable port"),
+                    "expected the OS I/O cause, got: {detail}"
+                );
+            }
+            other => panic!("expected an unusable port file I/O error, got {other:?}"),
         }
     }
 

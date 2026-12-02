@@ -137,6 +137,9 @@ pub enum DaemonStatus {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         diagnostics: Option<String>,
+        /// True when this session still owns a child that can be stopped
+        /// (e.g. a refused start or a running child whose status probe failed).
+        owned: bool,
     },
 }
 
@@ -240,6 +243,10 @@ struct Core {
     /// The owned child while one exists. During an active start's
     /// readiness poll the child is held by that flow, not here.
     child: Option<Box<dyn OwnedChild>>,
+    /// Monotonically incremented whenever a new child is stored; binds
+    /// asynchronous status probes to the child they observed so a stale
+    /// reply can never promote a replacement child.
+    generation: u64,
     phase: Phase,
     /// The model of the daemon this session started.
     model: Option<String>,
@@ -254,6 +261,7 @@ struct Core {
 #[derive(Debug)]
 struct Snapshot {
     has_child: bool,
+    generation: u64,
     phase: Phase,
     model: Option<String>,
     idle_timeout_secs: Option<u64>,
@@ -296,6 +304,7 @@ impl DaemonManager {
         Self {
             core: Mutex::new(Core {
                 child: None,
+                generation: 0,
                 phase: Phase::Idle,
                 model: None,
                 idle_timeout_secs: None,
@@ -337,13 +346,19 @@ impl DaemonManager {
                 }
                 match self.probe_status(&endpoint).await {
                     Ok(record) => {
-                        self.flip_starting_to_ready();
-                        ready_status(
-                            &record,
-                            snapshot
-                                .idle_timeout_secs
-                                .unwrap_or(self.config.idle_timeout_secs),
-                        )
+                        if self.flip_starting_to_ready(snapshot.generation) {
+                            ready_status(
+                                &record,
+                                snapshot
+                                    .idle_timeout_secs
+                                    .unwrap_or(self.config.idle_timeout_secs),
+                            )
+                        } else {
+                            // The child exited or was replaced while the probe
+                            // was in flight: discard the stale reply and report
+                            // the current manager state instead.
+                            self.current_status_without_probe()
+                        }
                     }
                     // Nothing listening is still loading; a probe that
                     // FAILED is the daemon answering something Studio must
@@ -353,6 +368,7 @@ impl DaemonManager {
                     Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
                         reason: error.to_string(),
                         diagnostics: None,
+                        owned: self.owns_stoppable_child(),
                     },
                 }
             }
@@ -378,6 +394,7 @@ impl DaemonManager {
                 Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
                     reason: error.to_string(),
                     diagnostics: None,
+                    owned: self.owns_stoppable_child(),
                 },
             },
             Phase::Stopping => DaemonStatus::Stopping,
@@ -419,6 +436,7 @@ impl DaemonManager {
                 Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
                     reason: error.to_string(),
                     diagnostics: None,
+                    owned: false,
                 },
             },
         }
@@ -438,6 +456,7 @@ impl DaemonManager {
         }
         Snapshot {
             has_child: core.child.is_some(),
+            generation: core.generation,
             phase: core.phase,
             model: core.model.clone(),
             idle_timeout_secs: core.idle_timeout_secs,
@@ -456,18 +475,48 @@ impl DaemonManager {
         Some(death)
     }
 
-    fn flip_starting_to_ready(&self) {
+    fn flip_starting_to_ready(&self, generation: u64) -> bool {
         let mut core = self.lock_core();
-        if core.phase == Phase::Starting && core.child.is_some() {
+        if core.phase == Phase::Starting && core.child.is_some() && core.generation == generation {
             core.phase = Phase::Ready;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// True while this session still holds a child handle eligible for a stop
+    /// attempt (`Phase::Starting` or `Phase::Ready`).
+    fn owns_stoppable_child(&self) -> bool {
+        let core = self.lock_core();
+        core.child.is_some() && matches!(core.phase, Phase::Starting | Phase::Ready)
+    }
+
+    /// Derive a non-probing status from the current core state when a stale
+    /// probe reply is discarded.
+    fn current_status_without_probe(&self) -> DaemonStatus {
+        let snapshot = self.reap_and_snapshot();
+        match snapshot.phase {
+            Phase::Starting | Phase::Ready => starting_status(&snapshot),
+            Phase::Stopping => DaemonStatus::Stopping,
+            Phase::Idle => match snapshot.death {
+                Some(death) => died_status(&death),
+                None => DaemonStatus::Stopped {
+                    stale_files: self
+                        .instance
+                        .instance_files()
+                        .iter()
+                        .any(|file| file.exists()),
+                },
+            },
         }
     }
 
     async fn probe_status(&self, endpoint: &EndpointRecord) -> Result<StatusRecord, ProbeError> {
         let address = endpoint.resolve().map_err(|error| match error {
             ResolveError::NoDaemon => ProbeError::NotListening,
-            ResolveError::UnusablePortFile(detail) => {
-                ProbeError::Failed(DaemonCallError::Contract(detail))
+            ResolveError::EmptyPortFile(_) | ResolveError::UnusablePortFile(_) => {
+                ProbeError::Failed(DaemonCallError::Contract(error.to_string()))
             }
         })?;
         client::connect_and_read_status(&address, &self.config.transport)
@@ -569,6 +618,7 @@ impl DaemonManager {
         {
             ReadinessOutcome::Ready(record) => {
                 let mut core = self.lock_core();
+                core.generation += 1;
                 core.child = Some(child);
                 core.phase = Phase::Ready;
                 core.death = None;
@@ -598,6 +648,7 @@ impl DaemonManager {
                 // loading — it stays owned: a later read finds it if it
                 // comes up, and its death is classified if it does not.
                 let mut core = self.lock_core();
+                core.generation += 1;
                 core.child = Some(child);
                 core.phase = Phase::Starting;
                 Err(MutationFailure::ReadinessTimeout {
@@ -613,6 +664,7 @@ impl DaemonManager {
                 // The daemon is answering something Studio must refuse; it
                 // stays owned and starting, and reads keep saying so.
                 let mut core = self.lock_core();
+                core.generation += 1;
                 core.child = Some(child);
                 core.phase = Phase::Starting;
                 Err(MutationFailure::ContractFailure { message: reason })
@@ -929,6 +981,7 @@ fn resolution_to_status(error: &ResolutionError) -> DaemonStatus {
         } => DaemonStatus::ContractFailure {
             reason: reason.clone(),
             diagnostics: diagnostics.clone(),
+            owned: false,
         },
         ResolutionError::Incompatible { engine } => DaemonStatus::Unavailable {
             reason: format!(
@@ -1869,6 +1922,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_stale_status_read_cannot_promote_a_replacement_starting_child() {
+        let endpoint = dead_endpoint().await;
+        let manager = manager_with(&temp_dir(), &endpoint, always_alive_spawner());
+
+        // Child #1 times out readiness and stays owned in Phase::Starting.
+        assert!(matches!(
+            manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ReadinessTimeout { .. })
+        ));
+        let first_snapshot = manager.reap_and_snapshot();
+        assert_eq!(first_snapshot.phase, Phase::Starting);
+        assert!(first_snapshot.has_child);
+
+        // Simulate child #1 exiting and being replaced by child #2 in
+        // Phase::Starting (e.g. a refused replacement start).
+        {
+            let mut core = manager.lock_core();
+            core.generation += 1;
+            core.phase = Phase::Starting;
+        }
+
+        // A stale status read from child #1's generation must NOT promote
+        // child #2 to Phase::Ready.
+        assert!(!manager.flip_starting_to_ready(first_snapshot.generation));
+        let after = manager.reap_and_snapshot();
+        assert_eq!(after.phase, Phase::Starting);
+        assert_ne!(after.generation, first_snapshot.generation);
+    }
+
+    #[tokio::test]
+    async fn contract_failure_carries_ownership_for_owned_vs_unowned_daemons() {
+        let mut bad_body = status_body();
+        bad_body["protocol"] = json!(2);
+        let (endpoint, _) = persistent_fake_daemon(envelope_with(bad_body)).await;
+
+        // Unowned (Idle) daemon breaking the contract -> owned: false.
+        let unowned_manager = manager_with(&temp_dir(), &endpoint, always_alive_spawner());
+        match unowned_manager.read_status().await {
+            DaemonStatus::ContractFailure { owned, .. } => assert!(!owned),
+            other => panic!("expected unowned ContractFailure, got {other:?}"),
+        }
+
+        // Owned child whose start was refused -> stays owned, so reads
+        // report ContractFailure with owned: true so the UI keeps Stop.
+        let owned_manager = manager_with(&temp_dir(), &endpoint, always_alive_spawner());
+        assert!(matches!(
+            owned_manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ContractFailure { .. })
+        ));
+        match owned_manager.read_status().await {
+            DaemonStatus::ContractFailure { owned, .. } => assert!(owned),
+            other => panic!("expected owned ContractFailure, got {other:?}"),
+        }
+    }
+
     /// The spawner as its trait object, for manager construction; the
     /// concrete arc stays with the test for its recorded calls.
     fn managed(spawner: &Arc<ScriptedSpawner>) -> Arc<dyn DaemonSpawner> {
@@ -1878,6 +1987,47 @@ mod tests {
     fn always_alive_spawner() -> Arc<dyn DaemonSpawner> {
         let (spawner, _) = ScriptedSpawner::always_alive();
         spawner
+    }
+
+    /// Drop guard for a test-spawned native daemon child: terminates and
+    /// reaps the process if the test panics or times out before graceful
+    /// cleanup completes.
+    struct NativeChildGuard {
+        child: Option<std::process::Child>,
+    }
+
+    impl NativeChildGuard {
+        fn new(child: std::process::Child) -> Self {
+            Self { child: Some(child) }
+        }
+
+        fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+            self.child.as_mut()?.try_wait().ok().flatten()
+        }
+
+        fn disarm(&mut self) {
+            self.child = None;
+        }
+    }
+
+    impl Drop for NativeChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    /// Derive the transport label from the resolved endpoint so native
+    /// verification records the actual transport on every platform.
+    fn native_transport_label(manager: &DaemonManager) -> &'static str {
+        match manager.endpoint.lock().expect("endpoint lock").as_ref() {
+            Some(EndpointRecord::Unix { .. }) => "unix socket",
+            Some(EndpointRecord::Tcp { .. }) => "loopback TCP",
+            None if cfg!(unix) => "unix socket",
+            None => "loopback TCP",
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1917,25 +2067,25 @@ mod tests {
         std::fs::create_dir_all(socket.parent().expect("a parent")).expect("instance dir");
 
         // The terminal actor: the public CLI with the instance env — the
-        // command a user runs, with its own hardware choice.
-        let spawner = lifecycle::SystemDaemonSpawner;
-        let mut terminal = spawner
-            .spawn(
-                Path::new("neurobrix"),
-                &[
-                    "serve".to_owned(),
-                    "--model".to_owned(),
-                    model.clone(),
-                    "--hardware".to_owned(),
-                    hardware,
-                    "--foreground".to_owned(),
-                ],
-                &[(
-                    "NBX_SOCKET_PATH".to_owned(),
-                    socket.to_string_lossy().into_owned(),
-                )],
-            )
-            .expect("the engine CLI is on PATH for the native run");
+        // command a user runs, with its own hardware choice. Wrapped in a
+        // Drop guard so a panic or timeout terminates and reaps the child.
+        let mut terminal = NativeChildGuard::new(
+            std::process::Command::new("neurobrix")
+                .args([
+                    "serve",
+                    "--model",
+                    &model,
+                    "--hardware",
+                    &hardware,
+                    "--foreground",
+                ])
+                .env("NBX_SOCKET_PATH", socket.to_string_lossy().as_ref())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the engine CLI is on PATH for the native run"),
+        );
 
         let manager = DaemonManager::new(&instance);
         // The daemon loads in its own time; the read reports it external,
@@ -1943,6 +2093,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(600);
         let external = loop {
             if let Some(exit) = terminal.try_wait() {
+                terminal.disarm();
                 panic!("the terminal daemon exited before serving: {exit:?}");
             }
             match manager.read_status().await {
@@ -1965,9 +2116,10 @@ mod tests {
         else {
             unreachable!("the match above binds an external daemon")
         };
+        let transport = native_transport_label(&manager);
         println!(
             "native evidence [external daemon]: engine {engine_version}, protocol \
-             {protocol_version}, {} {}, unix socket — reported external with its identity",
+             {protocol_version}, {} {}, {transport} — reported external with its identity",
             std::env::consts::OS,
             std::env::consts::ARCH,
         );
@@ -1988,17 +2140,17 @@ mod tests {
         ));
 
         // Cleanup: the terminal actor stops its own daemon, then it exits.
-        let _ = spawner.spawn(
-            Path::new("neurobrix"),
-            &["stop".to_owned()],
-            &[(
-                "NBX_SOCKET_PATH".to_owned(),
-                socket.to_string_lossy().into_owned(),
-            )],
-        );
+        let _ = std::process::Command::new("neurobrix")
+            .arg("stop")
+            .env("NBX_SOCKET_PATH", socket.to_string_lossy().as_ref())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if terminal.try_wait().is_some() {
+                terminal.disarm();
                 break;
             }
             assert!(
@@ -2027,9 +2179,10 @@ mod tests {
                 model: serving,
                 ..
             }) => {
+                let transport = native_transport_label(&manager);
                 println!(
                     "native evidence [owned start, ready branch]: engine \
-                     {engine_version}, protocol {protocol_version}, {} {}, unix socket",
+                     {engine_version}, protocol {protocol_version}, {} {}, {transport}",
                     std::env::consts::OS,
                     std::env::consts::ARCH,
                 );

@@ -7,7 +7,7 @@ exactly what was verified and how — what did not run is recorded as not
 run.
 
 **The authoritative specification is the engine's
-[`docs/reference/wire-protocol.md`](https://github.com/NeuroBrix/neurobrix/blob/main/docs/reference/wire-protocol.md)**
+[`docs/reference/wire-protocol.md`](https://github.com/NeuroBrix/neurobrix/blob/v0.6.2/docs/reference/wire-protocol.md)**
 (written for a reader with no access to the engine's code, protocol
 version 1). This record states what Studio consumes from it and where it
 enforces each part; the shapes below are cited to that document and to
@@ -125,14 +125,16 @@ method carry the identity with one difference (wire-protocol.md §5, §6):
 ## What Studio calls
 
 Stage 2 invokes exactly two methods: `status` (the handshake and every
-read) and `shutdown` (the owned stop). The remaining operations —
-`generate`, `chat`, `complete`, `template`, `new_chat`, and the new
-`cancel` (answered only once the native work has really stopped) — are
-Stage 3 inference work. The frontend reaches none of them directly: it
-has three Tauri commands (`daemon_status`, `start_owned_daemon`,
-`stop_owned_daemon` in `src-tauri/src/lib.rs`) and no method proxy, no
-CLI arguments, no shell execution — the `method` names are Rust's choice
-alone.
+read) and `shutdown` (the owned stop). The remaining raw daemon
+operations — `generate`, `chat`, `complete`, `template`, `new_chat`, and
+the new `cancel` (answered only once the native work has really stopped)
+— are outside Stage 2; Stage 3 inference work targets the
+OpenAI-compatible API on `serve` as specified in issue
+[#17](https://github.com/NeuroBrix/neurobrix-studio/issues/17). The
+frontend reaches none of these raw methods directly: it has three Tauri
+commands (`daemon_status`, `start_owned_daemon`, `stop_owned_daemon` in
+`src-tauri/src/lib.rs`) and no method proxy, no CLI arguments, no shell
+execution — the `method` names are Rust's choice alone.
 
 ## The lifecycle contract
 
@@ -164,12 +166,18 @@ Unchanged in 0.6.x (wire-protocol.md §7 and the engine's
   design) are cleaned on exit. Studio confirms a stop by process exit
   AND instance-file cleanup; a stop that times out is reported as not
   stopped, never assumed.
-- The idle timeout (`--timeout`, engine default 1800) stops an idle
-  daemon; the daemon logs `[Daemon] Idle timeout (Ns) — shutting down`
-  — verified unchanged in 0.6.2. Studio passes the timeout explicitly so
-  the invocation records it, and classifies that death as expected (with
-  the recorded timeout) while never-zero exits and signals are
-  unexpected.
+- The idle timeout (`--timeout`, engine default 1800) measures
+  **connection inactivity**: engine 0.6.2 starts a fresh `accept()` wait
+  after every connection, and stops the daemon when no connection arrives
+  within the window, logging `[Daemon] Idle timeout (Ns) — shutting down`
+  — verified unchanged in 0.6.2. While the Workspace panel is open,
+  Studio's 5 s status polling opens a status connection every five
+  seconds, which resets the engine's idle timer and keeps the daemon
+  alive until the panel is closed (a non-resetting status probe or
+  paused poll is a future improvement). Studio passes the timeout
+  explicitly so the invocation records it, and classifies that death as
+  expected (with the recorded timeout) while non-zero exits and signals
+  are unexpected.
 - `neurobrix stop` escalates shutdown → SIGTERM → force kill against the
   instance's daemon regardless of who started it. It is **not** Studio's
   stop path; Studio stops only a daemon it owns, through the `shutdown`
@@ -215,8 +223,11 @@ time**, recorded as a known limitation: a status read during another
 client's generation blocked behind it. **0.6.x resolves it** — the daemon
 answers control methods while it generates (per-request threads under an
 operations manager, per its dispatch). Studio's short-lived connections
-and bounded reads remain, but no read waits behind a generation. Cancellation
-of running work is Stage 3, on the new `cancel` method.
+and bounded reads remain, but no read waits behind a generation. The raw
+`cancel` method is outside Stage 2; Stage 3 inference and cancellation
+are specified in issue
+[#17](https://github.com/NeuroBrix/neurobrix-studio/issues/17) against
+the OpenAI-compatible API on `serve`.
 
 ## Where each piece lives in Studio
 

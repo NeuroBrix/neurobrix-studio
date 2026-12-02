@@ -37,7 +37,11 @@
     </form>
   {/snippet}
 
-  {#if daemon.status === undefined}
+  {#if daemon.pendingAction === "starting"}
+    <p>Starting the daemon…</p>
+  {:else if daemon.pendingAction === "stopping"}
+    <p>Stopping the daemon…</p>
+  {:else if daemon.status === undefined}
     <p>Reading daemon status…</p>
   {:else if daemon.lifecycle === "ready" && daemon.status.state === "ready"}
     <p>
@@ -101,9 +105,20 @@
       {#if daemon.status.diagnostics}
         <pre>{daemon.status.diagnostics}</pre>
       {/if}
+      {#if daemon.status.state === "contract_failure" && daemon.status.owned}
+        <!-- Keep Stop available whenever Studio still owns the child so a
+             refused handshake never strands a running daemon. -->
+        <button type="button" onclick={() => daemon.stop()} disabled={daemon.isMutating}>
+          Stop daemon
+        </button>
+      {/if}
     {/if}
-    <button type="button" onclick={() => daemon.refresh()} disabled={daemon.isMutating}>
-      Check again
+    <button
+      type="button"
+      onclick={() => daemon.refresh()}
+      disabled={daemon.isRefreshing || daemon.isMutating}
+    >
+      {daemon.isRefreshing ? "Checking…" : "Check again"}
     </button>
   {/if}
 

@@ -277,8 +277,21 @@ pub async fn await_readiness(
         if let Some(exit) = child.try_wait() {
             return ReadinessOutcome::ChildExited(exit);
         }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let (stdout_excerpt, stderr_excerpt) = child.excerpts();
+            return ReadinessOutcome::TimedOut {
+                stdout_excerpt,
+                stderr_excerpt,
+            };
+        }
+        let probe_timeouts = TransportTimeouts {
+            connect: timeouts.connect.min(remaining),
+            read: timeouts.read.min(remaining),
+            write: timeouts.write.min(remaining),
+        };
         match endpoint.resolve() {
-            Ok(address) => match client::connect_and_read_status(&address, timeouts).await {
+            Ok(address) => match client::connect_and_read_status(&address, &probe_timeouts).await {
                 Ok(record) => {
                     // The child may have died between the last reap and
                     // this answer — most often because it refused to start
@@ -288,10 +301,33 @@ pub async fn await_readiness(
                     if let Some(exit) = child.try_wait() {
                         return ReadinessOutcome::ChildExited(exit);
                     }
+                    // Never promote to Ready if the probe finished after the
+                    // readiness deadline.
+                    if Instant::now() >= deadline {
+                        let (stdout_excerpt, stderr_excerpt) = child.excerpts();
+                        return ReadinessOutcome::TimedOut {
+                            stdout_excerpt,
+                            stderr_excerpt,
+                        };
+                    }
                     return ReadinessOutcome::Ready(record);
                 }
                 // Nothing listening yet is the daemon still loading.
                 Err(DaemonCallError::Transport(TransportError::NotListening)) => {}
+                // A clamped probe that timed out right at the readiness
+                // deadline is a readiness timeout, not a contract refusal.
+                Err(DaemonCallError::Transport(TransportError::Timeout { .. }))
+                    if Instant::now() >= deadline =>
+                {
+                    if let Some(exit) = child.try_wait() {
+                        return ReadinessOutcome::ChildExited(exit);
+                    }
+                    let (stdout_excerpt, stderr_excerpt) = child.excerpts();
+                    return ReadinessOutcome::TimedOut {
+                        stdout_excerpt,
+                        stderr_excerpt,
+                    };
+                }
                 Err(other) => {
                     // The daemon answered something Studio must refuse, or
                     // the transport failed in a way polling cannot fix; a
@@ -303,18 +339,21 @@ pub async fn await_readiness(
                     return ReadinessOutcome::Refused(other.to_string());
                 }
             },
-            // A named Windows instance names no port until it binds.
-            Err(ResolveError::NoDaemon) => {}
+            // A named Windows instance names no port until it binds; engine
+            // 0.6.2 writes the port file in place, so an empty file during
+            // startup is also retried within the readiness budget.
+            Err(ResolveError::NoDaemon | ResolveError::EmptyPortFile(_)) => {}
             Err(error) => return ReadinessOutcome::Refused(error.to_string()),
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             let (stdout_excerpt, stderr_excerpt) = child.excerpts();
             return ReadinessOutcome::TimedOut {
                 stdout_excerpt,
                 stderr_excerpt,
             };
         }
-        tokio::time::sleep(config.pause_between_attempts).await;
+        tokio::time::sleep(config.pause_between_attempts.min(remaining)).await;
     }
 }
 
@@ -335,8 +374,12 @@ pub struct DeathRecord {
 }
 
 pub fn classify_death(exit: ExitSummary, invocation_idle_timeout_secs: Option<u64>) -> DeathRecord {
-    let idle_timeout_secs = if exit.code == Some(0) && exit.stdout_excerpt.contains("Idle timeout")
-    {
+    let is_idle_shutdown = exit.code == Some(0)
+        && exit
+            .stdout_excerpt
+            .lines()
+            .any(|line| line.contains("Idle timeout (") && line.contains("shutting down"));
+    let idle_timeout_secs = if is_idle_shutdown {
         invocation_idle_timeout_secs
     } else {
         None
@@ -389,17 +432,8 @@ pub async fn stop_owned(
     }
     // The stop dials what the record says right now, not an address
     // resolved before the daemon could have moved.
-    let request = match endpoint.resolve() {
-        Ok(address) => {
-            // Re-reap immediately before the request: if the child has
-            // already exited, the shutdown has no addressee — a daemon
-            // that took the instance in the gap would be someone else's,
-            // and confirming the files is the whole truth.
-            if child.try_wait().is_some() {
-                return confirm_files(instance_files, config.cleanup_grace).await;
-            }
-            client::request_shutdown(&address, timeouts).await
-        }
+    let address = match endpoint.resolve() {
+        Ok(address) => address,
         Err(error) => {
             if child.try_wait().is_some() {
                 return confirm_files(instance_files, config.cleanup_grace).await;
@@ -409,28 +443,66 @@ pub async fn stop_owned(
             };
         }
     };
-    if let Err(error) = request {
-        // A refusal between the reap and the dial can mean it died in
-        // between; that is stopped, with its own reason.
+    // Re-reap immediately before validating: if the child has already
+    // exited, the shutdown has no addressee — a daemon that took the
+    // instance in the gap would be someone else's, and confirming the
+    // files is the whole truth.
+    if child.try_wait().is_some() {
+        return confirm_files(instance_files, config.cleanup_grace).await;
+    }
+    // Validate the peer's status contract BEFORE sending shutdown so a
+    // peer whose handshake Studio refused never receives `shutdown`.
+    if let Err(error) = client::connect_and_read_status(&address, timeouts).await {
         if child.try_wait().is_some() {
             return confirm_files(instance_files, config.cleanup_grace).await;
         }
         return StopOutcome::Failed {
-            reason: format!("the shutdown request failed: {error}"),
+            reason: format!("the shutdown request failed (status check refused): {error}"),
         };
     }
+    if child.try_wait().is_some() {
+        return confirm_files(instance_files, config.cleanup_grace).await;
+    }
+    let rpc_error = match client::request_shutdown(&address, timeouts).await {
+        Ok(()) => None,
+        Err(
+            error @ DaemonCallError::Transport(
+                TransportError::NotListening | TransportError::Connect(_),
+            ),
+        ) => {
+            // Could not reach the daemon: fail immediately after a single
+            // reap check in case it died right before the dial.
+            if child.try_wait().is_some() {
+                return confirm_files(instance_files, config.cleanup_grace).await;
+            }
+            return StopOutcome::Failed {
+                reason: format!("the shutdown request failed: {error}"),
+            };
+        }
+        Err(error) => {
+            // The request may have reached the daemon and initiated shutdown
+            // before the reply failed; observe the owned child for the
+            // bounded exit window without resending shutdown.
+            Some(error)
+        }
+    };
     let exit_deadline = Instant::now() + config.exit_deadline;
     loop {
         if child.try_wait().is_some() {
             return confirm_files(instance_files, config.cleanup_grace).await;
         }
         if Instant::now() >= exit_deadline {
-            return StopOutcome::Failed {
-                reason: format!(
+            let reason = match rpc_error {
+                Some(error) => format!(
+                    "the shutdown request failed ({error}) and the daemon did not stop within {} seconds",
+                    config.exit_deadline.as_secs()
+                ),
+                None => format!(
                     "the daemon did not stop within {} seconds",
                     config.exit_deadline.as_secs()
                 ),
             };
+            return StopOutcome::Failed { reason };
         }
         tokio::time::sleep(POLL_PAUSE).await;
     }
@@ -443,7 +515,12 @@ pub async fn stop_owned(
 async fn confirm_files(files: &[PathBuf], grace: Duration) -> StopOutcome {
     let deadline = Instant::now() + grace;
     loop {
-        if files.iter().all(|file| !file.exists()) {
+        if files.iter().all(|file| {
+            matches!(
+                std::fs::symlink_metadata(file),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        }) {
             return StopOutcome::Confirmed;
         }
         if Instant::now() >= deadline {
@@ -517,6 +594,49 @@ mod tests {
 
     fn shutdown_answer() -> serde_json::Value {
         json!({"protocol": 1, "engine": "0.6.2", "result": {"status": "ok"}})
+    }
+
+    /// A multi-connection fake daemon that answers each connection with the
+    /// next scripted response (`None` closes without replying), recording
+    /// every request it received.
+    async fn scripted_daemon(
+        answers: Vec<Option<serde_json::Value>>,
+    ) -> (EndpointRecord, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind a loopback listener");
+        let bound = listener.local_addr().expect("bound address");
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&received);
+        tokio::spawn(async move {
+            for answer in answers {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(request) =
+                    crate::engine::transport::read_frame(&mut socket, Duration::from_secs(5)).await
+                else {
+                    return;
+                };
+                recorded.lock().expect("record lock").push(request);
+                if let Some(reply) = answer {
+                    let _ = crate::engine::transport::write_frame(
+                        &mut socket,
+                        &reply,
+                        Duration::from_secs(5),
+                    )
+                    .await;
+                }
+            }
+        });
+        (
+            EndpointRecord::Tcp {
+                address: bound.ip(),
+                port: Some(bound.port()),
+                port_file: None,
+            },
+            received,
+        )
     }
 
     #[test]
@@ -662,9 +782,13 @@ mod tests {
 
     #[test]
     fn an_external_stop_is_expected_without_an_idle_timeout() {
+        // The startup banner logs `[Daemon] Idle timeout: 1800s`; an
+        // external SIGTERM with that line still in the tail must NOT be
+        // classified as an idle-timeout shutdown.
         let exit = ExitSummary {
             code: Some(0),
-            stdout_excerpt: "[Daemon] Received SIGTERM — shutting down".to_owned(),
+            stdout_excerpt:
+                "[Daemon] Idle timeout: 1800s\n[Daemon] Received SIGTERM — shutting down".to_owned(),
             stderr_excerpt: String::new(),
         };
         let death = classify_death(exit, Some(1800));
@@ -694,16 +818,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_stop_confirms_exit_and_instance_cleanup() {
-        let (endpoint, _) = fake_daemon(shutdown_answer()).await;
+        let (endpoint, received) = scripted_daemon(vec![
+            Some(envelope_with(status_body())),
+            Some(shutdown_answer()),
+        ])
+        .await;
         let mut child = FakeChild {
-            // The daemon exits shortly after taking the request — the stop
-            // path must keep polling for the exit.
+            // The daemon exits shortly after taking the shutdown request —
+            // allow 3 pre-shutdown reaps plus 2 polls in the exit loop.
             exit: Some(ExitSummary {
                 code: Some(0),
                 stdout_excerpt: "[Daemon] Cleaned up".to_owned(),
                 stderr_excerpt: String::new(),
             }),
-            exit_after_polls: 2,
+            exit_after_polls: 5,
             stdout: String::new(),
             stderr: String::new(),
         };
@@ -718,11 +846,26 @@ mod tests {
         )
         .await;
         assert_eq!(outcome, StopOutcome::Confirmed);
+        let methods: Vec<String> = received
+            .lock()
+            .expect("record lock")
+            .iter()
+            .filter_map(|req| {
+                req.get("method")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(methods, vec!["status", "shutdown"]);
     }
 
     #[tokio::test]
     async fn a_stop_that_never_stops_the_child_is_not_stopped() {
-        let (endpoint, _) = fake_daemon(shutdown_answer()).await;
+        let (endpoint, _) = scripted_daemon(vec![
+            Some(envelope_with(status_body())),
+            Some(shutdown_answer()),
+        ])
+        .await;
         let mut child = alive_child(); // never exits
         let config = StopConfig {
             exit_deadline: Duration::from_millis(150),
@@ -734,6 +877,163 @@ mod tests {
             }
             other => panic!("a stop timeout is never 'stopped', got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_stop_refuses_to_send_shutdown_when_status_validation_fails() {
+        // A peer whose handshake Studio refused must never receive `shutdown`.
+        let mut bad_status = status_body();
+        bad_status["protocol"] = json!(2);
+        let (endpoint, received) = scripted_daemon(vec![
+            Some(envelope_with(bad_status)),
+            Some(shutdown_answer()),
+        ])
+        .await;
+        let mut child = alive_child();
+        match stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await {
+            StopOutcome::Failed { reason } => {
+                assert!(reason.contains("status check refused"), "reason: {reason}");
+            }
+            other => panic!("expected status refusal before shutdown, got {other:?}"),
+        }
+        let methods: Vec<String> = received
+            .lock()
+            .expect("record lock")
+            .iter()
+            .filter_map(|req| {
+                req.get("method")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(methods, vec!["status"]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_observes_child_exit_when_shutdown_reply_fails_after_delivery() {
+        // The peer validates status, receives `shutdown`, and closes the
+        // connection without replying while the child finishes exiting.
+        let (endpoint, received) =
+            scripted_daemon(vec![Some(envelope_with(status_body())), None]).await;
+        let mut child = FakeChild {
+            exit: Some(ExitSummary {
+                code: Some(0),
+                stdout_excerpt: "[Daemon] Cleaned up".to_owned(),
+                stderr_excerpt: String::new(),
+            }),
+            exit_after_polls: 5,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let outcome = stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await;
+        assert_eq!(outcome, StopOutcome::Confirmed);
+        let methods: Vec<String> = received
+            .lock()
+            .expect("record lock")
+            .iter()
+            .filter_map(|req| {
+                req.get("method")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(methods, vec!["status", "shutdown"]);
+
+        // If the child does NOT exit within exit_deadline after a failed
+        // post-delivery reply, stop_owned still fails and reports the error.
+        let (endpoint_stuck, _) =
+            scripted_daemon(vec![Some(envelope_with(status_body())), None]).await;
+        let mut stuck = alive_child();
+        let short_stop = StopConfig {
+            exit_deadline: Duration::from_millis(120),
+            cleanup_grace: Duration::from_millis(50),
+        };
+        match stop_owned(
+            &endpoint_stuck,
+            &mut stuck,
+            &[],
+            &test_timeouts(),
+            &short_stop,
+        )
+        .await
+        {
+            StopOutcome::Failed { reason } => {
+                assert!(
+                    reason.contains("shutdown request failed"),
+                    "reason: {reason}"
+                );
+                assert!(reason.contains("did not stop"), "reason: {reason}");
+            }
+            other => panic!("expected failure when child outlives exit_deadline, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_never_returns_ready_when_a_slow_probe_exceeds_the_deadline() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let bound = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = crate::engine::transport::read_frame(&mut socket, Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = crate::engine::transport::write_frame(
+                &mut socket,
+                &envelope_with(status_body()),
+                Duration::from_secs(5),
+            )
+            .await;
+        });
+        let endpoint = EndpointRecord::Tcp {
+            address: bound.ip(),
+            port: Some(bound.port()),
+            port_file: None,
+        };
+        let mut child = alive_child();
+        let config = ReadinessConfig {
+            deadline: Duration::from_millis(80),
+            pause_between_attempts: Duration::from_millis(20),
+        };
+        match await_readiness(&endpoint, &mut child, &test_timeouts(), &config).await {
+            ReadinessOutcome::TimedOut { .. } => {}
+            other => panic!("expected readiness timeout for slow probe, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_retries_an_empty_port_file_until_the_port_appears() {
+        let (daemon_ep, _) = fake_daemon(envelope_with(status_body())).await;
+        let EndpointRecord::Tcp {
+            port: Some(bound_port),
+            ..
+        } = daemon_ep
+        else {
+            panic!("expected bound tcp port");
+        };
+        let dir = std::env::temp_dir().join("nbx-studio-lifecycle-tests");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let port_file = dir.join(format!("empty-then-bound-{}.port", std::process::id()));
+        std::fs::write(&port_file, "").expect("create empty port file");
+
+        let writer_path = port_file.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = std::fs::write(&writer_path, format!("{bound_port}\n"));
+        });
+
+        let endpoint = EndpointRecord::Tcp {
+            address: "127.0.0.1".parse().expect("loopback"),
+            port: None,
+            port_file: Some(port_file.clone()),
+        };
+        let mut child = alive_child();
+        let outcome =
+            await_readiness(&endpoint, &mut child, &test_timeouts(), &fast_readiness()).await;
+        let _ = std::fs::remove_file(&port_file);
+        assert!(matches!(outcome, ReadinessOutcome::Ready(_)), "{outcome:?}");
     }
 
     #[tokio::test]
@@ -854,9 +1154,9 @@ mod tests {
                 Path::new("sh"),
                 &[
                     "-c".to_owned(),
-                    // 1818 whole 11-byte lines: the flood ends on a line
-                    // boundary, so the tail's end is deterministic.
-                    "yes 0123456789 | head -c 19998; exit 0".to_owned(),
+                    // 1818 whole 11-byte lines followed by a unique end
+                    // marker so prefix retention cannot pass the suffix check.
+                    "yes 0123456789 | head -c 19998; echo __TAIL_END__; exit 0".to_owned(),
                 ],
                 &[],
             )
@@ -865,8 +1165,10 @@ mod tests {
             .await
             .expect("the test child exits");
         assert_eq!(exit.code, Some(0));
-        let settled =
-            settled_contains(child.as_ref(), |stdout, _| stdout.ends_with("0123456789\n")).await;
+        let settled = settled_contains(child.as_ref(), |stdout, _| {
+            stdout.ends_with("__TAIL_END__\n")
+        })
+        .await;
         assert!(settled, "the tail must keep the end of the flood");
         let (stdout, _) = child.excerpts();
         assert!(
