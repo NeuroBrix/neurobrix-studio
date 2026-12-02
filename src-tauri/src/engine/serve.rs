@@ -112,8 +112,14 @@ impl ServeManager {
 
     /// Build the portable argument array for `neurobrix serve --http`.
     pub fn build_args(config: &ServeStartConfig) -> Result<Vec<String>, String> {
-        if config.model.trim().is_empty() {
+        let model = config.model.trim();
+        if model.is_empty() {
             return Err("Model identifier must not be empty.".into());
+        }
+        if model.starts_with('-') {
+            return Err(format!(
+                "Rejected unsafe model identifier starting with '-': '{model}'."
+            ));
         }
         if config.port == 0 {
             return Err("Serve port must be non-zero.".into());
@@ -619,6 +625,47 @@ mod tests {
             ..Default::default()
         };
         assert!(ServeManager::build_args(&unsafe_flag).is_err());
+
+        let leading_dash_model = ServeStartConfig {
+            model: "--http-host=0.0.0.0".into(),
+            port: 8765,
+            ..Default::default()
+        };
+        assert!(ServeManager::build_args(&leading_dash_model).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_owned_sync_kills_and_reaps_owned_child_on_exit() {
+        let manager = ServeManager::new();
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep child");
+        let pid = child.id();
+        {
+            let mut guard = manager.owned.lock().expect("serve manager lock");
+            *guard = Some(OwnedDaemon {
+                child,
+                model: "test-model".into(),
+                port: 8765,
+            });
+        }
+        manager.stop_owned_sync();
+        assert!(manager.owned.lock().expect("serve manager lock").is_none());
+        // Confirm the child process is no longer alive (kill -0 fails).
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "owned serve child (PID {pid}) outlived stop_owned_sync"
+        );
     }
 
     #[test]

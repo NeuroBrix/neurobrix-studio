@@ -119,7 +119,12 @@ pub fn list_local_slugs(configured_path: Option<&std::path::Path>) -> HashSet<St
         return HashSet::new();
     };
     let runner = SystemProcessRunner;
-    let Ok(outcome) = runner.run(&executable, &["list", "--json"], Duration::from_secs(15)) else {
+    let Ok(outcome) = runner.run(
+        &executable,
+        &["list", "--json"],
+        &[],
+        Duration::from_secs(15),
+    ) else {
         return HashSet::new();
     };
     if outcome.exit_code != Some(0) {
@@ -503,7 +508,7 @@ pub fn upgrade_engine_blocking(configured_path: Option<&std::path::Path>) -> Upg
     let runner = SystemProcessRunner;
 
     if let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) {
-        if let Ok(out) = runner.run(&executable, &["upgrade"], Duration::from_secs(180)) {
+        if let Ok(out) = runner.run(&executable, &["upgrade"], &[], Duration::from_secs(180)) {
             if out.exit_code == Some(0) {
                 return UpgradeOutcome {
                     success: true,
@@ -518,6 +523,7 @@ pub fn upgrade_engine_blocking(configured_path: Option<&std::path::Path>) -> Upg
         match runner.run(
             &uv_path,
             &["tool", "upgrade", "neurobrix"],
+            &[],
             Duration::from_secs(180),
         ) {
             Ok(out) if out.exit_code == Some(0) => {

@@ -6,6 +6,7 @@ mod storage;
 
 use auth::{AuthManager, AuthStatus};
 use engine::catalog::{ImportProgressEvent, ModelCatalog, ReleaseCheck, UpgradeOutcome};
+use engine::daemon::{DaemonManager, DaemonStatus, MutationFailure};
 use engine::inference::{
     ChatStreamRequest, GeneratedMedia, ImageGenRequest, InferenceManager, StreamEvent,
 };
@@ -300,6 +301,37 @@ async fn auth_sign_out(
     Ok(manager.sign_out(&dir).await)
 }
 
+/// Read-only: what answers on Studio's engine instance. A read never
+/// starts or stops anything — mutations happen only on explicit user
+/// action. The `Result` wrapper satisfies Tauri's requirement for async
+/// commands with borrowed state; the error arm is never constructed.
+#[tauri::command]
+async fn daemon_status(
+    manager: tauri::State<'_, DaemonManager>,
+) -> Result<DaemonStatus, MutationFailure> {
+    Ok(manager.read_status().await)
+}
+
+/// Start an owned daemon for an explicit model id, through the public CLI
+/// only. Rejections are structured failures, never swallowed.
+#[tauri::command]
+async fn start_owned_daemon(
+    manager: tauri::State<'_, DaemonManager>,
+    model_id: String,
+) -> Result<DaemonStatus, MutationFailure> {
+    manager.start(model_id).await
+}
+
+/// Stop the daemon this session owns — never one it does not. A stop is
+/// confirmed by process exit and instance-file cleanup; a timeout falls back
+/// to forced termination so no owned child is ever stranded.
+#[tauri::command]
+async fn stop_owned_daemon(
+    manager: tauri::State<'_, DaemonManager>,
+) -> Result<DaemonStatus, MutationFailure> {
+    manager.stop().await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -315,6 +347,13 @@ pub fn run() {
         .manage(InferenceManager::new())
         .manage(Arc::new(NibuxManager::new()))
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            // The Studio-named instance lives under the application cache
+            // directory — Tauri's path API, never a hand-built location.
+            let cache_dir = app.path().app_cache_dir()?;
+            app.manage(DaemonManager::new(&cache_dir));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info::get_app_info,
             auth_status,
@@ -322,6 +361,9 @@ pub fn run() {
             auth_cancel_sign_in,
             auth_sign_out,
             engine_discovery,
+            daemon_status,
+            start_owned_daemon,
+            stop_owned_daemon,
             serve_status,
             serve_start,
             serve_stop,
@@ -349,8 +391,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
+            if matches!(
+                event,
+                tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+            ) {
                 app_handle.state::<ServeManager>().stop_owned_sync();
+                app_handle.state::<DaemonManager>().stop_owned_sync();
                 app_handle.state::<Arc<NibuxManager>>().stop_all();
             }
         });

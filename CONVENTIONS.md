@@ -1,8 +1,10 @@
 # Development conventions
 
 These conventions apply to developers and coding agents. Read them alongside
-[AGENTS.md](AGENTS.md) and the [roadmap](ROADMAP.md). Engine integration is not implemented
-yet; the Settings app-information panel uses the service and scoped-resource pattern below.
+[AGENTS.md](AGENTS.md) and the [roadmap](ROADMAP.md). Engine discovery and the serving-daemon
+lifecycle are implemented; model management and inference are not. The Settings
+app-information panel and the Workspace daemon panel use the service and scoped-resource
+pattern below.
 
 Framework requirements are identified below. Choices about data ownership, resource
 classes, and component style are project defaults, not restrictions imposed by Svelte.

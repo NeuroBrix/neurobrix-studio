@@ -2,7 +2,8 @@ use semver::{Version, VersionReq};
 
 /// The tested engine range — the single source of truth (README points
 /// here); changing it is deliberate, never a drive-by. NeuroBrix Studio
-/// targets the stable 0.7.x engine series (`neurobrix serve --http`, container v0.2).
+/// targets the stable 0.7.x engine series (`neurobrix serve --http`,
+/// `neurobrix.info/2`, container v0.2).
 pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.7.0,<0.8";
 
 #[derive(Debug, PartialEq)]

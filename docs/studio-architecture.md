@@ -6,7 +6,7 @@ _Status: Active direction approved by project owner (2026-11-30), targeting the 
 
 NeuroBrix Studio is the official cross-platform desktop application (**macOS, Linux, Windows**) for the NeuroBrix ecosystem. It combines:
 
-- A **Claude Desktop / Gemini Desktop** experience for every AI modality supported by the NeuroBrix engine (`neurobrix >= 0.7.0`).
+- A **modern desktop AI workspace** experience for every AI modality supported by the NeuroBrix engine (`neurobrix >= 0.7.0`).
 - A **lightweight, native Rust shell** (Tauri 2) with a reactive static frontend (**Svelte 5 + SvelteKit 3 + Tailwind CSS 4**).
 - **Zero-terminal operation** for end users, with automatic engine version detection and update workflow.
 - **Native integration with `nibux` (NBX Code)** as a background coding agent without reimplementing any agent logic inside Studio.
@@ -31,7 +31,7 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
 
 ## 3. User Experience Architecture (Hybrid Option)
 
-### 3.1 Cascading Model Picker (Claude Desktop / Claude Code style)
+### 3.1 Cascading Model Picker
 - Located prominently in the workspace header / composer bar (`Model ▾`).
 - Opening the picker lists **model families** discovered from the catalogue and local cache (LLM, Code, Vision/Multimodal, Image, Video, Speech/TTS, Transcription/STT, Upscaler).
 - Hovering or keyboard-navigating a family opens a **submenu** listing all NeuroBrix-supported models in that family:

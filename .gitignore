@@ -39,4 +39,6 @@ Thumbs.db
 .idea/
 *~
 
-.codex
+# Local tooling state
+.agents/skills/
+skills-lock.json
