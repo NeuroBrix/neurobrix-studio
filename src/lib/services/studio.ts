@@ -1,6 +1,8 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import * as v from "valibot";
 import {
   parseSlowPlanConsentFromError,
+  SlowPlanConsentContractError,
   type SlowPlanConsentPayload,
   SlowPlanConsentRequiredError,
 } from "./slow-plan-consent.js";
@@ -14,6 +16,7 @@ export {
   parseSlowPlanConsentFromResponse,
   parseSlowPlanConsentPayload,
   SLOW_PLAN_CONSENT_ERROR_CODE,
+  SlowPlanConsentContractError,
   type SlowPlanConsentPayload,
   SlowPlanConsentRequiredError,
   type SlowPlanEstimateRate,
@@ -186,11 +189,32 @@ export interface NibuxAvailability {
   executablePath?: string;
 }
 
-export type StreamEvent =
-  | { event: "delta"; content: string; reasoning?: string }
-  | { event: "done" }
-  | { event: "cancelled" }
-  | { event: "error"; message: string };
+export const streamEventSchema = v.variant("event", [
+  v.object({
+    event: v.literal("delta"),
+    content: v.string(),
+    reasoning: v.optional(v.string()),
+  }),
+  v.object({
+    event: v.literal("done"),
+  }),
+  v.object({
+    event: v.literal("cancelled"),
+  }),
+  v.object({
+    event: v.literal("error"),
+    message: v.string(),
+  }),
+]);
+
+export type StreamEvent = v.InferOutput<typeof streamEventSchema>;
+
+export class StreamEventContractError extends Error {
+  constructor(details: string) {
+    super(`Invalid stream event payload from inference channel: ${details}.`);
+    this.name = "StreamEventContractError";
+  }
+}
 
 export type ImportProgressEvent =
   | { event: "started"; slug: string }
@@ -344,14 +368,29 @@ export async function streamChat(
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native Tauri runtime required for inference.");
-  const channel = new Channel<StreamEvent>();
+  const channel = new Channel<unknown>();
   let consentPayload: SlowPlanConsentPayload | null = null;
-  channel.onmessage = (ev) => {
+  let contractError: Error | null = null;
+  channel.onmessage = (raw: unknown) => {
+    const parsedEvent = v.safeParse(streamEventSchema, raw);
+    if (!parsedEvent.success) {
+      contractError ??= new StreamEventContractError(v.summarize(parsedEvent.issues));
+      return;
+    }
+    const ev = parsedEvent.output;
     if (ev.event === "error") {
-      const parsed = parseSlowPlanConsentFromError(ev.message);
-      if (parsed) {
-        consentPayload = parsed;
-        return;
+      try {
+        const parsedConsent = parseSlowPlanConsentFromError(ev.message);
+        if (parsedConsent) {
+          consentPayload = parsedConsent;
+          return;
+        }
+      } catch (err: unknown) {
+        if (err instanceof SlowPlanConsentContractError) {
+          contractError ??= err;
+          return;
+        }
+        throw err;
       }
     }
     onEvent(ev);
@@ -359,7 +398,13 @@ export async function streamChat(
   try {
     await invoke("inference_chat_stream", { request, onEvent: channel });
   } catch (err: unknown) {
-    const parsed = consentPayload ?? parseSlowPlanConsentFromError(err);
+    if (consentPayload) {
+      throw new SlowPlanConsentRequiredError(consentPayload);
+    }
+    if (contractError) {
+      throw contractError;
+    }
+    const parsed = parseSlowPlanConsentFromError(err);
     if (parsed) {
       throw new SlowPlanConsentRequiredError(parsed);
     }
@@ -367,6 +412,9 @@ export async function streamChat(
   }
   if (consentPayload) {
     throw new SlowPlanConsentRequiredError(consentPayload);
+  }
+  if (contractError) {
+    throw contractError;
   }
 }
 

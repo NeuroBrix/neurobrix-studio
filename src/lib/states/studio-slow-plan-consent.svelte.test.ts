@@ -180,4 +180,42 @@ describe("StudioState slow-plan consent flow", () => {
       mediaPath: "/tmp/image_1.png",
     });
   });
+
+  test("switching conversations during an in-flight 409 does not overwrite the active conversation messages", async () => {
+    const state = makeRunningState(CHAT_MODEL);
+    state.messages = [
+      { id: "msg-a1", role: "user", content: "Conversation A message", createdAt: 1 },
+    ];
+
+    let rejectInFlight!: (err: unknown) => void;
+    mockStreamChat.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectInFlight = reject;
+        }),
+    );
+
+    const pendingSend = state.sendPrompt("Prompt in conversation A");
+    // Wait a microtask so sendPrompt has appended messages and entered streamChat.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // User switches to a new conversation B while A's request is still in flight.
+    state.newConversation();
+    const convBMessage = {
+      id: "msg-b1",
+      role: "user" as const,
+      content: "Conversation B message",
+      createdAt: 2,
+    };
+    state.messages = [convBMessage];
+
+    // Conversation A's in-flight request now fails with HTTP 409 slow-plan consent.
+    rejectInFlight(new SlowPlanConsentRequiredError(CONSENT_PAYLOAD));
+    await pendingSend;
+
+    expect(state.messages).toEqual([convBMessage]);
+    expect(state.inferenceError).toBeNull();
+    expect(state.pendingSlowPlanConsent?.payload).toEqual(CONSENT_PAYLOAD);
+  });
 });

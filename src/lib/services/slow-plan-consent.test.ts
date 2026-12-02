@@ -7,6 +7,7 @@ import {
   parseSlowPlanConsentFromError,
   parseSlowPlanConsentFromResponse,
   parseSlowPlanConsentPayload,
+  SlowPlanConsentContractError,
   type SlowPlanConsentPayload,
   SlowPlanConsentRequiredError,
 } from "./slow-plan-consent.js";
@@ -53,37 +54,36 @@ describe("slow-plan consent Valibot schema", () => {
     expect(parseSlowPlanConsentPayload(VALID_UNKNOWN_PAYLOAD)).toEqual(VALID_UNKNOWN_PAYLOAD);
   });
 
-  test("rejects non-consent 409 payloads and malformed objects without fabricating defaults", () => {
+  test("returns null for unrelated payloads and throws SlowPlanConsentContractError for malformed consent payloads", () => {
     expect(
       parseSlowPlanConsentPayload({
         ...VALID_NUMERIC_PAYLOAD,
         error: "model_already_loading",
       }),
     ).toBeNull();
+    expect(parseSlowPlanConsentPayload(null)).toBeNull();
+    expect(parseSlowPlanConsentPayload("not-an-object")).toBeNull();
 
-    expect(
+    expect(() =>
       parseSlowPlanConsentPayload({
         error: "slow_plan_consent_required",
         model: "Qwen/Qwen2.5-32B-Instruct",
       }),
-    ).toBeNull();
+    ).toThrow(SlowPlanConsentContractError);
 
-    expect(
+    expect(() =>
       parseSlowPlanConsentPayload({
         ...VALID_NUMERIC_PAYLOAD,
         estimate_s: -10,
       }),
-    ).toBeNull();
+    ).toThrow(SlowPlanConsentContractError);
 
-    expect(
+    expect(() =>
       parseSlowPlanConsentPayload({
         ...VALID_NUMERIC_PAYLOAD,
         estimate_rate: { value: 0.4, unit: "fps" },
       }),
-    ).toBeNull();
-
-    expect(parseSlowPlanConsentPayload(null)).toBeNull();
-    expect(parseSlowPlanConsentPayload("not-an-object")).toBeNull();
+    ).toThrow(SlowPlanConsentContractError);
   });
 });
 
@@ -95,6 +95,16 @@ describe("HTTP 409 response & error parsing", () => {
     });
     await expect(parseSlowPlanConsentFromResponse(response)).resolves.toEqual(
       VALID_NUMERIC_PAYLOAD,
+    );
+  });
+
+  test("parseSlowPlanConsentFromResponse throws SlowPlanConsentContractError on malformed consent 409", async () => {
+    const malformed = new Response(
+      JSON.stringify({ error: "slow_plan_consent_required", model: "Qwen/Qwen2.5-32B-Instruct" }),
+      { status: 409, headers: { "Content-Type": "application/json" } },
+    );
+    await expect(parseSlowPlanConsentFromResponse(malformed)).rejects.toThrow(
+      SlowPlanConsentContractError,
     );
   });
 
@@ -115,6 +125,9 @@ describe("HTTP 409 response & error parsing", () => {
 
     const rustProxyErr = `Engine returned HTTP 409 Conflict: ${JSON.stringify(VALID_NUMERIC_PAYLOAD)}`;
     expect(parseSlowPlanConsentFromError(rustProxyErr)).toEqual(VALID_NUMERIC_PAYLOAD);
+
+    const malformed409 = `Engine returned HTTP 409 Conflict: ${JSON.stringify({ error: "slow_plan_consent_required", estimate_s: -5 })}`;
+    expect(() => parseSlowPlanConsentFromError(malformed409)).toThrow(SlowPlanConsentContractError);
 
     const otherHttpErr = `Engine returned HTTP 500 Internal Server Error: ${JSON.stringify(VALID_NUMERIC_PAYLOAD)}`;
     expect(parseSlowPlanConsentFromError(otherHttpErr)).toBeNull();

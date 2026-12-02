@@ -47,17 +47,50 @@ export class SlowPlanConsentRequiredError extends Error {
 }
 
 /**
+ * Typed error surfaced at the service boundary when an inference response
+ * explicitly identifies `error: "slow_plan_consent_required"` but fails full
+ * contract validation (e.g. missing required fields or invalid estimate shape).
+ */
+export class SlowPlanConsentContractError extends Error {
+  constructor(details: string) {
+    super(
+      `Invalid slow-plan consent payload from engine: ${details}. Update NeuroBrix Studio or the engine so both use the same contract.`,
+    );
+    this.name = "SlowPlanConsentContractError";
+  }
+}
+
+function isSlowPlanConsentEnvelope(raw: unknown): boolean {
+  return (
+    typeof raw === "object" &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    (raw as Record<string, unknown>).error === SLOW_PLAN_CONSENT_ERROR_CODE
+  );
+}
+
+/**
  * Validate an unknown value against the slow-plan consent payload contract.
- * Returns `null` for any non-matching or malformed payload without fabricating defaults.
+ * Returns `null` for unrelated payloads. Throws `SlowPlanConsentContractError`
+ * when the payload explicitly identifies `slow_plan_consent_required` but fails
+ * schema validation, so malformed contract responses are never silently swallowed.
  */
 export function parseSlowPlanConsentPayload(raw: unknown): SlowPlanConsentPayload | null {
   const parsed = v.safeParse(slowPlanConsentPayloadSchema, raw);
-  return parsed.success ? parsed.output : null;
+  if (parsed.success) {
+    return parsed.output;
+  }
+  if (isSlowPlanConsentEnvelope(raw)) {
+    throw new SlowPlanConsentContractError(v.summarize(parsed.issues));
+  }
+  return null;
 }
 
 /**
  * Inspect an HTTP Response for a `409 Conflict` slow-plan consent payload.
- * Returns `null` if the status is not 409 or the JSON body does not match the contract.
+ * Returns `null` if the status is not 409 or the JSON body is unrelated.
+ * Throws `SlowPlanConsentContractError` if the body identifies
+ * `slow_plan_consent_required` but fails schema validation.
  */
 export async function parseSlowPlanConsentFromResponse(
   response: Response,
@@ -65,22 +98,28 @@ export async function parseSlowPlanConsentFromResponse(
   if (response.status !== 409) {
     return null;
   }
+  let raw: unknown;
   try {
-    const raw: unknown = await response.clone().json();
-    return parseSlowPlanConsentPayload(raw);
+    raw = await response.clone().json();
   } catch {
     return null;
   }
+  return parseSlowPlanConsentPayload(raw);
 }
 
 /**
  * Extract and validate a slow-plan consent payload from an unknown thrown error
  * (including `SlowPlanConsentRequiredError`, structured IPC objects, or Rust
  * HTTP proxy error strings of the form `"Engine returned HTTP 409 ...: {json}"`).
+ * Throws `SlowPlanConsentContractError` if a recognised `slow_plan_consent_required`
+ * payload fails schema validation.
  */
 export function parseSlowPlanConsentFromError(error: unknown): SlowPlanConsentPayload | null {
   if (error instanceof SlowPlanConsentRequiredError) {
     return error.payload;
+  }
+  if (error instanceof SlowPlanConsentContractError) {
+    throw error;
   }
   if (typeof error === "object" && error !== null) {
     const direct = parseSlowPlanConsentPayload(error);
@@ -104,13 +143,15 @@ export function parseSlowPlanConsentFromError(error: unknown): SlowPlanConsentPa
   }
 
   for (const candidate of candidates) {
+    let parsedJson: unknown;
     try {
-      const parsedJson: unknown = JSON.parse(candidate);
-      const validated = parseSlowPlanConsentPayload(parsedJson);
-      if (validated) return validated;
+      parsedJson = JSON.parse(candidate);
     } catch {
       // Not valid JSON; continue.
+      continue;
     }
+    const validated = parseSlowPlanConsentPayload(parsedJson);
+    if (validated) return validated;
   }
   return null;
 }

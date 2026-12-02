@@ -14,7 +14,13 @@ vi.mock("@tauri-apps/api/core", () => {
   };
 });
 
-import { generateImage, SlowPlanConsentRequiredError, streamChat } from "./studio.js";
+import {
+  generateImage,
+  SlowPlanConsentContractError,
+  SlowPlanConsentRequiredError,
+  StreamEventContractError,
+  streamChat,
+} from "./studio.js";
 
 const CONSENT_PAYLOAD: SlowPlanConsentPayload = {
   error: "slow_plan_consent_required",
@@ -119,5 +125,74 @@ describe("studio inference service slow-plan consent boundary", () => {
         request: expect.objectContaining({ acceptSlow: true }),
       }),
     );
+  });
+
+  test("streamChat validates valid channel events and rejects malformed channel payloads as StreamEventContractError", async () => {
+    mockInvoke.mockImplementationOnce(
+      async (_cmd: string, args: { onEvent: { onmessage: ((ev: unknown) => void) | null } }) => {
+        args.onEvent.onmessage?.({ event: "delta", content: "Hello", reasoning: "Thinking" });
+        args.onEvent.onmessage?.({ event: "done" });
+      },
+    );
+
+    const validEvents: StreamEvent[] = [];
+    await streamChat(
+      {
+        baseUrl: "http://127.0.0.1:8765/v1",
+        model: CONSENT_PAYLOAD.model,
+        messages: [{ role: "user", content: "Hello" }],
+      },
+      (ev) => validEvents.push(ev),
+    );
+    expect(validEvents).toEqual([
+      { event: "delta", content: "Hello", reasoning: "Thinking" },
+      { event: "done" },
+    ]);
+
+    mockInvoke.mockImplementationOnce(
+      async (_cmd: string, args: { onEvent: { onmessage: ((ev: unknown) => void) | null } }) => {
+        args.onEvent.onmessage?.({ event: "delta", content: 12345 });
+        args.onEvent.onmessage?.({ event: "unexpected_variant" });
+      },
+    );
+
+    const invalidEvents: StreamEvent[] = [];
+    await expect(
+      streamChat(
+        {
+          baseUrl: "http://127.0.0.1:8765/v1",
+          model: CONSENT_PAYLOAD.model,
+          messages: [{ role: "user", content: "Hello" }],
+        },
+        (ev) => invalidEvents.push(ev),
+      ),
+    ).rejects.toThrow(StreamEventContractError);
+    expect(invalidEvents).toEqual([]);
+  });
+
+  test("streamChat surfaces malformed slow_plan_consent_required error payload as SlowPlanConsentContractError", async () => {
+    const malformed409 = `Engine returned HTTP 409 Conflict: ${JSON.stringify({
+      error: "slow_plan_consent_required",
+      model: CONSENT_PAYLOAD.model,
+    })}`;
+    mockInvoke.mockImplementationOnce(
+      async (_cmd: string, args: { onEvent: { onmessage: ((ev: unknown) => void) | null } }) => {
+        args.onEvent.onmessage?.({ event: "error", message: malformed409 });
+        throw malformed409;
+      },
+    );
+
+    const receivedEvents: StreamEvent[] = [];
+    await expect(
+      streamChat(
+        {
+          baseUrl: "http://127.0.0.1:8765/v1",
+          model: CONSENT_PAYLOAD.model,
+          messages: [{ role: "user", content: "Hello" }],
+        },
+        (ev) => receivedEvents.push(ev),
+      ),
+    ).rejects.toThrow(SlowPlanConsentContractError);
+    expect(receivedEvents).toEqual([]);
   });
 });

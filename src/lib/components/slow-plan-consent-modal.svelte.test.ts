@@ -124,4 +124,37 @@ describe("SlowPlanConsentModal", () => {
     await expect.element(screen.getByRole("button", { name: "Cancelar" })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Aceptar" })).toBeVisible();
   });
+
+  test("localizes engine 'unknown' and 'Unknown' estimate_display values across locales", async () => {
+    i18n.setLocale("fr");
+    const screen = await render(SlowPlanConsentModal, {
+      payload: {
+        ...SAMPLE_PAYLOAD,
+        estimate_s: null,
+        estimate_display: "unknown",
+        estimate_rate: null,
+      },
+      onaccept: vi.fn(),
+      oncancel: vi.fn(),
+    });
+
+    await expect.element(screen.getByText("inconnu")).toBeVisible();
+
+    await screen.rerender({
+      payload: {
+        ...SAMPLE_PAYLOAD,
+        estimate_s: null,
+        estimate_display: " Unknown ",
+        estimate_rate: null,
+      },
+      onaccept: vi.fn(),
+      oncancel: vi.fn(),
+    });
+
+    i18n.setLocale("ar");
+    await expect.element(screen.getByText("غير معروف")).toBeVisible();
+
+    i18n.setLocale("es");
+    await expect.element(screen.getByText("desconocido")).toBeVisible();
+  });
 });

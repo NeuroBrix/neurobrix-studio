@@ -636,7 +636,9 @@ export class StudioState {
       });
     } catch (err: unknown) {
       if (err instanceof SlowPlanConsentRequiredError) {
-        this.messages = messagesBeforeSend;
+        if (this.activeConversationId === capturedConversationId) {
+          this.messages = messagesBeforeSend;
+        }
         this.inferenceError = null;
         this.pendingSlowPlanConsent = {
           payload: err.payload,

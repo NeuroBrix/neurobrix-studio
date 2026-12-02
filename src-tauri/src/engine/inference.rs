@@ -14,6 +14,30 @@ use tokio::sync::oneshot;
 
 pub const ACCEPT_SLOW_HEADER: &str = "X-NeuroBrix-Accept-Slow";
 pub const ACCEPT_SLOW_HEADER_VALUE: &str = "1";
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const STANDARD_IMAGE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Return the total HTTP request timeout for `/v1/images/generations`.
+///
+/// Standard requests keep a 10-minute upper bound. Consented slow requests
+/// (`accept_slow = true`) omit the total request deadline because execution
+/// may legitimately exceed an hour; connection establishment still uses
+/// [`CONNECT_TIMEOUT`] and cancellation is handled via [`InferenceManager::cancel`].
+pub fn image_request_timeout(accept_slow: bool) -> Option<Duration> {
+    if accept_slow {
+        None
+    } else {
+        Some(STANDARD_IMAGE_TIMEOUT)
+    }
+}
+
+fn build_image_client(accept_slow: bool) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+    if let Some(timeout) = image_request_timeout(accept_slow) {
+        builder = builder.timeout(timeout);
+    }
+    builder.build()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,7 +161,7 @@ impl InferenceManager {
         }
 
         let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())?;
 
@@ -218,6 +242,21 @@ impl InferenceManager {
             }
         }
     }
+    /// Call `/v1/images/generations` with explicit cancellation via [`Self::cancel`]
+    /// and persist the resulting PNG into `output_dir`.
+    pub async fn generate_image(
+        &self,
+        req: ImageGenRequest,
+        output_dir: &Path,
+    ) -> Result<GeneratedMedia, String> {
+        let _ = self.cancel();
+        let (tx, rx) = oneshot::channel::<()>();
+        {
+            let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
+            *guard = Some(tx);
+        }
+        generate_image_with_cancel(req, output_dir, Some(rx)).await
+    }
 }
 
 pub fn parse_sse_delta(payload: &str) -> Option<(String, Option<String>)> {
@@ -240,10 +279,10 @@ pub fn parse_sse_delta(payload: &str) -> Option<(String, Option<String>)> {
     }
 }
 
-/// Call `/v1/images/generations` and persist the resulting PNG into `output_dir`.
-pub async fn generate_image(
+async fn generate_image_with_cancel(
     req: ImageGenRequest,
     output_dir: &Path,
+    mut cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<GeneratedMedia, String> {
     let mut body = serde_json::json!({
         "model": req.model,
@@ -263,20 +302,23 @@ pub async fn generate_image(
         body["seed"] = serde_json::json!(seed);
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_image_client(req.accept_slow).map_err(|e| e.to_string())?;
 
     let endpoint = format!("{}/images/generations", req.base_url.trim_end_matches('/'));
     let mut request_builder = client.post(&endpoint).json(&body);
     if req.accept_slow {
         request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
     }
-    let resp = request_builder
-        .send()
-        .await
-        .map_err(|e| format!("Image generation request failed: {e}"))?;
+    let resp = match cancel_rx.as_mut() {
+        Some(rx) => tokio::select! {
+            _ = rx => return Err("Image generation cancelled.".to_owned()),
+            sent = request_builder.send() => sent.map_err(|e| format!("Image generation request failed: {e}"))?,
+        },
+        None => request_builder
+            .send()
+            .await
+            .map_err(|e| format!("Image generation request failed: {e}"))?,
+    };
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -284,10 +326,16 @@ pub async fn generate_image(
         return Err(format!("Engine returned HTTP {status}: {text}"));
     }
 
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to decode image response: {e}"))?;
+    let val: serde_json::Value = match cancel_rx.as_mut() {
+        Some(rx) => tokio::select! {
+            _ = rx => return Err("Image generation cancelled.".to_owned()),
+            decoded = resp.json() => decoded.map_err(|e| format!("Failed to decode image response: {e}"))?,
+        },
+        None => resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to decode image response: {e}"))?,
+    };
     let b64 = val
         .get("data")
         .and_then(|d| d.get(0))
@@ -352,5 +400,13 @@ mod tests {
         )
         .expect("consented image request");
         assert!(consented_image.accept_slow);
+    }
+
+    #[test]
+    fn image_timeout_policy_disables_total_deadline_only_when_accept_slow() {
+        assert_eq!(image_request_timeout(false), Some(STANDARD_IMAGE_TIMEOUT));
+        assert_eq!(image_request_timeout(true), None);
+        assert!(build_image_client(false).is_ok());
+        assert!(build_image_client(true).is_ok());
     }
 }

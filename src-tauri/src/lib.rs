@@ -125,13 +125,14 @@ fn inference_cancel(manager: State<'_, InferenceManager>) -> bool {
 async fn inference_generate_image(
     request: ImageGenRequest,
     app: AppHandle,
+    manager: State<'_, InferenceManager>,
 ) -> Result<GeneratedMedia, String> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("Could not resolve app data dir: {e}"))?
         .join("outputs");
-    engine::inference::generate_image(request, &dir).await
+    manager.generate_image(request, &dir).await
 }
 
 #[tauri::command]
