@@ -14,6 +14,28 @@
   import { studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
+  let cancelStartBtn = $state<HTMLButtonElement | null>(null);
+
+  $effect(() => {
+    if (studio.pendingStartConfirm && cancelStartBtn) {
+      cancelStartBtn.focus();
+    }
+  });
+
+  function formatModelSize(bytes: number | null): string {
+    if (!bytes || bytes <= 0) return "size unknown";
+    const gb = bytes / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(1)} GB`;
+    const mb = bytes / (1024 * 1024);
+    return `${mb.toFixed(0)} MB`;
+  }
+
+  function handleCancelStart(): void {
+    const restored = studio.cancelPendingStart();
+    if (restored && !promptDraft.trim()) {
+      promptDraft = restored;
+    }
+  }
   let memoryDrawerOpen = $state(false);
   let memoryDraft = $state("");
   let memoryDraftProjectId = $state<string | null>(null);
@@ -426,4 +448,49 @@
       </button>
     {/if}
   </form>
+
+  {#if studio.pendingStartConfirm}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-start-title"
+      tabindex="-1"
+      onkeydown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          handleCancelStart();
+        }
+      }}
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
+      <div class="w-full max-w-md rounded-xl border bg-background p-5 shadow-lg">
+        <h3 id="confirm-start-title" class="text-base font-semibold">
+          Start model before sending?
+        </h3>
+        <p class="mt-2 text-sm text-muted-foreground">
+          The engine is currently idle. Starting
+          <strong class="text-foreground">{studio.pendingStartConfirm.model.name}</strong>
+          ({formatModelSize(studio.pendingStartConfirm.model.fileSizeBytes)}) will load it into
+          memory before sending your prompt.
+        </p>
+        <div class="mt-5 flex justify-end gap-2">
+          <button
+            bind:this={cancelStartBtn}
+            type="button"
+            onclick={handleCancelStart}
+            class="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onclick={() => void studio.confirmPendingStart()}
+            class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+          >
+            Start &amp; send
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </section>
