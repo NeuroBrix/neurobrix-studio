@@ -30,7 +30,7 @@
   async function loadAndOpen(slug: string): Promise<void> {
     const model = studio.catalog.families.flatMap((f) => f.models).find((m) => m.slug === slug);
     if (!model || !isWorkspaceSupportedCategory(model.category)) return;
-    await studio.selectModel(model);
+    studio.selectModel(model);
     if (model.installed) {
       await goto(resolve("/workspace"));
     }

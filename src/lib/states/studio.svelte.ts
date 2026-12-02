@@ -245,7 +245,7 @@ export class StudioState {
     this.nibuxStatus = await getNibuxStatus();
   }
 
-  async selectModel(model: CatalogModel): Promise<void> {
+  selectModel(model: CatalogModel): void {
     if (!isWorkspaceSupportedCategory(model.category)) {
       this.inferenceError = `Model family "${model.category}" is not yet supported in the workspace.`;
       return;
@@ -254,8 +254,8 @@ export class StudioState {
       this.openDownloadModal(model);
       return;
     }
+    this.inferenceError = null;
     this.selectedModel = model;
-    await this.ensureServing(model);
   }
 
   async ensureServing(model: CatalogModel): Promise<void> {
