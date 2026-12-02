@@ -36,7 +36,7 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 | Platform | Architecture | Installer Formats |
 | --- | --- | --- |
-| **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`) | `.dmg`, `.app.tar.gz` |
+| **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`, Studio UI only — local engine requires Apple Silicon) | `.dmg`, `.app.tar.gz` |
 | **Linux** | `x86_64` | `.deb`, `.AppImage` |
 | **Windows** | `x86_64` | `.exe` (NSIS), `.msi` |
 
@@ -52,6 +52,8 @@ Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine and never imports Python internals or fabricates inference results.
 
 - **Tested engine range:** `>=0.7.0,<0.8` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and container format `v0.2`).
+- **Installing the engine:** Run `pip install "neurobrix[pytorch]"` followed by `neurobrix setup` (which picks the PyTorch build for your GPU).
+- **macOS note:** The Studio UI runs on both Apple Silicon and Intel Macs; running the local NeuroBrix engine on macOS requires Apple Silicon.
 - **Engine upgrades:** Studio checks `https://neurobrix.org/api/release/latest` from **Settings** and lets you inspect or trigger engine updates without leaving the app.
 
 ## Architecture & Working Rules
