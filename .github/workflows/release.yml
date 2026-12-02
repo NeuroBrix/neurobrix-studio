@@ -364,19 +364,20 @@ jobs:
 
           gh release upload "$TAG" "$DMG_PATH" --clobber
 
-      - name: Build and upload Microsoft Store MSIX (tag release)
+      - name: Build Microsoft Store MSIX (tag release)
         if: runner.os == 'Windows'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           pnpm tauri build --config src-tauri/tauri.store.conf.json --no-bundle -- --locked
           pwsh -NoProfile -File scripts/package-msix.ps1
-          MSIX_PATH="$(find src-tauri/target/release/bundle/msix -maxdepth 1 -name '*.msix' -print -quit)"
-          test -n "$MSIX_PATH"
-          gh release upload "$TAG" "$MSIX_PATH" --clobber
+
+      - name: Upload unsigned Microsoft Store MSIX submission artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-store-msix-${{ github.ref_name }}
+          path: src-tauri/target/release/bundle/msix/*.msix
+          if-no-files-found: error
 
       - name: Clean up temporary Apple signing material
         if: always() && runner.os == 'macOS'

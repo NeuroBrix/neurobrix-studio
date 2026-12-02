@@ -21,7 +21,7 @@
 
 ## Highlights (`v0.1.0`)
 
-- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (Apple Silicon `aarch64` & Intel `x86_64`), **Linux** (`.deb`, `.AppImage`, and `.rpm`), and **Windows** (Microsoft Store `.msix`, NSIS `.exe`, and `.msi`), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
+- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (Apple Silicon `aarch64` & Intel `x86_64`), **Linux** (`.deb`, `.AppImage`, and `.rpm`), and **Windows** (NSIS `.exe` and `.msi`, with Microsoft Store `.msix` packaging prepared for Store submission), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
 - **NeuroBrix Hub sign-in** — secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
 - **Local `neurobrix serve --http` lifecycle** — Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
 - **Multi-family AI workspace** — cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
@@ -32,12 +32,11 @@
 
 ## Installation
 
-Download the installer for your platform from the [Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) page (or install from the Microsoft Store on Windows) and verify direct downloads against `SHA256SUMS.txt`:
+Download the installer for your platform from the [Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) page and verify direct downloads against `SHA256SUMS.txt`:
 
 | Platform | Architecture | Installer Formats |
 | --- | --- | --- |
-| **Windows (recommended)** | `x86_64` | [Microsoft Store (`9PN7J2XD0BV1`)](https://apps.microsoft.com/detail/9PN7J2XD0BV1) — Store-signed `.msix`, automatic updates, no SmartScreen prompt |
-| **Windows (direct download)** | `x86_64` | Unsigned NSIS `.exe` (per-user install, no UAC prompt) and `.msi` |
+| **Windows** | `x86_64` | Unsigned NSIS `.exe` (per-user install, no UAC prompt) and `.msi` *(Microsoft Store listing pending)* |
 | **Linux** | `x86_64` | `.deb`, `.AppImage`, `.rpm` |
 | **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`, Studio UI only — local engine requires Apple Silicon) | `.dmg`, `.app.tar.gz` |
 
@@ -45,7 +44,7 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
-- **Windows (recommended — Microsoft Store):** Install [NeuroBrix Studio (`9PN7J2XD0BV1`)](https://apps.microsoft.com/detail/9PN7J2XD0BV1) from the Microsoft Store for a Store-signed build with automatic updates and no SmartScreen prompt.
+- **Windows (Microsoft Store — pending):** Microsoft Store publication (`9PN7J2XD0BV1`) is pending; until the Store listing is live, use the direct NSIS `.exe` installer below. The Store link will be added once the listing is live.
 - **Windows (direct download — SmartScreen):** Direct-download NSIS `.exe` (`installMode: currentUser`, no UAC administrator prompt) and `.msi` installers are unsigned. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
 - **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`.
 - **macOS (Gatekeeper):** macOS `.dmg` Developer ID signing and notarization are in progress and will be documented once verified on a clean Mac (`spctl -a -vv`). For unsigned builds, clear quarantine after dragging **NeuroBrix Studio.app** to `/Applications`: `xattr -cr "/Applications/NeuroBrix Studio.app"`.
