@@ -61,8 +61,8 @@ async fn serve_start(
 }
 
 #[tauri::command]
-fn serve_stop(port: u16, manager: State<'_, ServeManager>) -> ServeStatus {
-    manager.stop(port)
+async fn serve_stop(port: u16, manager: State<'_, ServeManager>) -> Result<ServeStatus, String> {
+    Ok(manager.stop(port).await)
 }
 
 #[tauri::command]

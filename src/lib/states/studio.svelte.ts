@@ -204,15 +204,17 @@ export class StudioState {
     try {
       this.catalog = await fetchCatalog();
       if (!this.selectedModel) {
-        for (const group of this.catalog.families) {
-          if (!isWorkspaceSupportedCategory(group.id)) continue;
-          const firstLocal = group.models.find(
-            (m) => m.installed && isWorkspaceSupportedCategory(m.category),
+        const installedSupported = this.catalog.families
+          .filter((group) => isWorkspaceSupportedCategory(group.id))
+          .flatMap((group) => group.models)
+          .filter((m) => m.installed && isWorkspaceSupportedCategory(m.category));
+        if (installedSupported.length > 0) {
+          installedSupported.sort(
+            (a, b) =>
+              (a.fileSizeBytes ?? Number.MAX_SAFE_INTEGER) -
+              (b.fileSizeBytes ?? Number.MAX_SAFE_INTEGER),
           );
-          if (firstLocal) {
-            this.selectedModel = firstLocal;
-            break;
-          }
+          this.selectedModel = installedSupported[0];
         }
       }
     } finally {
