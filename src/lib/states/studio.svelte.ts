@@ -102,6 +102,9 @@ export class StudioState {
   selectedModel = $state.raw<CatalogModel | null>(null);
   workspaceMode = $state<"chat" | "code">("chat");
 
+  // Start-on-send confirmation modal state (prevents silent multi-GB start when idle)
+  pendingStartConfirm = $state.raw<{ model: CatalogModel; prompt: string } | null>(null);
+
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloading = $state(false);
@@ -451,7 +454,31 @@ export class StudioState {
     return true;
   }
 
-  async sendPrompt(prompt: string): Promise<void> {
+  isModelCurrentlyServing(model: CatalogModel): boolean {
+    if (this.serveStarting || this.servePromise !== null) {
+      return false;
+    }
+    return (
+      this.serveStatus.state === "running_external" ||
+      (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug)
+    );
+  }
+
+  cancelPendingStart(): string | null {
+    const prompt = this.pendingStartConfirm?.prompt ?? null;
+    this.pendingStartConfirm = null;
+    return prompt;
+  }
+
+  async confirmPendingStart(): Promise<void> {
+    const pending = this.pendingStartConfirm;
+    if (!pending) return;
+    this.pendingStartConfirm = null;
+    this.selectedModel = pending.model;
+    await this.sendPrompt(pending.prompt, { confirmedStart: true });
+  }
+
+  async sendPrompt(prompt: string, options?: { confirmedStart?: boolean }): Promise<void> {
     const trimmed = prompt.trim();
     if (!trimmed || this.generating || this.nibuxRunning) return;
     if (!this.selectedModel) {
@@ -464,6 +491,10 @@ export class StudioState {
     }
     if (!this.selectedModel.installed) {
       this.openDownloadModal(this.selectedModel);
+      return;
+    }
+    if (!options?.confirmedStart && !this.isModelCurrentlyServing(this.selectedModel)) {
+      this.pendingStartConfirm = { model: this.selectedModel, prompt: trimmed };
       return;
     }
 
