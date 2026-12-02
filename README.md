@@ -40,15 +40,12 @@ Download the installer for your platform from the [Releases](https://github.com/
 | **Linux** | `x86_64` | `.deb`, `.AppImage` |
 | **Windows** | `x86_64` | `.exe` (NSIS), `.msi` |
 
-### Unsigned installers (v0.1.0)
+### Code signing and verification
 
-`v0.1.0` installers are not yet notarized or code-signed. Always verify the downloaded file against `SHA256SUMS.txt` before installing:
+Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
-- **macOS (Gatekeeper):** After dragging **NeuroBrix Studio.app** to `/Applications`, clear the quarantine attribute before launching:
-  ```sh
-  xattr -cr "/Applications/NeuroBrix Studio.app"
-  ```
-- **Windows (SmartScreen):** When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
+- **macOS (Developer ID signed & notarized):** Release `.app` and `.dmg` bundles are signed with a Developer ID Application certificate, notarized via Apple's Notary Service, and stapled for offline Gatekeeper verification (`spctl -a -vv "/Applications/NeuroBrix Studio.app"` → `accepted`, `source=Notarized Developer ID`).
+- **Windows (SmartScreen):** Windows installers are not yet Authenticode-signed. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
 
 ### Engine Requirement
 

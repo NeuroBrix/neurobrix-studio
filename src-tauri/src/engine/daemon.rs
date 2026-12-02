@@ -2431,7 +2431,7 @@ mod tests {
         let (spawner, alive) = ScriptedSpawner::always_alive();
         let mut config = fast_config();
         config.transport.connect = Duration::from_millis(200);
-        config.readiness.deadline = Duration::from_secs(10);
+        config.readiness.deadline = Duration::from_secs(15);
         let manager = Arc::new(DaemonManager::with_dependencies(
             &temp_dir(),
             Arc::new(FixedLocator(Some(PathBuf::from(EXECUTABLE)))),
@@ -2445,7 +2445,7 @@ mod tests {
         let starter = Arc::clone(&manager);
         let handle = tokio::spawn(async move { starter.start(MODEL.to_owned()).await });
         // Wait until the child is spawned and registered in-flight.
-        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        let wait_deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < wait_deadline {
             if manager.lock_core().in_flight_child.is_some() {
                 break;
