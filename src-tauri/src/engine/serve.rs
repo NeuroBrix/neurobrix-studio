@@ -133,6 +133,41 @@ struct ServeState {
     owned: Option<OwnedDaemon>,
 }
 
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ask an owned `neurobrix serve` process to exit cleanly (SIGTERM on Unix so
+/// its cleanup handler removes `daemon.sock` and `daemon.pid`), escalating to
+/// `SIGKILL` only if it does not exit within `grace`.
+fn terminate_gracefully(child: &mut Child, grace: Duration) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let deadline = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = grace;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub struct ServeManager {
     state: Mutex<ServeState>,
     start_lock: tokio::sync::Mutex<()>,
@@ -476,8 +511,7 @@ impl ServeManager {
             guard.owned.take()
         };
         if let Some(mut daemon) = daemon {
-            let _ = daemon.child.kill();
-            let _ = daemon.child.wait();
+            terminate_gracefully(&mut daemon.child, GRACEFUL_STOP_TIMEOUT);
         }
     }
 
@@ -491,15 +525,13 @@ impl ServeManager {
             let mut guard = self.state.lock().expect("serve manager lock");
             if guard.shutting_down {
                 drop(guard);
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_gracefully(&mut child, GRACEFUL_STOP_TIMEOUT);
                 return Err("Studio is shutting down.".into());
             }
             guard.owned.replace(OwnedDaemon { child, model, port })
         };
         if let Some(mut prev) = previous {
-            let _ = prev.child.kill();
-            let _ = prev.child.wait();
+            terminate_gracefully(&mut prev.child, GRACEFUL_STOP_TIMEOUT);
         }
         Ok(())
     }
@@ -1136,6 +1168,44 @@ mod tests {
         assert_eq!(
             ServeManager::base_url_for_host(Some("localhost"), 8765),
             "http://localhost:8765/v1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_sends_sigterm_so_daemon_cleans_instance_files() {
+        let tmp =
+            std::env::temp_dir().join(format!("nbx_studio_graceful_stop_{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let script = format!(
+            r#"f='{}'; trap 'rm -f "$f"; exit 0' TERM; touch "$f"; while true; do sleep 0.05; done"#,
+            tmp.display()
+        );
+        let child = Command::new("sh")
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sh trap test child");
+
+        // Wait until the child has created the sentinel file (simulating daemon.sock/daemon.pid).
+        let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !tmp.exists() && std::time::Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(tmp.exists(), "sentinel file must exist before stop");
+
+        let manager = ServeManager::new();
+        manager
+            .register_owned_child(child, "test-model".into(), 18765)
+            .expect("register owned child");
+
+        let status = manager.stop(18765);
+        assert!(matches!(status, ServeStatus::Stopped { port: 18765 }));
+        assert!(
+            !tmp.exists(),
+            "graceful SIGTERM stop must let the daemon remove its instance files"
         );
     }
 }
