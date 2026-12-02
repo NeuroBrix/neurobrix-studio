@@ -23,6 +23,7 @@ export const ar: Messages = {
     engineExternal: "خادم خارجي",
     engineStopped: "المحرك متوقف",
     stopEngine: "إيقاف",
+    promptLabel: "الأمر",
     promptPlaceholderChat: "أرسل رسالة إلى النموذج المحمّل…",
     promptPlaceholderImage: "صف الصورة التي تريد إنشاءها…",
     promptPlaceholderVideo: "صف مشهد الفيديو المراد إنشاؤه…",

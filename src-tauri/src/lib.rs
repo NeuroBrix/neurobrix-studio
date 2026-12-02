@@ -5,7 +5,9 @@ mod engine;
 mod storage;
 
 use auth::{AuthManager, AuthStatus};
-use engine::catalog::{ImportProgressEvent, ModelCatalog, ReleaseCheck, UpgradeOutcome};
+use engine::catalog::{
+    ImportManager, ImportProgressEvent, ModelCatalog, ReleaseCheck, UpgradeOutcome,
+};
 use engine::daemon::{DaemonManager, DaemonStatus, MutationFailure};
 use engine::inference::{
     ChatStreamRequest, GeneratedMedia, ImageGenRequest, InferenceManager, StreamEvent,
@@ -75,15 +77,12 @@ async fn catalog_import_model(
     accept_license: bool,
     app: AppHandle,
     on_event: Channel<ImportProgressEvent>,
+    manager: State<'_, Arc<ImportManager>>,
 ) -> Result<(), String> {
     let configured = configured_engine_path(&app);
+    let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        engine::catalog::import_model_blocking(
-            &slug,
-            accept_license,
-            configured.as_deref(),
-            &on_event,
-        )
+        mgr.import_model_blocking(&slug, accept_license, configured.as_deref(), &on_event)
     })
     .await
     .map_err(|e| format!("Import task join error: {e}"))?
@@ -345,6 +344,7 @@ pub fn run() {
         .manage(AuthManager::new())
         .manage(ServeManager::new())
         .manage(InferenceManager::new())
+        .manage(Arc::new(ImportManager::new()))
         .manage(Arc::new(NibuxManager::new()))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -397,6 +397,7 @@ pub fn run() {
             ) {
                 app_handle.state::<ServeManager>().stop_owned_sync();
                 app_handle.state::<DaemonManager>().stop_owned_sync();
+                app_handle.state::<Arc<ImportManager>>().stop_all();
                 app_handle.state::<Arc<NibuxManager>>().stop_all();
             }
         });

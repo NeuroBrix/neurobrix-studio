@@ -241,6 +241,14 @@ impl ServeManager {
             {
                 return Err(format!("Rejected unsafe flag token: '{trimmed}'."));
             }
+            let flag_name = trimmed.split('=').next().unwrap_or(trimmed);
+            if matches!(flag_name, "--model" | "-m" | "--http-host" | "--http-port")
+                || (trimmed.starts_with("-m") && !trimmed.starts_with("--"))
+            {
+                return Err(format!(
+                    "Extra arguments cannot override lifecycle-managed option '{flag_name}'."
+                ));
+            }
             args.push(trimmed.to_owned());
         }
 
@@ -295,10 +303,16 @@ impl ServeManager {
 
     pub fn base_url_for_host(host: Option<&str>, port: u16) -> String {
         let client_host = match host.map(str::trim).filter(|h| !h.is_empty()) {
-            None | Some("0.0.0.0") | Some("::") => DEFAULT_SERVE_HOST,
+            None | Some("0.0.0.0") | Some("::") | Some("[::]") => DEFAULT_SERVE_HOST,
             Some(other) => other,
         };
-        format!("http://{client_host}:{port}/v1")
+        if client_host.contains(':')
+            && !(client_host.starts_with('[') && client_host.ends_with(']'))
+        {
+            format!("http://[{client_host}]:{port}/v1")
+        } else {
+            format!("http://{client_host}:{port}/v1")
+        }
     }
 
     pub fn base_url(port: u16) -> String {
@@ -762,5 +776,64 @@ mod tests {
         assert_eq!(v2["state"], "running_external");
         assert_eq!(v2["baseUrl"], "http://127.0.0.1:8765/v1");
         assert!(v2.get("base_url").is_none());
+    }
+
+    #[test]
+    fn rejects_extra_args_overriding_managed_model_or_endpoint() {
+        for forbidden in [
+            "--model",
+            "--model=other/model",
+            "-m",
+            "-mother",
+            "--http-host",
+            "--http-host=0.0.0.0",
+            "--http-port",
+            "--http-port=9999",
+        ] {
+            let cfg = ServeStartConfig {
+                model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+                port: 8765,
+                extra_args: vec![forbidden.into()],
+                ..Default::default()
+            };
+            assert!(
+                ServeManager::build_args(&cfg).is_err(),
+                "expected '{forbidden}' to be rejected"
+            );
+        }
+
+        let allowed = ServeStartConfig {
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            port: 8765,
+            extra_args: vec!["--extra".into(), "--max-batch=4".into()],
+            ..Default::default()
+        };
+        let args = ServeManager::build_args(&allowed).expect("unrelated extra flags allowed");
+        assert!(args.contains(&"--extra".to_owned()));
+        assert!(args.contains(&"--max-batch=4".to_owned()));
+    }
+
+    #[test]
+    fn brackets_ipv6_hosts_in_base_url() {
+        assert_eq!(
+            ServeManager::base_url_for_host(Some("::1"), 8765),
+            "http://[::1]:8765/v1"
+        );
+        assert_eq!(
+            ServeManager::base_url_for_host(Some("[::1]"), 8765),
+            "http://[::1]:8765/v1"
+        );
+        assert_eq!(
+            ServeManager::base_url_for_host(Some("::"), 8765),
+            "http://127.0.0.1:8765/v1"
+        );
+        assert_eq!(
+            ServeManager::base_url_for_host(Some("127.0.0.1"), 8765),
+            "http://127.0.0.1:8765/v1"
+        );
+        assert_eq!(
+            ServeManager::base_url_for_host(Some("localhost"), 8765),
+            "http://localhost:8765/v1"
+        );
     }
 }

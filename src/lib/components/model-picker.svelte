@@ -3,12 +3,20 @@
   import { i18n } from "#lib/i18n/index.svelte.js";
   import type { CatalogModel, FamilyGroup } from "#lib/services/studio.js";
   import { formatBytes } from "#lib/services/studio.js";
-  import { studio } from "#lib/states/studio.svelte.js";
+  import { isWorkspaceSupportedCategory, studio } from "#lib/states/studio.svelte.js";
 
   let open = $state(false);
   let activeFamilyId = $state<string | null>(null);
 
-  const families = $derived<FamilyGroup[]>(studio.catalog.families);
+  const families = $derived<FamilyGroup[]>(
+    studio.catalog.families
+      .filter((f) => isWorkspaceSupportedCategory(f.id))
+      .map((f) => ({
+        ...f,
+        models: f.models.filter((m) => isWorkspaceSupportedCategory(m.category)),
+      }))
+      .filter((f) => f.models.length > 0),
+  );
   const activeFamily = $derived.by(() => {
     if (families.length === 0) return null;
     if (activeFamilyId) {

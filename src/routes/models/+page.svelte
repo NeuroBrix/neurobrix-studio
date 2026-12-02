@@ -2,7 +2,7 @@
   import { CloudDownload, HardDrive, RefreshCw } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { formatBytes } from "#lib/services/studio.js";
-  import { studio } from "#lib/states/studio.svelte.js";
+  import { isWorkspaceSupportedCategory, studio } from "#lib/states/studio.svelte.js";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
 
@@ -29,7 +29,7 @@
 
   async function loadAndOpen(slug: string): Promise<void> {
     const model = studio.catalog.families.flatMap((f) => f.models).find((m) => m.slug === slug);
-    if (!model) return;
+    if (!model || !isWorkspaceSupportedCategory(model.category)) return;
     await studio.selectModel(model);
     if (model.installed) {
       await goto(resolve("/workspace"));
@@ -154,8 +154,9 @@
                 {#if model.installed}
                   <button
                     type="button"
+                    disabled={!isWorkspaceSupportedCategory(model.category)}
                     onclick={() => loadAndOpen(model.slug)}
-                    class="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
+                    class="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {i18n.t.models.useModel}
                   </button>

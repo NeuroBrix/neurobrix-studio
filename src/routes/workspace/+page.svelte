@@ -16,24 +16,24 @@
   let promptDraft = $state("");
   let memoryDrawerOpen = $state(false);
   let memoryDraft = $state("");
+  let memoryDraftProjectId = $state<string | null>(null);
   let memorySavedNotice = $state(false);
+
+  const activeMemoryReady = $derived(
+    Boolean(
+      studio.activeProjectId &&
+        studio.activeProjectMemory &&
+        studio.activeProjectMemory.projectId === studio.activeProjectId,
+    ),
+  );
 
   const placeholder = $derived.by(() => {
     if (studio.workspaceMode === "code") return i18n.t.workspace.promptPlaceholderCode;
     const cat = studio.selectedModel?.category ?? "LLM";
-    switch (cat) {
-      case "IMAGE":
-        return i18n.t.workspace.promptPlaceholderImage;
-      case "VIDEO":
-        return i18n.t.workspace.promptPlaceholderVideo;
-      case "TTS":
-      case "STT":
-        return i18n.t.workspace.promptPlaceholderAudio;
-      case "UPSCALER":
-        return i18n.t.workspace.promptPlaceholderUpscale;
-      default:
-        return i18n.t.workspace.promptPlaceholderChat;
+    if (cat === "IMAGE") {
+      return i18n.t.workspace.promptPlaceholderImage;
     }
+    return i18n.t.workspace.promptPlaceholderChat;
   });
 
   const isStatelessFamily = $derived(
@@ -59,20 +59,36 @@
   }
 
   function openMemoryEditor(): void {
-    memoryDraft = studio.activeProjectMemory?.instructionsMarkdown ?? "";
+    if (memoryDrawerOpen) {
+      memoryDrawerOpen = false;
+      memoryDraftProjectId = null;
+      return;
+    }
+    if (!activeMemoryReady || !studio.activeProjectMemory || !studio.activeProjectId) {
+      return;
+    }
+    memoryDraftProjectId = studio.activeProjectId;
+    memoryDraft = studio.activeProjectMemory.instructionsMarkdown;
     memorySavedNotice = false;
-    memoryDrawerOpen = !memoryDrawerOpen;
+    memoryDrawerOpen = true;
   }
 
   async function handleSaveMemory(): Promise<void> {
-    await studio.saveActiveProjectMemory(memoryDraft);
-    memorySavedNotice = true;
+    if (!memoryDraftProjectId || memoryDraftProjectId !== studio.activeProjectId) {
+      return;
+    }
+    const saved = await studio.saveActiveProjectMemory(memoryDraft, memoryDraftProjectId);
+    if (saved) {
+      memorySavedNotice = true;
+    }
   }
 
   function handleProjectChange(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value;
-    void studio.selectProject(value || null);
     memoryDrawerOpen = false;
+    memoryDraftProjectId = null;
+    memorySavedNotice = false;
+    void studio.selectProject(value || null);
   }
 </script>
 
@@ -140,7 +156,8 @@
             <button
               type="button"
               onclick={openMemoryEditor}
-              class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-accent"
+              disabled={!activeMemoryReady}
+              class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
               title={i18n.t.workspace.editMemory}
             >
               <FileText class="size-3.5" />
@@ -209,15 +226,18 @@
   {/if}
 
   <!-- Optional inline nibux.md project memory editor -->
-  {#if memoryDrawerOpen && studio.activeProjectMemory}
+  {#if memoryDrawerOpen && activeMemoryReady && memoryDraftProjectId === studio.activeProjectId && studio.activeProjectMemory}
     <div class="rounded-lg border bg-muted/20 p-4">
       <div class="mb-2 flex items-center justify-between">
-        <p class="text-xs font-semibold">{i18n.t.workspace.editMemory}</p>
+        <label for="project-memory-editor" class="text-xs font-semibold">
+          {i18n.t.workspace.editMemory}
+        </label>
         <span class="font-mono text-[11px] text-muted-foreground">
           {studio.activeProjectMemory.rootPath}
         </span>
       </div>
       <textarea
+        id="project-memory-editor"
         bind:value={memoryDraft}
         rows={5}
         class="w-full rounded-md border bg-background p-2.5 font-mono text-xs"
@@ -377,7 +397,9 @@
     onsubmit={handleSubmit}
     class="flex items-end gap-2 rounded-xl border bg-background p-2.5 shadow-2xs"
   >
+    <label for="workspace-prompt" class="sr-only">{i18n.t.workspace.promptLabel}</label>
     <textarea
+      id="workspace-prompt"
       bind:value={promptDraft}
       onkeydown={handleKeydown}
       rows={2}

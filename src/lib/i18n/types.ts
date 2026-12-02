@@ -44,6 +44,7 @@ export interface Messages {
     engineExternal: string;
     engineStopped: string;
     stopEngine: string;
+    promptLabel: string;
     promptPlaceholderChat: string;
     promptPlaceholderImage: string;
     promptPlaceholderVideo: string;

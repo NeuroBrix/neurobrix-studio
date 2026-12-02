@@ -23,6 +23,7 @@ export const fr: Messages = {
     engineExternal: "Daemon externe",
     engineStopped: "Moteur au repos",
     stopEngine: "Arrêter",
+    promptLabel: "Instruction",
     promptPlaceholderChat: "Envoyer un message au modèle chargé…",
     promptPlaceholderImage: "Décrivez l'image à générer…",
     promptPlaceholderVideo: "Décrivez la scène vidéo à générer…",

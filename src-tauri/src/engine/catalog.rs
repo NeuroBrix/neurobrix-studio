@@ -1,14 +1,15 @@
 //! Model Hub catalogue, local cache inventory, `neurobrix import` runner, and engine update checker.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
 use super::discovery::EXECUTABLE_NAME;
-use super::process::{locate_executable, ProcessRunner, SystemProcessRunner};
+use super::process::{locate_executable, ProcessFailure, ProcessRunner, SystemProcessRunner};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
 pub const HUB_RELEASE_URL: &str = "https://neurobrix.org/api/release/latest";
@@ -315,119 +316,193 @@ fn offline_catalog(local_slugs: HashSet<String>, warning: String) -> ModelCatalo
     }
 }
 
-/// Download and import a model from the NeuroBrix Hub using `neurobrix import`.
-/// Must only be invoked after explicit user confirmation in the UI.
-pub fn import_model_blocking(
-    slug: &str,
-    accept_license: bool,
-    configured_path: Option<&std::path::Path>,
-    on_event: &Channel<ImportProgressEvent>,
-) -> Result<(), String> {
-    if !accept_license {
-        return Err(
-            "Explicit licence confirmation is required before downloading from the Hub.".into(),
-        );
-    }
-    let trimmed = slug.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
-    {
-        return Err("Invalid model identifier.".into());
+#[derive(Default)]
+struct ImportState {
+    shutting_down: bool,
+    next_id: u64,
+    running: HashMap<u64, Child>,
+}
+
+/// Tracks active `neurobrix import` subprocesses so application exit terminates
+/// and reaps every Studio-owned import child.
+#[derive(Default)]
+pub struct ImportManager {
+    state: Mutex<ImportState>,
+}
+
+impl ImportManager {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) else {
-        return Err(
-            "The neurobrix executable was not found in PATH or Settings. Set its path in Settings (or install neurobrix) and try again.".into(),
-        );
-    };
-
-    let _ = on_event.send(ImportProgressEvent::Started {
-        slug: trimmed.to_owned(),
-    });
-
-    let mut cmd = Command::new(&executable);
-    cmd.args([
-        "import",
-        "--registry",
-        HUB_REGISTRY_URL,
-        "--accept-license",
-        trimmed,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start import: {e}"))?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let out_ch = on_event.clone();
-    let out_handle = std::thread::spawn(move || {
-        if let Some(pipe) = stdout_pipe {
-            let reader = BufReader::new(pipe);
-            for line in reader.lines().map_while(Result::ok) {
-                let _ = out_ch.send(ImportProgressEvent::Log { line });
-            }
-        }
-    });
-
-    let err_ch = on_event.clone();
-    let err_handle = std::thread::spawn(move || {
-        let mut last_lines: Vec<String> = Vec::new();
-        if let Some(pipe) = stderr_pipe {
-            let reader = BufReader::new(pipe);
-            for line in reader.lines().map_while(Result::ok) {
-                let _ = err_ch.send(ImportProgressEvent::Log { line: line.clone() });
-                if last_lines.len() >= 10 {
-                    last_lines.remove(0);
-                }
-                last_lines.push(line);
-            }
-        }
-        last_lines
-    });
-
-    let _ = out_handle.join();
-    let stderr_tail = err_handle.join().unwrap_or_default();
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("Failed waiting for import: {e}"))?;
-
-    if status.success() {
-        let _ = on_event.send(ImportProgressEvent::Completed {
-            slug: trimmed.to_owned(),
-        });
-        Ok(())
-    } else {
-        let detail = if stderr_tail.is_empty() {
-            String::new()
-        } else {
-            format!(" — {}", stderr_tail.join(" | "))
+    pub fn stop_all(&self) {
+        let children: Vec<Child> = {
+            let mut guard = self.state.lock().expect("import manager lock");
+            guard.shutting_down = true;
+            guard.running.drain().map(|(_, child)| child).collect()
         };
-        let reason = format!(
-            "Model import failed (exit code: {}){detail}",
-            status
-                .code()
-                .map_or_else(|| "signal".into(), |c| c.to_string())
-        );
-        let _ = on_event.send(ImportProgressEvent::Failed {
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Download and import a model from the NeuroBrix Hub using `neurobrix import`.
+    /// Must only be invoked after explicit user confirmation in the UI.
+    pub fn import_model_blocking(
+        &self,
+        slug: &str,
+        accept_license: bool,
+        configured_path: Option<&std::path::Path>,
+        on_event: &Channel<ImportProgressEvent>,
+    ) -> Result<(), String> {
+        if !accept_license {
+            return Err(
+                "Explicit licence confirmation is required before downloading from the Hub.".into(),
+            );
+        }
+        let trimmed = slug.trim();
+        if trimmed.is_empty()
+            || trimmed
+                .chars()
+                .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
+        {
+            return Err("Invalid model identifier.".into());
+        }
+
+        let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) else {
+            return Err(
+                "The neurobrix executable was not found in PATH or Settings. Set its path in Settings (or install neurobrix) and try again.".into(),
+            );
+        };
+
+        {
+            let guard = self.state.lock().expect("import manager lock");
+            if guard.shutting_down {
+                return Err("Application is shutting down.".into());
+            }
+        }
+
+        let _ = on_event.send(ImportProgressEvent::Started {
             slug: trimmed.to_owned(),
-            reason: reason.clone(),
         });
-        Err(reason)
+
+        let mut cmd = Command::new(&executable);
+        cmd.args([
+            "import",
+            "--registry",
+            HUB_REGISTRY_URL,
+            "--accept-license",
+            trimmed,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start import: {e}"))?;
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        let import_id = {
+            let mut guard = self.state.lock().expect("import manager lock");
+            if guard.shutting_down {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Application is shutting down.".into());
+            }
+            let id = guard.next_id;
+            guard.next_id += 1;
+            guard.running.insert(id, child);
+            id
+        };
+
+        let out_ch = on_event.clone();
+        let out_handle = std::thread::spawn(move || {
+            if let Some(pipe) = stdout_pipe {
+                let reader = BufReader::new(pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let _ = out_ch.send(ImportProgressEvent::Log { line });
+                }
+            }
+        });
+
+        let err_ch = on_event.clone();
+        let err_handle = std::thread::spawn(move || {
+            let mut last_lines: Vec<String> = Vec::new();
+            if let Some(pipe) = stderr_pipe {
+                let reader = BufReader::new(pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let _ = err_ch.send(ImportProgressEvent::Log { line: line.clone() });
+                    if last_lines.len() >= 10 {
+                        last_lines.remove(0);
+                    }
+                    last_lines.push(line);
+                }
+            }
+            last_lines
+        });
+
+        let _ = out_handle.join();
+        let stderr_tail = err_handle.join().unwrap_or_default();
+
+        let child_opt = {
+            let mut guard = self.state.lock().expect("import manager lock");
+            guard.running.remove(&import_id)
+        };
+
+        let Some(mut child) = child_opt else {
+            let reason = "Model import was cancelled during application shutdown.".to_owned();
+            let _ = on_event.send(ImportProgressEvent::Failed {
+                slug: trimmed.to_owned(),
+                reason: reason.clone(),
+            });
+            return Err(reason);
+        };
+
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed waiting for import: {e}"))?;
+
+        if status.success() {
+            let _ = on_event.send(ImportProgressEvent::Completed {
+                slug: trimmed.to_owned(),
+            });
+            Ok(())
+        } else {
+            let detail = if stderr_tail.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", stderr_tail.join(" | "))
+            };
+            let reason = format!(
+                "Model import failed (exit code: {}){detail}",
+                status
+                    .code()
+                    .map_or_else(|| "signal".into(), |c| c.to_string())
+            );
+            let _ = on_event.send(ImportProgressEvent::Failed {
+                slug: trimmed.to_owned(),
+                reason: reason.clone(),
+            });
+            Err(reason)
+        }
+    }
+}
+
+impl Drop for ImportManager {
+    fn drop(&mut self) {
+        self.stop_all();
     }
 }
 
@@ -540,7 +615,20 @@ pub fn upgrade_engine_blocking(configured_path: Option<&std::path::Path>) -> Upg
                     diagnostics: Some(out.stderr),
                 };
             }
-            Err(_) => {}
+            Err(ProcessFailure::Timeout { stderr }) => {
+                return UpgradeOutcome {
+                    success: false,
+                    message: "Timed out while running `uv tool upgrade neurobrix`.".into(),
+                    diagnostics: (!stderr.trim().is_empty()).then_some(stderr),
+                };
+            }
+            Err(ProcessFailure::Spawn(err)) => {
+                return UpgradeOutcome {
+                    success: false,
+                    message: "Failed to run `uv tool upgrade neurobrix`.".into(),
+                    diagnostics: Some(err),
+                };
+            }
         }
     }
 
@@ -578,5 +666,35 @@ mod tests {
         assert!(!is_conversational_category("IMAGE"));
         assert!(!is_conversational_category("VIDEO"));
         assert!(!is_conversational_category("UPSCALER"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_manager_stop_all_kills_and_reaps_tracked_children() {
+        let manager = ImportManager::new();
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        {
+            let mut guard = manager.state.lock().expect("import lock");
+            guard.running.insert(1, child);
+        }
+        manager.stop_all();
+        {
+            let guard = manager.state.lock().expect("import lock");
+            assert!(guard.shutting_down);
+            assert!(guard.running.is_empty());
+        }
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive, "import child (PID {pid}) outlived stop_all");
     }
 }

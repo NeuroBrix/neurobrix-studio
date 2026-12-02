@@ -245,7 +245,7 @@ pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Op
     for dir in search_dirs {
         for name in &names {
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if is_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -254,9 +254,45 @@ pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Op
     None
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn non_executable_file_is_not_treated_as_executable() {
+        let dir =
+            std::env::temp_dir().join(format!("nbx-studio-exec-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let non_exec = dir.join("neurobrix-nonexec");
+        std::fs::write(&non_exec, "#!/bin/sh\nexit 0\n").expect("write non-exec");
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod 644");
+        assert!(!is_executable_file(&non_exec));
+
+        let exec = dir.join("neurobrix-exec");
+        std::fs::write(&exec, "#!/bin/sh\nexit 0\n").expect("write exec");
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        assert!(is_executable_file(&exec));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The shell exits immediately but its backgrounded child holds both
     /// pipe write-ends open; the probe must fail as a timeout within its

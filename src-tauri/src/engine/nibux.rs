@@ -53,8 +53,14 @@ pub enum NibuxStreamEvent {
 }
 
 #[derive(Default)]
+struct NibuxState {
+    shutting_down: bool,
+    running: HashMap<String, Child>,
+}
+
+#[derive(Default)]
 pub struct NibuxManager {
-    running: Mutex<HashMap<String, Child>>,
+    state: Mutex<NibuxState>,
 }
 
 impl NibuxManager {
@@ -143,6 +149,13 @@ impl NibuxManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
+        {
+            let guard = self.state.lock().expect("nibux manager lock");
+            if guard.shutting_down {
+                return Err("Application is shutting down.".into());
+            }
+        }
+
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start nibux: {e}"))?;
@@ -152,8 +165,14 @@ impl NibuxManager {
         let task_id = req.task_id.clone();
 
         {
-            let mut guard = self.running.lock().expect("nibux manager lock");
-            guard.insert(task_id.clone(), child);
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            if guard.shutting_down {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Application is shutting down.".into());
+            }
+            guard.running.insert(task_id.clone(), child);
         }
 
         let _ = on_event.send(NibuxStreamEvent::Started {
@@ -192,8 +211,9 @@ impl NibuxManager {
         let _ = stderr_handle.join();
 
         let exit_code = {
-            let mut guard = self.running.lock().expect("nibux manager lock");
-            if let Some(mut child) = guard.remove(&task_id) {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            if let Some(mut child) = guard.running.remove(&task_id) {
+                drop(guard);
                 child.wait().ok().and_then(|s| s.code())
             } else {
                 None
@@ -205,8 +225,11 @@ impl NibuxManager {
     }
 
     pub fn stop_task(&self, task_id: &str) -> bool {
-        let mut guard = self.running.lock().expect("nibux manager lock");
-        if let Some(mut child) = guard.remove(task_id) {
+        let child = {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            guard.running.remove(task_id)
+        };
+        if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
             true
@@ -216,8 +239,12 @@ impl NibuxManager {
     }
 
     pub fn stop_all(&self) {
-        let mut guard = self.running.lock().expect("nibux manager lock");
-        for (_, mut child) in guard.drain() {
+        let children: Vec<Child> = {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            guard.shutting_down = true;
+            guard.running.drain().map(|(_, child)| child).collect()
+        };
+        for mut child in children {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -275,5 +302,35 @@ mod tests {
             NibuxManager::resolve_working_dir(temp.to_str()).expect("temp dir exists"),
             temp
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_all_marks_shutdown_and_kills_tracked_children() {
+        let manager = NibuxManager::new();
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        {
+            let mut guard = manager.state.lock().expect("nibux lock");
+            guard.running.insert("t-shutdown".into(), child);
+        }
+        manager.stop_all();
+        {
+            let guard = manager.state.lock().expect("nibux lock");
+            assert!(guard.shutting_down);
+            assert!(guard.running.is_empty());
+        }
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive, "nibux child (PID {pid}) outlived stop_all");
     }
 }
