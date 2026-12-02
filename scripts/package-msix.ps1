@@ -31,7 +31,22 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Expected semantic version X.Y.Z, got '$Version'."
 }
-$MsixVersion = "$Version.0"
+if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+  throw "Invalid semantic version '$Version'; expected MAJOR.MINOR.PATCH."
+}
+$Major = [int]$Matches[1]
+$Minor = [int]$Matches[2]
+$Patch = [int]$Matches[3]
+# Microsoft Store requires a non-zero first component (Major >= 1) and revision 0.
+# Mapping storeMajor = Major + 1 (e.g. 0.1.2 -> 1.1.2.0, 1.0.0 -> 2.0.0.0) stays
+# strictly monotonically increasing across pre-1.0 and 1.0+ releases.
+$StoreMajor = $Major + 1
+foreach ($part in @($StoreMajor, $Minor, $Patch)) {
+  if ($part -lt 0 -or $part -gt 65535) {
+    throw "MSIX version component out of UInt16 range (0..65535): $part"
+  }
+}
+$MsixVersion = "$StoreMajor.$Minor.$Patch.0"
 
 if (-not (Test-Path -LiteralPath $BinaryPath)) {
     throw "Release binary not found at '$BinaryPath'. Build with 'pnpm tauri build --config src-tauri/tauri.store.conf.json --no-bundle' first."
