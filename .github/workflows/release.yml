@@ -1,0 +1,196 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build installers without creating a GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-dry-run:
+    name: Build dry-run (${{ matrix.label }})
+    if: github.event_name == 'workflow_dispatch' && (inputs.dry_run || !startsWith(github.ref, 'refs/tags/v'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (aarch64)
+            os: macos-latest
+            args: '--target aarch64-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin x86_64-apple-darwin'
+          - label: macOS Intel (x86_64)
+            os: macos-latest
+            args: '--target x86_64-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin x86_64-apple-darwin'
+          - label: Linux (x86_64 deb + AppImage)
+            os: ubuntu-24.04
+            args: '--bundles deb,appimage'
+            rust_targets: ''
+          - label: Windows (x86_64 NSIS + MSI)
+            os: windows-latest
+            args: '--bundles nsis,msi'
+            rust_targets: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Linux Tauri prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential pkg-config curl wget file patchelf \
+            libwebkit2gtk-4.1-dev libssl-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Remove preinstalled Yarn shims on Windows
+        if: runner.os == 'Windows'
+        run: npm uninstall --global yarn
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Enable Corepack-managed pnpm
+        run: |
+          npm install --global corepack@0.36.0
+          corepack enable pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust targets
+        if: matrix.rust_targets != ''
+        run: rustup target add ${{ matrix.rust_targets }}
+
+      - name: Run Windows Rust smoke tests
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Build installers (dry-run)
+        run: pnpm tauri build ${{ matrix.args }} -- --locked
+
+  build:
+    name: Build (${{ matrix.label }})
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (aarch64)
+            os: macos-latest
+            args: '--target aarch64-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin x86_64-apple-darwin'
+          - label: macOS Intel (x86_64)
+            os: macos-latest
+            args: '--target x86_64-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin x86_64-apple-darwin'
+          - label: Linux (x86_64 deb + AppImage)
+            os: ubuntu-24.04
+            args: '--bundles deb,appimage'
+            rust_targets: ''
+          - label: Windows (x86_64 NSIS + MSI)
+            os: windows-latest
+            args: '--bundles nsis,msi'
+            rust_targets: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Linux Tauri prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential pkg-config curl wget file patchelf \
+            libwebkit2gtk-4.1-dev libssl-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Remove preinstalled Yarn shims on Windows
+        if: runner.os == 'Windows'
+        run: npm uninstall --global yarn
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Enable Corepack-managed pnpm
+        run: |
+          npm install --global corepack@0.36.0
+          corepack enable pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust targets
+        if: matrix.rust_targets != ''
+        run: rustup target add ${{ matrix.rust_targets }}
+
+      - name: Run Windows Rust smoke tests
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Build and attach installers (tag release)
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'NeuroBrix Studio ${{ github.ref_name }}'
+          releaseBody: 'See the attached platform installers and `SHA256SUMS.txt`.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+  publish:
+    name: Generate and attach SHA256SUMS to draft release
+    needs: build
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download draft release assets and compute SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt to draft release
+        run: |
+          gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber

@@ -109,6 +109,9 @@ pub enum ResolveError {
     /// The port file exists but cannot be read or names no usable port —
     /// reported with its cause, never guessed around.
     UnusablePortFile(String),
+    /// A TCP endpoint reported a non-loopback address; Studio only dials
+    /// local loopback daemons.
+    NonLoopbackAddress(IpAddr),
 }
 
 impl std::fmt::Display for ResolveError {
@@ -122,6 +125,9 @@ impl std::fmt::Display for ResolveError {
             }
             ResolveError::UnusablePortFile(detail) => {
                 write!(f, "the instance's port file is unusable ({detail})")
+            }
+            ResolveError::NonLoopbackAddress(addr) => {
+                write!(f, "refused non-loopback daemon endpoint address ({addr})")
             }
         }
     }
@@ -141,6 +147,9 @@ impl EndpointRecord {
                 port,
                 port_file,
             } => {
+                if !address.is_loopback() {
+                    return Err(ResolveError::NonLoopbackAddress(*address));
+                }
                 // A named Windows instance's port file is authoritative and
                 // live: the daemon writes the port the OS handed it at bind,
                 // and a later daemon binds a different one — the record's
@@ -417,6 +426,39 @@ mod tests {
                 socket.with_extension("pid"),
                 socket.with_extension("port"),
             ]
+        );
+    }
+
+    #[test]
+    fn non_loopback_tcp_endpoints_are_refused() {
+        for addr in ["192.168.1.50", "0.0.0.0", "8.8.8.8"] {
+            let record: EndpointRecord = serde_json::from_value(json!({
+                "kind": "tcp",
+                "address": addr,
+                "port": 19384
+            }))
+            .expect("parses");
+            assert_eq!(
+                record.resolve(),
+                Err(ResolveError::NonLoopbackAddress(
+                    addr.parse().expect("valid ip")
+                )),
+                "{addr}"
+            );
+        }
+
+        let ipv6_loopback: EndpointRecord = serde_json::from_value(json!({
+            "kind": "tcp",
+            "address": "::1",
+            "port": 19384
+        }))
+        .expect("parses");
+        assert_eq!(
+            ipv6_loopback.resolve(),
+            Ok(ConnectAddress::Tcp {
+                host: "::1".parse().expect("loopback v6"),
+                port: 19384
+            })
         );
     }
 

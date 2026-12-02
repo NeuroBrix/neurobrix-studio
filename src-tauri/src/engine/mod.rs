@@ -1,16 +1,42 @@
+pub mod catalog;
 pub mod client;
 pub mod daemon;
 pub mod discovery;
 pub mod endpoint;
+pub mod inference;
 pub mod info;
 pub mod lifecycle;
+pub mod nibux;
 pub mod process;
+pub mod serve;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod transport;
 pub mod version;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DetectedGpu {
+    pub index: u32,
+    pub name: String,
+    #[serde(default)]
+    pub memory_bytes: u64,
+    #[serde(default)]
+    pub brand: String,
+    #[serde(default)]
+    pub architecture: String,
+    #[serde(default)]
+    pub unified_memory: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct EngineBranches {
+    #[serde(default)]
+    pub torch: Option<String>,
+    #[serde(default)]
+    pub triton: Option<String>,
+}
 
 /// Read-only discovery result; every state is rendered explicitly, never a crash or silent fallback.
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +50,12 @@ pub enum EngineAvailability {
         protocol_version: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         capabilities: Option<Vec<String>>,
+        #[serde(default)]
+        hardware_profiles: Vec<String>,
+        #[serde(default)]
+        gpus: Vec<DetectedGpu>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branches: Option<EngineBranches>,
     },
     Incompatible {
         engine_version: String,
@@ -79,8 +111,8 @@ pub(crate) fn non_empty_excerpt(text: &str) -> Option<String> {
 }
 
 /// Real wiring for the Tauri command; tests call `discovery::discover` with fakes.
-pub fn discover() -> EngineAvailability {
-    let locator = process::PathEngineLocator;
+pub fn discover(configured_path: Option<std::path::PathBuf>) -> EngineAvailability {
+    let locator = process::ConfiguredEngineLocator { configured_path };
     let runner = process::SystemProcessRunner;
     discovery::discover(&locator, &runner)
 }

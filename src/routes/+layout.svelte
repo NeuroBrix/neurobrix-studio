@@ -1,8 +1,12 @@
 <script lang="ts">
   import "./layout.css";
-  import type { Snippet } from "svelte";
+  import { Loader2, Lock, LogIn, LogOut, UserPlus } from "@lucide/svelte";
+  import { onMount, type Snippet } from "svelte";
+  import HubDownloadModal from "#lib/components/hub-download-modal.svelte";
+  import { i18n } from "#lib/i18n/index.svelte.js";
   import { appName, destinations } from "#lib/navigation.js";
   import { WindowTitle } from "#lib/services/window-title.js";
+  import { studio } from "#lib/states/studio.svelte.js";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
 
@@ -12,10 +16,44 @@
   const activePage = $derived(
     page.error ? undefined : destinations.find((item) => item.href === page.route.id),
   );
+
+  function navLabel(href: (typeof destinations)[number]["href"]): string {
+    switch (href) {
+      case "/workspace":
+        return i18n.t.nav.workspace;
+      case "/models":
+        return i18n.t.nav.models;
+      case "/history":
+        return i18n.t.nav.history;
+      case "/settings":
+        return i18n.t.nav.settings;
+    }
+  }
+
   const pageName = $derived(
-    page.status === 404 ? "Page not found" : page.error ? "Unable to open page" : activePage?.label,
+    page.status === 404
+      ? "Page not found"
+      : page.error
+        ? "Unable to open page"
+        : activePage
+          ? navLabel(activePage.href)
+          : undefined,
   );
   const title = $derived(pageName ? `${pageName} · ${appName}` : appName);
+
+  const signedInUser = $derived(
+    studio.authStatus.state === "signed_in" ? studio.authStatus.user : null,
+  );
+
+  const userInitial = $derived(
+    (signedInUser?.name || signedInUser?.username || signedInUser?.email || "U")
+      .slice(0, 1)
+      .toUpperCase(),
+  );
+
+  onMount(() => {
+    void studio.init();
+  });
 
   $effect(() => {
     let current = true;
@@ -37,37 +75,152 @@
 <a
   href="#main-content"
   class="sr-only z-10 rounded-md bg-background p-3 text-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:outline-2 focus:outline-offset-2 focus:outline-ring"
-  >Skip to content</a
+  >{i18n.t.nav.skipToContent}</a
 >
 
-<div class="grid min-h-svh md:grid-cols-[14rem_minmax(0,1fr)]">
-  <header class="min-w-0 border-b bg-sidebar p-4 text-sidebar-foreground md:border-r md:border-b-0">
-    <p class="mb-5 break-words text-lg font-semibold">{appName}</p>
-    <nav aria-label="Studio" data-sveltekit-reset="false">
-      <ul class="grid grid-cols-2 gap-2 md:grid-cols-1">
-        {#each destinations as destination (destination.href)}
-          <li class="min-w-0">
-            <a
-              href={resolve(destination.href)}
-              aria-current={activePage === destination ? "page" : undefined}
-              class="block rounded-md border-2 border-transparent px-3 py-2 break-words hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-[current=page]:border-sidebar-primary aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold"
-              >{destination.label}</a
+<div dir={i18n.dir} class="grid min-h-svh md:grid-cols-[14rem_minmax(0,1fr)]">
+  <header
+    class="flex min-w-0 flex-col justify-between border-b bg-sidebar p-4 text-sidebar-foreground md:border-e md:border-b-0"
+  >
+    <div>
+      <p class="mb-5 break-words text-lg font-semibold">{appName}</p>
+      <nav aria-label="Studio" data-sveltekit-reset="false">
+        <ul class="grid grid-cols-2 gap-2 md:grid-cols-1">
+          {#each destinations as destination (destination.href)}
+            <li class="min-w-0">
+              <a
+                href={resolve(destination.href)}
+                aria-current={activePage === destination ? "page" : undefined}
+                class="block rounded-md border-2 border-transparent px-3 py-2 break-words hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-[current=page]:border-sidebar-primary aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold"
+                >{navLabel(destination.href)}</a
+              >
+            </li>
+          {/each}
+        </ul>
+      </nav>
+    </div>
+
+    <!-- Bottom-left account / Sign in panel (Enterprise Hub Auth) -->
+    <div class="mt-6 border-t border-sidebar-border pt-3">
+      {#if signedInUser}
+        <div class="flex items-center gap-2.5">
+          {#if signedInUser.image}
+            <img
+              src={signedInUser.image}
+              alt={signedInUser.name || signedInUser.email || "User"}
+              class="size-8 shrink-0 rounded-full border border-sidebar-border object-cover"
             >
-          </li>
-        {/each}
-      </ul>
-    </nav>
+          {:else}
+            <div
+              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-xs font-semibold text-sidebar-primary-foreground"
+            >
+              {userInitial}
+            </div>
+          {/if}
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-xs font-semibold">
+              {signedInUser.name || signedInUser.username || i18n.t.auth.signedInAs}
+            </p>
+            {#if signedInUser.email}
+              <p class="truncate text-[11px] text-muted-foreground">{signedInUser.email}</p>
+            {/if}
+          </div>
+        </div>
+        <button
+          type="button"
+          onclick={() => studio.signOut()}
+          class="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1.5 text-xs font-medium hover:bg-sidebar-accent"
+        >
+          <LogOut class="size-3.5" />
+          {i18n.t.auth.signOut}
+        </button>
+      {:else}
+        <button
+          type="button"
+          disabled={studio.authSigningIn}
+          onclick={() => studio.signIn("login")}
+          class="flex w-full items-center justify-center gap-2 rounded-md bg-sidebar-primary px-3 py-2 text-xs font-semibold text-sidebar-primary-foreground transition hover:opacity-90 disabled:opacity-60"
+        >
+          {#if studio.authSigningIn}
+            <Loader2 class="size-3.5 animate-spin" />
+          {:else}
+            <LogIn class="size-3.5" />
+          {/if}
+          {i18n.t.auth.signIn}
+        </button>
+      {/if}
+    </div>
   </header>
 
-  <main id="main-content" tabindex="-1" class="min-w-0 space-y-6 p-6 md:p-10">
+  <main id="main-content" tabindex="-1" class="flex min-w-0 flex-col space-y-6 p-6 md:p-8">
     {#if titleError}
       <p role="alert" class="rounded-md border border-destructive p-3 text-sm">
         The window title could not be updated. Reopen Studio to try again.
       </p>
     {/if}
-    {@render children()}
-    <p class="max-w-prose text-sm text-muted-foreground">
-      In development. Models and inference are not available yet.
-    </p>
+
+    {#if studio.isAuthGateActive}
+      <section
+        class="mx-auto my-auto flex w-full max-w-md flex-col items-center rounded-2xl border bg-card p-8 text-center shadow-sm"
+      >
+        <div
+          class="mb-4 flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary"
+        >
+          <Lock class="size-6" />
+        </div>
+        <h1 class="text-2xl font-semibold tracking-tight">{i18n.t.auth.gateTitle}</h1>
+        <p class="mt-2 text-sm text-muted-foreground">{i18n.t.auth.gateSubtitle}</p>
+
+        {#if studio.authError}
+          <p
+            role="alert"
+            class="mt-4 w-full rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          >
+            {studio.authError}
+          </p>
+        {/if}
+
+        {#if studio.authSigningIn}
+          <div class="mt-6 flex flex-col items-center gap-3">
+            <div class="flex items-center gap-2 text-sm font-medium">
+              <Loader2 class="size-4 animate-spin text-primary" />
+              <span>{i18n.t.auth.waitingForBrowser}</span>
+            </div>
+            <button
+              type="button"
+              onclick={() => studio.cancelSignIn()}
+              class="rounded-md border px-4 py-1.5 text-xs font-medium hover:bg-accent"
+            >
+              {i18n.t.auth.cancelSignIn}
+            </button>
+          </div>
+        {:else}
+          <div class="mt-6 flex w-full flex-col gap-2.5">
+            <button
+              type="button"
+              onclick={() => studio.signIn("login")}
+              class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:opacity-90"
+            >
+              <LogIn class="size-4" />
+              {i18n.t.auth.signIn}
+            </button>
+            <button
+              type="button"
+              onclick={() => studio.signIn("register")}
+              class="inline-flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-medium transition hover:bg-accent"
+            >
+              <UserPlus class="size-4" />
+              {i18n.t.auth.createAccount}
+            </button>
+          </div>
+        {/if}
+
+        <p class="mt-5 text-[11px] text-muted-foreground">{i18n.t.auth.gateProvidersNote}</p>
+      </section>
+    {:else}
+      {@render children()}
+    {/if}
   </main>
 </div>
+
+<HubDownloadModal />

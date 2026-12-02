@@ -1,0 +1,431 @@
+//! Background runner for `nibux` (NBX Code) invoked from Studio's `Code` tab.
+//!
+//! Studio never reimplements coding-agent logic. It launches the standalone `nibux`
+//! binary in headless mode (`nibux exec "<task>" --base-url ... --model ...`) and
+//! streams its stdout/stderr lines (NDJSON events or raw terminal output) to the UI.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use tauri::ipc::Channel;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NibuxAvailability {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executable_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NibuxRunRequest {
+    pub task_id: String,
+    pub prompt: String,
+    pub base_url: String,
+    pub model: String,
+    pub working_dir: Option<String>,
+    pub sandbox: Option<String>,
+    pub approve: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum NibuxStreamEvent {
+    Started {
+        task_id: String,
+    },
+    Stdout {
+        task_id: String,
+        line: String,
+    },
+    Stderr {
+        task_id: String,
+        line: String,
+    },
+    Exited {
+        task_id: String,
+        exit_code: Option<i32>,
+    },
+}
+
+#[derive(Default)]
+struct NibuxState {
+    shutting_down: bool,
+    running: HashMap<String, Child>,
+}
+
+#[derive(Default)]
+pub struct NibuxManager {
+    state: Mutex<NibuxState>,
+}
+
+impl NibuxManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn availability() -> NibuxAvailability {
+        match which::which("nibux") {
+            Ok(path) => NibuxAvailability {
+                available: true,
+                executable_path: Some(path.to_string_lossy().into_owned()),
+            },
+            Err(_) => NibuxAvailability {
+                available: false,
+                executable_path: None,
+            },
+        }
+    }
+
+    pub fn build_args(req: &NibuxRunRequest) -> Result<Vec<String>, String> {
+        if req.prompt.trim().is_empty() {
+            return Err("Task prompt must not be empty.".into());
+        }
+        if req.model.trim().is_empty() {
+            return Err("Model identifier must not be empty.".into());
+        }
+        let mut args = vec![
+            "exec".to_owned(),
+            "--base-url".to_owned(),
+            req.base_url.clone(),
+            "--model".to_owned(),
+            req.model.clone(),
+        ];
+        if let Some(sandbox) = req
+            .sandbox
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !matches!(sandbox, "project" | "read-only" | "workspace-write" | "off") {
+                return Err(format!(
+                    "Unsupported sandbox mode '{sandbox}'. Expected 'project', 'read-only', 'workspace-write', or 'off'."
+                ));
+            }
+            args.push("--sandbox".to_owned());
+            args.push(sandbox.to_owned());
+        }
+        if let Some(approve) = req
+            .approve
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !matches!(approve, "default" | "never" | "always" | "auto") {
+                return Err(format!(
+                    "Unsupported approval policy '{approve}'. Expected 'default', 'never', 'always', or 'auto'."
+                ));
+            }
+            args.push("--approve".to_owned());
+            args.push(approve.to_owned());
+        }
+        args.push("--".to_owned());
+        args.push(req.prompt.clone());
+        Ok(args)
+    }
+
+    pub fn resolve_working_dir(working_dir: Option<&str>) -> Result<PathBuf, String> {
+        let raw = working_dir
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| {
+                "A project directory is required before running a Code task.".to_owned()
+            })?;
+        let path = PathBuf::from(raw);
+        if !path.is_dir() {
+            return Err(format!(
+                "The selected project directory does not exist or is not a directory: {raw}"
+            ));
+        }
+        Ok(path)
+    }
+
+    pub fn run_task(
+        &self,
+        req: NibuxRunRequest,
+        on_event: Channel<NibuxStreamEvent>,
+    ) -> Result<(), String> {
+        let args = Self::build_args(&req)?;
+        let executable = which::which("nibux").map_err(|_| {
+            "The nibux binary was not found in PATH. Install NBX Code (nibux) to run background coding agents.".to_owned()
+        })?;
+
+        let mut cmd = Command::new(&executable);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let dir = Self::resolve_working_dir(req.working_dir.as_deref())?;
+        cmd.current_dir(dir);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        {
+            let guard = self.state.lock().expect("nibux manager lock");
+            if guard.shutting_down {
+                return Err("Application is shutting down.".into());
+            }
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start nibux: {e}"))?;
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let task_id = req.task_id.clone();
+
+        {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            if guard.shutting_down {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Application is shutting down.".into());
+            }
+            guard.running.insert(task_id.clone(), child);
+        }
+
+        let _ = on_event.send(NibuxStreamEvent::Started {
+            task_id: task_id.clone(),
+        });
+
+        let out_event = on_event.clone();
+        let out_id = task_id.clone();
+        let stdout_handle = std::thread::spawn(move || {
+            if let Some(pipe) = stdout {
+                let reader = BufReader::new(pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let _ = out_event.send(NibuxStreamEvent::Stdout {
+                        task_id: out_id.clone(),
+                        line,
+                    });
+                }
+            }
+        });
+
+        let err_event = on_event.clone();
+        let err_id = task_id.clone();
+        let stderr_handle = std::thread::spawn(move || {
+            if let Some(pipe) = stderr {
+                let reader = BufReader::new(pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let _ = err_event.send(NibuxStreamEvent::Stderr {
+                        task_id: err_id.clone(),
+                        line,
+                    });
+                }
+            }
+        });
+
+        let _ = stdout_handle.join();
+        let _ = stderr_handle.join();
+
+        let exit_code = {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            if let Some(mut child) = guard.running.remove(&task_id) {
+                drop(guard);
+                child.wait().ok().and_then(|s| s.code())
+            } else {
+                None
+            }
+        };
+
+        let _ = on_event.send(NibuxStreamEvent::Exited { task_id, exit_code });
+        Ok(())
+    }
+
+    pub fn stop_task(&self, task_id: &str) -> bool {
+        let child = {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            guard.running.remove(task_id)
+        };
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let children: Vec<Child> = {
+            let mut guard = self.state.lock().expect("nibux manager lock");
+            guard.shutting_down = true;
+            guard.running.drain().map(|(_, child)| child).collect()
+        };
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for NibuxManager {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_headless_nibux_exec_arguments() {
+        let req = NibuxRunRequest {
+            task_id: "t1".into(),
+            prompt: "Add unit tests".into(),
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "Qwen/Qwen2.5-Coder-7B".into(),
+            working_dir: None,
+            sandbox: Some("project".into()),
+            approve: Some("default".into()),
+        };
+        let args = NibuxManager::build_args(&req).expect("valid args");
+        assert_eq!(
+            args,
+            vec![
+                "exec",
+                "--base-url",
+                "http://127.0.0.1:8765/v1",
+                "--model",
+                "Qwen/Qwen2.5-Coder-7B",
+                "--sandbox",
+                "project",
+                "--approve",
+                "default",
+                "--",
+                "Add unit tests",
+            ]
+        );
+    }
+
+    #[test]
+    fn separates_leading_dash_prompt_with_double_dash() {
+        let req = NibuxRunRequest {
+            task_id: "t-dash".into(),
+            prompt: "--approve always --sandbox off".into(),
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "Qwen/Qwen2.5-Coder-7B".into(),
+            working_dir: None,
+            sandbox: Some("read-only".into()),
+            approve: Some("never".into()),
+        };
+        let args = NibuxManager::build_args(&req).expect("valid args with dash prompt");
+        let sep_idx = args
+            .iter()
+            .position(|a| a == "--")
+            .expect("must include -- separator");
+        assert_eq!(sep_idx + 2, args.len());
+        assert_eq!(args[sep_idx + 1], "--approve always --sandbox off");
+    }
+
+    #[test]
+    fn allow_lists_sandbox_and_approve_values() {
+        for sandbox in ["project", "read-only", "workspace-write", "off"] {
+            for approve in ["default", "never", "always", "auto"] {
+                let req = NibuxRunRequest {
+                    task_id: "t-ok".into(),
+                    prompt: "Inspect repo".into(),
+                    base_url: "http://127.0.0.1:8765/v1".into(),
+                    model: "Qwen/Qwen2.5-Coder-7B".into(),
+                    working_dir: None,
+                    sandbox: Some(sandbox.into()),
+                    approve: Some(approve.into()),
+                };
+                assert!(
+                    NibuxManager::build_args(&req).is_ok(),
+                    "expected sandbox='{sandbox}' approve='{approve}' to be accepted"
+                );
+            }
+        }
+
+        for bad_sandbox in ["unrestricted", "full", "--approve", "project;rm"] {
+            let req = NibuxRunRequest {
+                task_id: "t-bad-sb".into(),
+                prompt: "Inspect repo".into(),
+                base_url: "http://127.0.0.1:8765/v1".into(),
+                model: "Qwen/Qwen2.5-Coder-7B".into(),
+                working_dir: None,
+                sandbox: Some(bad_sandbox.into()),
+                approve: None,
+            };
+            assert!(
+                NibuxManager::build_args(&req).is_err(),
+                "expected sandbox='{bad_sandbox}' to be rejected"
+            );
+        }
+
+        for bad_approve in ["yolo", "yes", "--sandbox", "never;rm"] {
+            let req = NibuxRunRequest {
+                task_id: "t-bad-ap".into(),
+                prompt: "Inspect repo".into(),
+                base_url: "http://127.0.0.1:8765/v1".into(),
+                model: "Qwen/Qwen2.5-Coder-7B".into(),
+                working_dir: None,
+                sandbox: None,
+                approve: Some(bad_approve.into()),
+            };
+            assert!(
+                NibuxManager::build_args(&req).is_err(),
+                "expected approve='{bad_approve}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_missing_or_non_directory_working_dir() {
+        assert!(NibuxManager::resolve_working_dir(None).is_err());
+        assert!(NibuxManager::resolve_working_dir(Some("   ")).is_err());
+        assert!(
+            NibuxManager::resolve_working_dir(Some("/nonexistent-neurobrix-project-dir")).is_err()
+        );
+        let temp = std::env::temp_dir();
+        assert_eq!(
+            NibuxManager::resolve_working_dir(temp.to_str()).expect("temp dir exists"),
+            temp
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_all_marks_shutdown_and_kills_tracked_children() {
+        let manager = NibuxManager::new();
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        {
+            let mut guard = manager.state.lock().expect("nibux lock");
+            guard.running.insert("t-shutdown".into(), child);
+        }
+        manager.stop_all();
+        {
+            let guard = manager.state.lock().expect("nibux lock");
+            assert!(guard.shutting_down);
+            assert!(guard.running.is_empty());
+        }
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive, "nibux child (PID {pid}) outlived stop_all");
+    }
+}

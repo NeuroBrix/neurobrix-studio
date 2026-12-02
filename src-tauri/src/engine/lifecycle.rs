@@ -120,12 +120,28 @@ pub trait OwnedChild: Send {
     fn try_wait(&mut self) -> Option<ExitSummary>;
     /// The bounded output tails so far, `(stdout, stderr)`, without reaping.
     fn excerpts(&self) -> (String, String);
+    /// Forcefully terminate the owned child process (SIGKILL / TerminateProcess).
+    /// Idempotent if the child has already exited.
+    fn start_kill(&mut self) -> Result<(), String>;
+}
+
+/// Synchronously terminate and reap an owned child during application exit.
+pub fn kill_and_reap_sync(child: &mut dyn OwnedChild) {
+    if child.try_wait().is_some() {
+        return;
+    }
+    let _ = child.start_kill();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if child.try_wait().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// The real child behind `OwnedChild`: a tokio process with both pipes
-/// drained into bounded tails. Dropping the handle does NOT kill the
-/// daemon — an owner that walks away leaves it running, and app-quit
-/// behaviour is a documented follow-up of its own.
+/// drained into bounded tails.
 struct TokioOwnedChild {
     child: Child,
     stdout_tail: Arc<Mutex<String>>,
@@ -152,6 +168,13 @@ impl OwnedChild for TokioOwnedChild {
             self.stdout_tail.lock().expect("stdout tail").clone(),
             self.stderr_tail.lock().expect("stderr tail").clone(),
         )
+    }
+
+    fn start_kill(&mut self) -> Result<(), String> {
+        if self.try_wait().is_some() {
+            return Ok(());
+        }
+        self.child.start_kill().map_err(|err| err.to_string())
     }
 }
 
@@ -415,9 +438,46 @@ pub enum StopOutcome {
     Failed { reason: String },
 }
 
-/// Stop an owned daemon: the shutdown request on Studio's own connection,
-/// then a confirmed exit and instance-file cleanup. A stop that times out
-/// is not "stopped" — the outcome says which it is.
+/// Forcefully kill and reap an owned child when graceful shutdown cannot
+/// reach it or timed out, then confirm instance-file cleanup.
+pub async fn force_stop_owned(
+    child: &mut dyn OwnedChild,
+    instance_files: &[PathBuf],
+    config: &StopConfig,
+    graceful_reason: &str,
+) -> StopOutcome {
+    if child.try_wait().is_some() {
+        return confirm_files(instance_files, config.cleanup_grace).await;
+    }
+    if let Err(kill_error) = child.start_kill() {
+        if child.try_wait().is_some() {
+            return confirm_files(instance_files, config.cleanup_grace).await;
+        }
+        return StopOutcome::Failed {
+            reason: format!("{graceful_reason}; forced termination also failed: {kill_error}"),
+        };
+    }
+    let kill_deadline = Instant::now() + config.exit_deadline.max(Duration::from_millis(200));
+    loop {
+        if child.try_wait().is_some() {
+            return confirm_files(instance_files, config.cleanup_grace).await;
+        }
+        if Instant::now() >= kill_deadline {
+            return StopOutcome::Failed {
+                reason: format!(
+                    "{graceful_reason}; the owned child did not exit after forced termination"
+                ),
+            };
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
+}
+
+/// Stop an owned daemon: prefer a graceful `shutdown` RPC on Studio's own
+/// connection, then confirm exit and instance-file cleanup. If the owned
+/// child cannot be reached, refuses the handshake, or outlives its graceful
+/// exit deadline, forcefully terminate and reap it so no owned child is
+/// ever stranded.
 pub async fn stop_owned(
     endpoint: &EndpointRecord,
     child: &mut dyn OwnedChild,
@@ -435,12 +495,8 @@ pub async fn stop_owned(
     let address = match endpoint.resolve() {
         Ok(address) => address,
         Err(error) => {
-            if child.try_wait().is_some() {
-                return confirm_files(instance_files, config.cleanup_grace).await;
-            }
-            return StopOutcome::Failed {
-                reason: format!("the instance's endpoint could not be resolved: {error}"),
-            };
+            let reason = format!("the instance's endpoint could not be resolved: {error}");
+            return force_stop_owned(child, instance_files, config, &reason).await;
         }
     };
     // Re-reap immediately before validating: if the child has already
@@ -453,12 +509,8 @@ pub async fn stop_owned(
     // Validate the peer's status contract BEFORE sending shutdown so a
     // peer whose handshake Studio refused never receives `shutdown`.
     if let Err(error) = client::connect_and_read_status(&address, timeouts).await {
-        if child.try_wait().is_some() {
-            return confirm_files(instance_files, config.cleanup_grace).await;
-        }
-        return StopOutcome::Failed {
-            reason: format!("the shutdown request failed (status check refused): {error}"),
-        };
+        let reason = format!("the shutdown request failed (status check refused): {error}");
+        return force_stop_owned(child, instance_files, config, &reason).await;
     }
     if child.try_wait().is_some() {
         return confirm_files(instance_files, config.cleanup_grace).await;
@@ -470,14 +522,8 @@ pub async fn stop_owned(
                 TransportError::NotListening | TransportError::Connect(_),
             ),
         ) => {
-            // Could not reach the daemon: fail immediately after a single
-            // reap check in case it died right before the dial.
-            if child.try_wait().is_some() {
-                return confirm_files(instance_files, config.cleanup_grace).await;
-            }
-            return StopOutcome::Failed {
-                reason: format!("the shutdown request failed: {error}"),
-            };
+            let reason = format!("the shutdown request failed: {error}");
+            return force_stop_owned(child, instance_files, config, &reason).await;
         }
         Err(error) => {
             // The request may have reached the daemon and initiated shutdown
@@ -502,7 +548,7 @@ pub async fn stop_owned(
                     config.exit_deadline.as_secs()
                 ),
             };
-            return StopOutcome::Failed { reason };
+            return force_stop_owned(child, instance_files, config, &reason).await;
         }
         tokio::time::sleep(POLL_PAUSE).await;
     }
@@ -554,6 +600,8 @@ mod tests {
         exit_after_polls: u32,
         stdout: String,
         stderr: String,
+        kill_terminates: bool,
+        killed: bool,
     }
 
     impl OwnedChild for FakeChild {
@@ -567,6 +615,20 @@ mod tests {
         fn excerpts(&self) -> (String, String) {
             (self.stdout.clone(), self.stderr.clone())
         }
+        fn start_kill(&mut self) -> Result<(), String> {
+            self.killed = true;
+            if self.kill_terminates {
+                self.exit_after_polls = 0;
+                self.exit = Some(ExitSummary {
+                    code: None,
+                    stdout_excerpt: self.stdout.clone(),
+                    stderr_excerpt: self.stderr.clone(),
+                });
+                Ok(())
+            } else {
+                Err("simulated unkillable child".to_owned())
+            }
+        }
     }
 
     fn alive_child() -> FakeChild {
@@ -575,6 +637,19 @@ mod tests {
             exit_after_polls: 0,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
+        }
+    }
+
+    fn unkillable_child() -> FakeChild {
+        FakeChild {
+            exit: None,
+            exit_after_polls: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            kill_terminates: false,
+            killed: false,
         }
     }
 
@@ -593,7 +668,7 @@ mod tests {
     }
 
     fn shutdown_answer() -> serde_json::Value {
-        json!({"protocol": 1, "engine": "0.6.2", "result": {"status": "ok"}})
+        json!({"protocol": 1, "engine": "0.7.1", "result": {"status": "ok"}})
     }
 
     /// A multi-connection fake daemon that answers each connection with the
@@ -698,6 +773,8 @@ mod tests {
             exit_after_polls: 0,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
         };
         let endpoint = dead_endpoint().await;
         match await_readiness(&endpoint, &mut child, &test_timeouts(), &fast_readiness()).await {
@@ -716,6 +793,8 @@ mod tests {
             exit_after_polls: 0,
             stdout: "[Serve] Loading model in background...".to_owned(),
             stderr: "downloading weights: 47%".to_owned(),
+            kill_terminates: true,
+            killed: false,
         };
         let endpoint = dead_endpoint().await;
         let config = ReadinessConfig {
@@ -834,6 +913,8 @@ mod tests {
             exit_after_polls: 5,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
         };
         // The instance files are already gone — the daemon cleaned up.
         let files = vec![PathBuf::from("/definitely/not/a/real/daemon.sock")];
@@ -846,6 +927,7 @@ mod tests {
         )
         .await;
         assert_eq!(outcome, StopOutcome::Confirmed);
+        assert!(!child.killed, "graceful shutdown must not force-kill");
         let methods: Vec<String> = received
             .lock()
             .expect("record lock")
@@ -860,28 +942,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stop_that_never_stops_the_child_is_not_stopped() {
+    async fn a_wedged_child_that_ignores_shutdown_is_force_killed_and_reaped() {
         let (endpoint, _) = scripted_daemon(vec![
             Some(envelope_with(status_body())),
             Some(shutdown_answer()),
         ])
         .await;
-        let mut child = alive_child(); // never exits
+        let mut child = alive_child(); // ignores graceful shutdown, dies on kill
         let config = StopConfig {
-            exit_deadline: Duration::from_millis(150),
+            exit_deadline: Duration::from_millis(120),
+            cleanup_grace: Duration::from_millis(100),
+        };
+        let outcome = stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &config).await;
+        assert_eq!(outcome, StopOutcome::Confirmed);
+        assert!(
+            child.killed,
+            "wedged child must be force-killed after deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unkillable_child_reports_explicit_stop_failure() {
+        let (endpoint, _) = scripted_daemon(vec![
+            Some(envelope_with(status_body())),
+            Some(shutdown_answer()),
+        ])
+        .await;
+        let mut child = unkillable_child();
+        let config = StopConfig {
+            exit_deadline: Duration::from_millis(120),
             cleanup_grace: Duration::from_millis(100),
         };
         match stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &config).await {
             StopOutcome::Failed { reason } => {
-                assert!(reason.contains("did not stop"), "reason: {reason}")
+                assert!(reason.contains("did not stop"), "reason: {reason}");
+                assert!(reason.contains("forced termination"), "reason: {reason}");
             }
-            other => panic!("a stop timeout is never 'stopped', got {other:?}"),
+            other => panic!("an unkillable child must report Failed, got {other:?}"),
         }
+        assert!(child.killed);
     }
 
     #[tokio::test]
-    async fn a_stop_refuses_to_send_shutdown_when_status_validation_fails() {
-        // A peer whose handshake Studio refused must never receive `shutdown`.
+    async fn a_stop_refuses_to_send_shutdown_when_status_validation_fails_and_kills_owned_child() {
+        // A peer whose handshake Studio refused must never receive `shutdown`,
+        // yet our owned child must still be terminated rather than stranded.
         let mut bad_status = status_body();
         bad_status["protocol"] = json!(2);
         let (endpoint, received) = scripted_daemon(vec![
@@ -890,12 +995,12 @@ mod tests {
         ])
         .await;
         let mut child = alive_child();
-        match stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await {
-            StopOutcome::Failed { reason } => {
-                assert!(reason.contains("status check refused"), "reason: {reason}");
-            }
-            other => panic!("expected status refusal before shutdown, got {other:?}"),
-        }
+        let outcome = stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await;
+        assert_eq!(outcome, StopOutcome::Confirmed);
+        assert!(
+            child.killed,
+            "owned child must be killed when status handshake is refused"
+        );
         let methods: Vec<String> = received
             .lock()
             .expect("record lock")
@@ -924,6 +1029,8 @@ mod tests {
             exit_after_polls: 5,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
         };
         let outcome = stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await;
         assert_eq!(outcome, StopOutcome::Confirmed);
@@ -940,10 +1047,10 @@ mod tests {
         assert_eq!(methods, vec!["status", "shutdown"]);
 
         // If the child does NOT exit within exit_deadline after a failed
-        // post-delivery reply, stop_owned still fails and reports the error.
+        // post-delivery reply, stop_owned falls back to forced termination.
         let (endpoint_stuck, _) =
             scripted_daemon(vec![Some(envelope_with(status_body())), None]).await;
-        let mut stuck = alive_child();
+        let mut stuck = unkillable_child();
         let short_stop = StopConfig {
             exit_deadline: Duration::from_millis(120),
             cleanup_grace: Duration::from_millis(50),
@@ -964,7 +1071,9 @@ mod tests {
                 );
                 assert!(reason.contains("did not stop"), "reason: {reason}");
             }
-            other => panic!("expected failure when child outlives exit_deadline, got {other:?}"),
+            other => panic!(
+                "expected failure when unkillable child outlives exit_deadline, got {other:?}"
+            ),
         }
     }
 
@@ -1047,6 +1156,8 @@ mod tests {
             exit_after_polls: 0,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
         };
         let endpoint = dead_endpoint().await; // nothing answers; it is gone
         let outcome = stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await;
@@ -1054,18 +1165,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_live_child_that_cannot_be_reached_is_an_explicit_stop_failure() {
+    async fn an_unreachable_owned_child_is_killed_and_reaped_on_stop() {
         let mut child = alive_child(); // alive, but nothing answers its instance
         let endpoint = dead_endpoint().await;
-        match stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await {
-            StopOutcome::Failed { reason } => {
-                assert!(
-                    reason.contains("shutdown request failed"),
-                    "reason: {reason}"
-                )
-            }
-            other => panic!("expected an explicit failure, got {other:?}"),
-        }
+        let outcome = stop_owned(&endpoint, &mut child, &[], &test_timeouts(), &fast_stop()).await;
+        assert_eq!(outcome, StopOutcome::Confirmed);
+        assert!(
+            child.killed,
+            "unreachable owned child must be killed rather than stranded"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_owned_kills_and_reaps_a_real_unreachable_os_child() {
+        let mut child = SystemDaemonSpawner
+            .spawn(
+                Path::new("sh"),
+                &["-c".to_owned(), "sleep 60".to_owned()],
+                &[],
+            )
+            .expect("spawn sleep child");
+        let endpoint = dead_endpoint().await;
+        let outcome = stop_owned(
+            &endpoint,
+            child.as_mut(),
+            &[],
+            &test_timeouts(),
+            &fast_stop(),
+        )
+        .await;
+        assert_eq!(outcome, StopOutcome::Confirmed);
     }
 
     #[tokio::test]
@@ -1084,6 +1214,8 @@ mod tests {
             exit_after_polls: 0,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
         };
         let endpoint = dead_endpoint().await;
         let outcome = stop_owned(
@@ -1308,6 +1440,8 @@ mod tests {
             exit_after_polls: 1,
             stdout: String::new(),
             stderr: String::new(),
+            kill_terminates: true,
+            killed: false,
         };
         match await_readiness(&endpoint, &mut child, &test_timeouts(), &fast_readiness()).await {
             ReadinessOutcome::ChildExited(exit) => {

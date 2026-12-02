@@ -30,7 +30,7 @@ pub(crate) fn test_timeouts() -> transport::TransportTimeouts {
 /// fields the same way it stays out of `StatusRecord`.
 pub(crate) fn status_body() -> Value {
     json!({
-        "engine": "0.6.2",
+        "engine": "0.7.1",
         "protocol": 1,
         "protocol_range": [1, 1],
         "endpoint": {"kind": "tcp", "address": "127.0.0.1", "port": 19384},
@@ -46,7 +46,7 @@ pub(crate) fn status_body() -> Value {
 /// Wrap a result in the envelope every engine response carries
 /// (`make_response`): the stamps plus exactly one of result/error.
 pub(crate) fn envelope_with(result: Value) -> Value {
-    json!({"protocol": 1, "engine": "0.6.2", "result": result})
+    json!({"protocol": 1, "engine": "0.7.1", "result": result})
 }
 
 /// A one-connection fake daemon on a real loopback socket: accepts, reads

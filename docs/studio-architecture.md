@@ -1,0 +1,69 @@
+# NeuroBrix Studio — Architecture & Product Plan
+
+_Status: Active direction approved by project owner (2026-11-30), targeting the `0.0.x` alpha series (`0.0.5`+). Supersedes the legacy binary-daemon parts of [studio-engine-integration-plan.md](studio-engine-integration-plan.md)._
+
+## 1. Product Vision
+
+NeuroBrix Studio is the official cross-platform desktop application (**macOS, Linux, Windows**) for the NeuroBrix ecosystem. It combines:
+
+- A **modern desktop AI workspace** experience for every AI modality supported by the NeuroBrix engine (`neurobrix >= 0.7.0`).
+- A **lightweight, native Rust shell** (Tauri 2) with a reactive static frontend (**Svelte 5 + SvelteKit 3 + Tailwind CSS 4**).
+- **Zero-terminal operation** for end users, with automatic engine version detection and update workflow.
+- **Native integration with `nibux` (NBX Code)** as a background coding agent without reimplementing any agent logic inside Studio.
+
+## 2. Core Architectural Principles
+
+1. **Single inference path (`neurobrix serve --http` by default)**
+   - Studio manages a lightweight owned daemon lifecycle centered exclusively on `neurobrix serve --http` (OpenAI-compatible HTTP/SSE API on loopback).
+   - No legacy binary wire-framing protocol is duplicated in Studio.
+   - If an external daemon is already running, Studio detects and respects it without killing it.
+   - Conversational models (LLM, Code, VLM, Multimodal, Audio-LLM) preserve warm KV-cache across turns. Stateless models (Image, Video, TTS, STT, Upscaler) keep weights warm in VRAM/unified memory while Studio sends stateless generation requests.
+2. **Engine-driven, zero hardcoding**
+   - Model families, capabilities, Hub catalogue (`https://neurobrix.org/api/models`), and engine flags are discovered dynamically.
+   - Studio never imports Python engine internals and never invents fake inference outputs.
+3. **Cross-platform by construction (macOS, Linux, Windows)**
+   - All filesystem paths come from Tauri's platform path API (`appDataDir`, `appConfigDir`, `appLogDir`, `appCacheDir`) or `std::path::PathBuf`.
+   - Process spawning, termination, and loopback HTTP transport use portable Rust APIs with explicit Windows/Unix handling.
+   - Platform validation status is always stated honestly (e.g. Windows build verified in CI, runtime pending Windows hardware test).
+4. **Dynamic Multilingual Interface (i18n)**
+   - Every user-visible string is resolved through the i18n dictionary (`src/lib/i18n/`), never hardcoded in English.
+   - Initial supported locales: **English (`en`)**, **French (`fr`)**, **Arabic (`ar`, with automatic `dir="rtl"` layout switching)**, and **Spanish (`es`)**. Adding a new language requires only adding a locale module.
+
+## 3. User Experience Architecture (Hybrid Option)
+
+### 3.1 Cascading Model Picker
+- Located prominently in the workspace header / composer bar (`Model ▾`).
+- Opening the picker lists **model families** discovered from the catalogue and local cache (LLM, Code, Vision/Multimodal, Image, Video, Speech/TTS, Transcription/STT, Upscaler).
+- Hovering or keyboard-navigating a family opens a **submenu** listing all NeuroBrix-supported models in that family:
+  - **Cached locally**: selectable immediately (starts/switches `neurobrix serve --http` on that model).
+  - **Hub-only (not yet downloaded)**: displays a **cloud download icon**. Clicking it opens a **confirmation & guidance modal** explaining that the `.nbx` container will be downloaded from the NeuroBrix Model Hub (size, licence, storage location) before triggering `neurobrix import` with real progress and cancellation.
+
+### 3.2 Hybrid Multi-Family Canvas & Unified Bottom Composer
+- **Unified bottom prompt bar** across all families (with context-aware attachments: image drop for VLM/Upscaler/I2V, audio upload/mic for STT).
+- **Automatic canvas adaptation** based on the active model's family:
+  - **LLM / Code / VLM / Multimodal**: streamed Markdown + code blocks + optional `reasoning_content` collapsible block.
+  - **Image**: generated image cards, full-screen preview, download button, seed/steps/resolution drawer.
+  - **Video**: video player, cancellable long-job queue with live elapsed/progress status.
+  - **TTS / STT**: audio player / recorder, downloadable audio or exportable transcript.
+  - **Upscaler**: drag-and-drop input + before/after comparison view + download.
+
+### 3.3 Top-Right `Chat` | `Code` Switcher (`nibux` Integration)
+- Two top-right mode tabs: **`Chat`** (direct inference via `neurobrix serve --http`) and **`Code`** (coding agent powered by `nibux`).
+- In **`Code`** mode, Studio spawns `nibux exec "<task>" --base-url <serve-http-url> --model <slug>` in the background via Rust, streaming its newline-delimited JSON (NDJSON) events and terminal output into Studio via Tauri channels.
+- Multiple background `nibux` tasks can be monitored and inspected, with history read directly from `.nibux/sessions/*.jsonl`.
+
+### 3.4 History, Projects & File-Based Memory
+- **Conversation & generation history**: stored locally on disk (managed by Rust under `appDataDir`) with search, reload, export, and deletion.
+- **Projects & shared file memory**: each Project maps to a workspace directory containing `nibux.md` and `.nibux/memory/*.md` — the exact same convention used by `nibux`, so project memory is natively shared between `Chat` and `Code` modes.
+
+### 3.5 Dynamic Settings & Engine Auto-Update
+- **Language selector**: `en`, `fr`, `ar` (RTL), `es`.
+- **Engine runtime & auto-update**: checks `https://neurobrix.org/api/release/latest` against the installed engine version; surfaces one-click update (upgrading `neurobrix`, `nbxtensor`, and dependencies cleanly and restarting the daemon).
+- **Engine flags**: structured basic & advanced settings mapped to `neurobrix serve` flags (backend Triton vs PyTorch, device selection, port, generation parameters).
+
+## 4. Incremental Delivery Plan
+
+1. **Increment A — Lightweight `serve --http` lifecycle & `0.7.x` discovery**: update `SUPPORTED_ENGINE_RANGE` to `>=0.7.0,<0.8`, implement Rust `serve --http` process manager + `/v1/models` healthcheck + Hub catalogue & local cache merger + `neurobrix import` runner.
+2. **Increment B — i18n core (EN/FR/AR/ES + RTL) & Hybrid UI shell**: cascading Family → Model picker with Hub cloud download confirmation modal, unified bottom composer, adaptive multi-family canvas, top-right `Chat` | `Code` switcher.
+3. **Increment C — History, Projects/Memory (`NEUROBRIX.md`), Dynamic Settings & Engine Updater**: local disk persistence for conversations and projects, Settings mapped to engine flags, release check against `neurobrix.org/api/release/latest`.
+4. **Increment D — `nibux` background runner & Packaging**: live NDJSON terminal streaming in `Code` tab, embedded `uv` + isolated Python runtime installer across macOS, Linux, and Windows.

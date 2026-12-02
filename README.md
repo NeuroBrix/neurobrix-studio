@@ -5,128 +5,96 @@
 <h1 align="center">NeuroBrix Studio</h1>
 
 <p align="center">
-  <strong>The desktop application for the NeuroBrix inference engine.</strong><br/>
-  A desktop interface for running AI models locally.
+  <strong>The official desktop application for the NeuroBrix inference engine.</strong><br/>
+  Run local AI models across Chat, Code, Vision, Image, Video, and Audio — on macOS, Linux, and Windows.
 </p>
 
 <p align="center">
   <a href="https://neurobrix.org">Website</a> &nbsp;|&nbsp;
   <a href="https://github.com/NeuroBrix/neurobrix">Engine</a> &nbsp;|&nbsp;
   <a href="https://neurobrix.org/models">Model Hub</a> &nbsp;|&nbsp;
-  <a href="ROADMAP.md">Roadmap</a>
+  <a href="https://github.com/NeuroBrix/neurobrix-studio/releases">Releases</a> &nbsp;|&nbsp;
+  <a href="docs/studio-architecture.md">Architecture</a>
 </p>
 
 ---
 
-> **Early development — no public release or installer yet.**
-> The repository contains a Tauri shell, engine discovery, and the typed
-> serving-daemon contract. Model management and inference are planned in
-> the [roadmap](ROADMAP.md).
+## Highlights (`v0.1.0`)
 
-## What this is
+- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (Apple Silicon `aarch64` & Intel `x86_64`), **Linux** (`.deb` and `.AppImage`), and **Windows** (NSIS `.exe` and `.msi`), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
+- **NeuroBrix Hub sign-in** — secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
+- **Local `neurobrix serve --http` lifecycle** — Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
+- **Multi-family AI workspace** — cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
+  - **Chat** (LLM, Reasoning, Vision/Multimodal, Audio-LLM) with streaming responses and collapsible reasoning blocks.
+  - **Code** tab integrating the local `nibux` coding agent with live streaming output and shared project memory (`nibux.md`).
+  - **Image, Video, Speech (TTS), Transcription (STT), and Upscaler** families with adaptive workspace views and asset download.
+- **Multilingual interface (i18n)** — **English (`en`)**, **French (`fr`)**, **Arabic (`ar` with automatic RTL layout)**, and **Spanish (`es`)**.
 
-NeuroBrix Studio is a desktop application for **macOS, Windows and Linux**. It exists for one
-kind of person: someone who is not a developer, who knows how to download an application and
-install it, and who wants to run AI models without ever opening a terminal.
+## Installation
 
-That goal sets the hardest requirement in this repository, and it is a packaging requirement
-rather than a user-interface one: **one downloaded file must be enough.** The installer brings
-its own Python runtime, installs the matching engine and its dependencies, and prepares the
-machine — so that the user never installs anything by hand. See
-[stage 7 of the roadmap](ROADMAP.md#stage-7--the-self-contained-installer).
+Download the installer for your platform from the [Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) page and verify its checksum against `SHA256SUMS.txt`:
 
-## What this is not
+| Platform | Architecture | Installer Formats |
+| --- | --- | --- |
+| **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`) | `.dmg`, `.app.tar.gz` |
+| **Linux** | `x86_64` | `.deb`, `.AppImage` |
+| **Windows** | `x86_64` | `.exe` (NSIS), `.msi` |
 
-Studio is **not** a second way to run models. It is a client of the engine.
+### Unsigned installers (v0.1.0)
 
-- The engine is [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix): a Python
-  runtime, published on PyPI, that executes any model on any hardware.
-- Studio talks to it **only** through the engine's public surface — the `neurobrix` command
-  line and the serving daemon.
-- Studio never imports the Python package, never reaches into the runtime, and never
-  reimplements any part of it.
+`v0.1.0` installers are not yet notarized or code-signed. Always verify the downloaded file against `SHA256SUMS.txt` before installing:
 
-This is an architectural rule, not a preference. A second execution path into the runtime
-would mean two behaviours to keep correct, two places for a defect to hide, and results that
-differ depending on which door the user came through. A test enforces the rule.
+- **macOS (Gatekeeper):** After dragging **NeuroBrix Studio.app** to `/Applications`, clear the quarantine attribute before launching:
+  ```sh
+  xattr -cr "/Applications/NeuroBrix Studio.app"
+  ```
+- **Windows (SmartScreen):** When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
 
-## Relationship to the engine
+### Engine Requirement
 
-The dependency runs **one way only**: Studio depends on the engine, the engine never depends
-on Studio.
+NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine and never imports Python internals or fabricates inference results.
 
-Each Studio release declares the range of engine versions it has been tested against — a
-range and not a pinned version, so that an engine patch release does not require a Studio
-release. Today's range is `>=0.6.0,<0.7`: `0.6.0` is the first engine that speaks the
-`neurobrix.info/2` record, the declared protocol range, and the foreground ready record —
-the wire contract Studio consumes
-([docs/engine-daemon-protocol.md](docs/engine-daemon-protocol.md)); older engines answer
-a schema this build refuses by design.
+- **Tested engine range:** `>=0.7.0,<0.8` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and container format `v0.2`).
+- **Engine upgrades:** Studio checks `https://neurobrix.org/api/release/latest` from **Settings** and lets you inspect or trigger engine updates without leaving the app.
 
-Studio and the engine version independently. Studio starting at `0.0.1` while the engine is
-at `0.6.2` is normal and expected; the two numbers are not meant to converge.
+## Architecture & Working Rules
 
-## Platforms
-
-Every release produces **three artefacts carrying the same version number**: macOS, Windows
-and Linux. A platform whose artefact could not be produced or verified is stated as such
-rather than quietly omitted.
-
-## Stack
-
-Tauri 2 (Rust) for the native shell, SvelteKit as a static single-page application,
-TypeScript, and Tailwind CSS. React and Electron were considered and are viable; this
-application uses SvelteKit and Tauri.
-
-The application currently uses:
-
-- **Tauri 2 and Rust** for the native shell.
-- **Svelte 5 and SvelteKit 3** for the interface, configured as a static single-page app.
-- **TypeScript 6 and Vite 8** for development and builds.
-- **Tailwind CSS 4 and shadcn-svelte** for styling and UI components.
-- **Corepack and pnpm** for package-manager selection and dependency installation.
-
-SvelteKit 3 and its static adapter currently use pinned prereleases. Exact dependency
-versions and the pnpm pin are declared in [package.json](package.json).
-
-## Working rules
-
-These come from the engine project and apply here without change.
-
-- **No fabricated results.** No placeholder models, no simulated inference, no invented
-  progress. An action that cannot be performed is shown as unavailable, with the reason.
-- **Failures are explicit.** A missing, failed or incompatible engine integration is reported
-  to the user with what happened and what to do — never swallowed, never retried in silence.
-- **What was not verified is written down.** A check that did not run is recorded as not run.
-  A behaviour observed on one platform is not claimed for the other two.
-- **No hardcoding.** Versions, paths, ranges and capabilities are read from configuration or
-  from the engine itself, never written into the code.
-- **Every increment is an issue, a branch, tests and a pull request**, in that order.
+- **Single inference path:** Studio communicates with the engine exclusively through the `neurobrix` CLI and its local loopback endpoints (`neurobrix serve --http` and the typed daemon protocol).
+- **Explicit states and failures:** Missing, incompatible, or failing engine processes are surfaced with bounded diagnostics rather than swallowed or simulated.
+- **Clean process ownership:** Studio only stops daemon processes it started, falls back to forced termination when a Studio-owned child is unreachable or wedged, and cleans up all owned children on application exit.
 
 ## Development
 
-### Current setup status
-
-The SvelteKit 3 dependencies and lockfile are installed and verified with `pnpm check`,
-`pnpm build`, and `pnpm install --frozen-lockfile`. `pnpm test` runs 133 Vitest tests
-(service contracts, resource behaviour in Chromium, component rendering) on Linux x86_64;
-the Rust suite runs 120 tests, with 2 real-engine tests ignored by default. The desktop
-smoke test covers navigation and reloads; Windows execution, installers, and the Windows
-transport remain unverified — see the verification record in
-[docs/engine-daemon-protocol.md](docs/engine-daemon-protocol.md).
-
-Lucide is pinned to 1.44.0 because 1.45.0 was inside pnpm's minimum release-age window
-when installed. Supply-chain policies remain enabled with no exceptions.
-
 ### Prerequisites
 
-- Node.js satisfying the `engines.node` requirement in [package.json](package.json).
-- Corepack 0.34.7 or newer, using a release compatible with your Node.js version.
-- Rust and the [Tauri prerequisites for your operating system](https://tauri.app/start/prerequisites/).
+- Node.js satisfying `engines.node` in [package.json](package.json) (`>=22.17.0`).
+- Corepack (`corepack enable pnpm`) for the pinned `pnpm` version.
+- Rust toolchain and [Tauri 2 system prerequisites](https://tauri.app/start/prerequisites/).
 
-The commands below run from the repository root. To set up dependencies, enable
-Corepack's pnpm shim and install:
+### Setup & Verification
 
 ```sh
 corepack enable pnpm
 pnpm install --frozen-lockfile
+
+# Frontend quality gates
+pnpm lint
+pnpm check
+pnpm test
+pnpm build
+
+# Rust quality gates
+cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+```
+
+### Local Desktop Development
+
+```sh
+pnpm tauri dev
+```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

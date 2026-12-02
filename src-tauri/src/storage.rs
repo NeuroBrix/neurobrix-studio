@@ -1,0 +1,496 @@
+//! Cross-platform local persistence under Tauri's `appDataDir`.
+//!
+//! Stores:
+//! - Application settings & engine flag defaults (`settings.json`)
+//! - Conversation / generation history (`conversations/*.json`)
+//! - Projects & shared file-based memory (`projects.json`, `<root>/nibux.md`,
+//!   `<root>/.nibux/memory/*.md`) — natively compatible with `nibux` (NBX Code).
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn default_theme() -> String {
+    "system".into()
+}
+
+fn default_serve_host() -> String {
+    "127.0.0.1".into()
+}
+
+fn default_gpu_selection_mode() -> String {
+    "all".into()
+}
+
+fn default_verbosity() -> String {
+    "normal".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSettings {
+    /// UI language: "en", "fr", "ar", "es"
+    pub locale: String,
+    /// UI color theme: "system", "light", or "dark"
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Optional explicit path to the `neurobrix` executable (empty = auto-detect)
+    #[serde(default)]
+    pub engine_executable_path: String,
+    /// Bind host for `neurobrix serve --http` (`--http-host`)
+    #[serde(default = "default_serve_host")]
+    pub serve_host: String,
+    /// Loopback port for `neurobrix serve --http` (`--http-port`)
+    pub serve_port: u16,
+    /// Execution engine mode: "auto", "triton", "triton_sequential", "compiled" (or legacy "pytorch"), "sequential"
+    pub backend: String,
+    /// Prism hardware profile ID (`--hardware <id>`); empty = engine auto-generated default
+    #[serde(default)]
+    pub hardware_profile: String,
+    /// GPU visibility mode: "all" (default), "selected" (e.g. single GPU), or "cpu_only"
+    #[serde(default = "default_gpu_selection_mode")]
+    pub gpu_selection_mode: String,
+    /// Specific GPU indices when `gpu_selection_mode == "selected"` (sets CUDA/HIP/ROCR_VISIBLE_DEVICES)
+    #[serde(default)]
+    pub selected_gpu_indices: Vec<u32>,
+    /// Idle VRAM auto-unload TTL in seconds (`--keep-alive`): None = default, 0 = unload after request, -1 = stay resident
+    #[serde(default)]
+    pub keep_alive: Option<f64>,
+    /// Cap serving KV cache context window in tokens (`--max-context`)
+    #[serde(default)]
+    pub max_context: Option<u32>,
+    /// Server idle timeout in seconds (`--timeout`, default 1800)
+    #[serde(default)]
+    pub serve_timeout: Option<u32>,
+    /// Optional path to API key file for HTTP bearer auth (`--api-key-file`)
+    #[serde(default)]
+    pub api_key_file: String,
+    /// Default text sampling / generation flags mapped to `/v1/chat/completions`
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub top_p: f32,
+    #[serde(default)]
+    pub top_k: Option<u32>,
+    #[serde(default)]
+    pub repetition_penalty: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    /// Default image / media generation flags mapped to `/v1/images/generations`
+    pub image_steps: u32,
+    pub image_size: String,
+    #[serde(default)]
+    pub image_guidance_scale: Option<f32>,
+    /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv)
+    #[serde(default = "default_verbosity")]
+    pub verbosity: String,
+    /// Suppress engine daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`)
+    #[serde(default)]
+    pub disable_update_check: bool,
+    /// Automatically check `neurobrix.org/api/release/latest` on startup
+    pub auto_check_updates: bool,
+    /// Extra CLI flags passed to `neurobrix serve`
+    pub extra_serve_flags: String,
+}
+
+impl Default for StudioSettings {
+    fn default() -> Self {
+        Self {
+            locale: "en".into(),
+            theme: default_theme(),
+            engine_executable_path: String::new(),
+            serve_host: default_serve_host(),
+            serve_port: 8765,
+            backend: "auto".into(),
+            hardware_profile: String::new(),
+            gpu_selection_mode: default_gpu_selection_mode(),
+            selected_gpu_indices: vec![],
+            keep_alive: None,
+            max_context: None,
+            serve_timeout: None,
+            api_key_file: String::new(),
+            temperature: 0.7,
+            max_tokens: 2048,
+            top_p: 0.95,
+            top_k: None,
+            repetition_penalty: None,
+            seed: None,
+            image_steps: 20,
+            image_size: "1024x1024".into(),
+            image_guidance_scale: None,
+            verbosity: default_verbosity(),
+            disable_update_check: false,
+            auto_check_updates: true,
+            extra_serve_flags: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_mime: Option<String>,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationRecord {
+    pub id: String,
+    pub title: String,
+    pub model_slug: String,
+    pub family: String,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub updated_at: u64,
+    pub messages: Vec<StoredMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSummary {
+    pub id: String,
+    pub title: String,
+    pub model_slug: String,
+    pub family: String,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub updated_at: u64,
+    pub message_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMemory {
+    pub project_id: String,
+    pub root_path: String,
+    pub instructions_markdown: String,
+    pub memory_files: Vec<MemoryFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryFileEntry {
+    pub name: String,
+    pub content: String,
+}
+
+fn sanitize_id(id: &str) -> Result<String, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid identifier.".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn load_settings(app_data_dir: &Path) -> StudioSettings {
+    let path = app_data_dir.join("settings.json");
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => StudioSettings::default(),
+    }
+}
+
+pub fn save_settings(app_data_dir: &Path, settings: &StudioSettings) -> Result<(), String> {
+    fs::create_dir_all(app_data_dir).map_err(|e| format!("Could not create data dir: {e}"))?;
+    let path = app_data_dir.join("settings.json");
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| format!("Could not write settings: {e}"))
+}
+
+fn conversations_dir(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("conversations")
+}
+
+pub fn list_conversations(app_data_dir: &Path) -> Result<Vec<ConversationSummary>, String> {
+    let dir = conversations_dir(app_data_dir);
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    let mut summaries = Vec::new();
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Could not read conversations: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(rec) = serde_json::from_str::<ConversationRecord>(&text) {
+                summaries.push(ConversationSummary {
+                    id: rec.id,
+                    title: rec.title,
+                    model_slug: rec.model_slug,
+                    family: rec.family,
+                    mode: rec.mode,
+                    project_id: rec.project_id,
+                    updated_at: rec.updated_at,
+                    message_count: rec.messages.len(),
+                });
+            }
+        }
+    }
+    summaries.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+    Ok(summaries)
+}
+
+pub fn load_conversation(app_data_dir: &Path, id: &str) -> Result<ConversationRecord, String> {
+    let safe_id = sanitize_id(id)?;
+    let path = conversations_dir(app_data_dir).join(format!("{safe_id}.json"));
+    let text = fs::read_to_string(&path).map_err(|e| format!("Conversation not found: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("Corrupt conversation file: {e}"))
+}
+
+pub fn save_conversation(app_data_dir: &Path, record: &ConversationRecord) -> Result<(), String> {
+    let safe_id = sanitize_id(&record.id)?;
+    let dir = conversations_dir(app_data_dir);
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create conversations dir: {e}"))?;
+    let path = dir.join(format!("{safe_id}.json"));
+    let json = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| format!("Could not save conversation: {e}"))
+}
+
+pub fn delete_conversation(app_data_dir: &Path, id: &str) -> Result<(), String> {
+    let safe_id = sanitize_id(id)?;
+    let path = conversations_dir(app_data_dir).join(format!("{safe_id}.json"));
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| format!("Could not delete conversation: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn list_projects(app_data_dir: &Path) -> Result<Vec<ProjectRecord>, String> {
+    let path = app_data_dir.join("projects.json");
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("Could not read projects.json: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("Corrupt projects.json: {e}"))
+}
+
+pub fn save_project(
+    app_data_dir: &Path,
+    project: ProjectRecord,
+) -> Result<Vec<ProjectRecord>, String> {
+    let safe_id = sanitize_id(&project.id)?;
+    if project.name.trim().is_empty() {
+        return Err("Project name must not be empty.".into());
+    }
+    let mut projects = list_projects(app_data_dir)?;
+    let root = if project.root_path.trim().is_empty() {
+        app_data_dir.join("projects").join(&safe_id)
+    } else {
+        PathBuf::from(project.root_path.trim())
+    };
+    fs::create_dir_all(root.join(".nibux").join("memory"))
+        .map_err(|e| format!("Could not initialize project memory directory: {e}"))?;
+    let instructions_path = root.join("nibux.md");
+    if !instructions_path.exists() {
+        let initial = format!(
+            "# {}\n\nProject instructions and shared memory for NeuroBrix Studio and nibux.\n",
+            project.name.trim()
+        );
+        fs::write(&instructions_path, initial)
+            .map_err(|e| format!("Could not create nibux.md: {e}"))?;
+    }
+
+    let record = ProjectRecord {
+        id: safe_id.clone(),
+        name: project.name.trim().to_owned(),
+        root_path: root.to_string_lossy().into_owned(),
+        created_at: project.created_at,
+    };
+    if let Some(existing) = projects.iter_mut().find(|p| p.id == safe_id) {
+        *existing = record;
+    } else {
+        projects.push(record);
+    }
+
+    fs::create_dir_all(app_data_dir).map_err(|e| format!("Could not create data dir: {e}"))?;
+    let json = serde_json::to_string_pretty(&projects).map_err(|e| e.to_string())?;
+    fs::write(app_data_dir.join("projects.json"), json)
+        .map_err(|e| format!("Could not write projects.json: {e}"))?;
+    Ok(projects)
+}
+
+pub fn read_project_memory(app_data_dir: &Path, project_id: &str) -> Result<ProjectMemory, String> {
+    let projects = list_projects(app_data_dir)?;
+    let project = projects
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| "Project not found.".to_owned())?;
+    let root = PathBuf::from(&project.root_path);
+    let instructions_markdown = fs::read_to_string(root.join("nibux.md")).unwrap_or_default();
+
+    let mut memory_files = Vec::new();
+    let mem_dir = root.join(".nibux").join("memory");
+    if let Ok(entries) = fs::read_dir(&mem_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                if let (Some(name), Ok(content)) = (
+                    path.file_name().and_then(|n| n.to_str()),
+                    fs::read_to_string(&path),
+                ) {
+                    memory_files.push(MemoryFileEntry {
+                        name: name.to_owned(),
+                        content,
+                    });
+                }
+            }
+        }
+    }
+    memory_files.sort_by(|a, b| a.name.cmp(&b.name));
+
+    Ok(ProjectMemory {
+        project_id: project.id,
+        root_path: project.root_path,
+        instructions_markdown,
+        memory_files,
+    })
+}
+
+pub fn write_project_instructions(
+    app_data_dir: &Path,
+    project_id: &str,
+    markdown: &str,
+) -> Result<(), String> {
+    let projects = list_projects(app_data_dir)?;
+    let project = projects
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| "Project not found.".to_owned())?;
+    let root = PathBuf::from(&project.root_path);
+    fs::create_dir_all(&root).map_err(|e| format!("Could not create project dir: {e}"))?;
+    fs::write(root.join("nibux.md"), markdown).map_err(|e| format!("Could not save nibux.md: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!("nbx_studio_{label}_{nanos}"))
+    }
+
+    #[test]
+    fn settings_and_conversations_round_trip() {
+        let dir = unique_temp_dir("conv");
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut settings = load_settings(&dir);
+        assert_eq!(settings.locale, "en");
+        settings.locale = "fr".into();
+        settings.serve_port = 8899;
+        save_settings(&dir, &settings).expect("save settings");
+        let reloaded = load_settings(&dir);
+        assert_eq!(reloaded.locale, "fr");
+        assert_eq!(reloaded.serve_port, 8899);
+
+        let conv = ConversationRecord {
+            id: "conv_1".into(),
+            title: "Hello".into(),
+            model_slug: "Qwen/Qwen2.5-Coder-7B".into(),
+            family: "CODE".into(),
+            mode: "chat".into(),
+            project_id: None,
+            updated_at: 12345,
+            messages: vec![StoredMessage {
+                id: "m1".into(),
+                role: "user".into(),
+                content: "Hi".into(),
+                reasoning: None,
+                media_data_url: None,
+                media_path: None,
+                media_mime: None,
+                created_at: 12345,
+            }],
+        };
+        save_conversation(&dir, &conv).expect("save conv");
+        let list = list_conversations(&dir).expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "conv_1");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_projects_json_returns_error_and_blocks_overwrite() {
+        let dir = unique_temp_dir("corrupt_proj");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("projects.json"), "{not valid json").expect("write corrupt");
+
+        assert!(list_projects(&dir).is_err());
+        assert!(save_project(
+            &dir,
+            ProjectRecord {
+                id: "p1".into(),
+                name: "Test".into(),
+                root_path: String::new(),
+                created_at: 1,
+            }
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("projects.json")).expect("still intact"),
+            "{not valid json"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_memory_creates_nibux_md() {
+        let dir = unique_temp_dir("proj");
+        let _ = fs::remove_dir_all(&dir);
+
+        let projects = save_project(
+            &dir,
+            ProjectRecord {
+                id: "proj_alpha".into(),
+                name: "Alpha".into(),
+                root_path: String::new(),
+                created_at: 100,
+            },
+        )
+        .expect("save project");
+        assert_eq!(projects.len(), 1);
+
+        let mem = read_project_memory(&dir, "proj_alpha").expect("read mem");
+        assert!(mem.instructions_markdown.contains("Alpha"));
+
+        write_project_instructions(&dir, "proj_alpha", "# Custom\nRule 1").expect("write");
+        let mem2 = read_project_memory(&dir, "proj_alpha").expect("read mem 2");
+        assert_eq!(mem2.instructions_markdown, "# Custom\nRule 1");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

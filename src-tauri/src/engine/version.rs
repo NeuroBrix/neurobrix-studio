@@ -1,13 +1,10 @@
 use semver::{Version, VersionReq};
 
 /// The tested engine range — the single source of truth (README points
-/// here); changing it is deliberate, never a drive-by. The floor is
-/// 0.6.0, the first engine that speaks the `neurobrix.info/2` record,
-/// the declared protocol range and the foreground ready record — the
-/// wire contract Studio consumes (docs/reference/wire-protocol.md in
-/// the engine repo). Engines answering `info/1` are refused as an
-/// unknown schema, by design.
-pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.6.0,<0.7";
+/// here); changing it is deliberate, never a drive-by. NeuroBrix Studio
+/// targets the stable 0.7.x engine series (`neurobrix serve --http`,
+/// `neurobrix.info/2`, container v0.2).
+pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.7.0,<0.8";
 
 #[derive(Debug, PartialEq)]
 pub enum VersionCheck {
@@ -39,7 +36,7 @@ mod tests {
 
     #[test]
     fn versions_inside_the_range_are_compatible() {
-        for version in ["0.6.0", "0.6.1", "0.6.2"] {
+        for version in ["0.7.0", "0.7.1", "0.7.9"] {
             assert_eq!(
                 check_supported(version),
                 Ok(VersionCheck::Compatible),
@@ -50,10 +47,9 @@ mod tests {
 
     #[test]
     fn versions_outside_the_range_are_incompatible() {
-        // 0.5.x answers `info/1` — refused as an unknown schema, not
-        // served. Pre-releases of an out-of-range version are excluded
-        // too: an untested 0.7.0 candidate is not a tested engine.
-        for version in ["0.5.4", "0.5.5", "0.7.0", "0.7.0-rc.1", "1.0.0"] {
+        // Older 0.5.x / 0.6.x series and untested 0.8.x+ releases are outside
+        // the tested Studio engine contract.
+        for version in ["0.5.4", "0.6.16", "0.7.0-rc.1", "0.8.0", "1.0.0"] {
             assert_eq!(
                 check_supported(version),
                 Ok(VersionCheck::Incompatible),

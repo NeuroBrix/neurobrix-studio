@@ -1,0 +1,731 @@
+import { i18n } from "#lib/i18n/index.svelte.js";
+import {
+  type AuthStatus,
+  type CatalogModel,
+  type ConversationRecord,
+  type ConversationSummary,
+  cancelHubSignIn,
+  cancelInference,
+  checkEngineRelease,
+  DEFAULT_SETTINGS,
+  deleteHistoryItem,
+  fetchCatalog,
+  generateImage,
+  getAuthStatus,
+  getNibuxStatus,
+  getServeStatus,
+  importHubModel,
+  isNativeRuntime,
+  listHistory,
+  listProjects,
+  loadHistoryItem,
+  loadSettings,
+  type ModelCatalog,
+  type NibuxAvailability,
+  type ProjectMemory,
+  type ProjectRecord,
+  type ReleaseCheck,
+  readProjectMemory,
+  runNibuxTask,
+  type ServeStatus,
+  type StoredMessage,
+  type StudioSettings,
+  saveHistoryItem,
+  saveProject,
+  saveSettings,
+  signInWithHub,
+  signOutFromHub,
+  startServe,
+  stopNibuxTask,
+  stopServe,
+  streamChat,
+  type UpgradeOutcome,
+  upgradeEngine,
+  writeProjectInstructions,
+} from "#lib/services/studio.js";
+
+export interface NibuxLogLine {
+  id: string;
+  stream: "stdout" | "stderr" | "system";
+  text: string;
+}
+
+const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
+
+export function isWorkspaceSupportedCategory(category: string): boolean {
+  return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function applyThemeToDocument(theme: string): void {
+  if (typeof document === "undefined") return;
+  const prefersDark =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const isDark = theme === "dark" || (theme === "system" && prefersDark);
+  document.documentElement.classList.toggle("dark", isDark);
+}
+
+export class StudioState {
+  initialized = $state(false);
+  settings = $state<StudioSettings>({ ...DEFAULT_SETTINGS });
+
+  // Enterprise Hub Authentication (RFC 8252 PKCE)
+  authStatus = $state.raw<AuthStatus>({ state: "signed_out" });
+  authChecking = $state(true);
+  authSigningIn = $state(false);
+  authError = $state<string | null>(null);
+  isAuthGateActive = $derived(
+    !(import.meta.env.DEV && import.meta.env.VITE_STUDIO_DEMO_AUTH === "1") &&
+      isNativeRuntime() &&
+      !this.authChecking &&
+      this.authStatus.state !== "signed_in",
+  );
+  catalog = $state.raw<ModelCatalog>({
+    families: [],
+    totalModels: 0,
+    installedCount: 0,
+    hubReachable: false,
+  });
+  catalogLoading = $state(false);
+
+  serveStatus = $state.raw<ServeStatus>({ state: "stopped", port: DEFAULT_SETTINGS.servePort });
+  serveStarting = $state(false);
+  private servePromise: Promise<void> | null = null;
+  private serveStatusSeq = 0;
+  private projectMemorySeq = 0;
+
+  selectedModel = $state.raw<CatalogModel | null>(null);
+  workspaceMode = $state<"chat" | "code">("chat");
+
+  // Hub download confirmation modal state
+  pendingDownloadModel = $state.raw<CatalogModel | null>(null);
+  downloading = $state(false);
+  downloadLogs = $state<string[]>([]);
+  downloadError = $state<string | null>(null);
+  downloadSuccess = $state(false);
+
+  // Conversation / generation state
+  activeConversationId = $state<string>(makeId("conv"));
+  messages = $state<StoredMessage[]>([]);
+  generating = $state(false);
+  inferenceError = $state<string | null>(null);
+
+  // History & Projects
+  history = $state.raw<ConversationSummary[]>([]);
+  projects = $state.raw<ProjectRecord[]>([]);
+  activeProjectId = $state<string | null>(null);
+  activeProjectMemory = $state.raw<ProjectMemory | null>(null);
+
+  // Release & Updater
+  releaseCheck = $state.raw<ReleaseCheck | null>(null);
+  upgrading = $state(false);
+  upgradeOutcome = $state.raw<UpgradeOutcome | null>(null);
+
+  // nibux (Code tab)
+  nibuxStatus = $state.raw<NibuxAvailability>({ available: false });
+  nibuxTaskId = $state<string | null>(null);
+  nibuxRunning = $state(false);
+  nibuxLogs = $state<NibuxLogLine[]>([]);
+
+  activeBaseUrl = $derived.by(() => {
+    if (
+      this.serveStatus.state === "running_owned" ||
+      this.serveStatus.state === "running_external"
+    ) {
+      return this.serveStatus.baseUrl;
+    }
+    return `http://127.0.0.1:${this.settings.servePort}/v1`;
+  });
+
+  async init(): Promise<void> {
+    if (this.initialized) return;
+    this.initialized = true;
+    const loaded = await loadSettings();
+    this.settings = loaded;
+    i18n.setLocale(loaded.locale);
+    applyThemeToDocument(loaded.theme);
+
+    await Promise.all([
+      this.refreshAuthStatus(),
+      this.refreshCatalog(),
+      this.refreshServeStatus(),
+      this.refreshHistory(),
+      this.refreshProjects(),
+      this.refreshNibuxStatus(),
+    ]);
+  }
+
+  async refreshAuthStatus(): Promise<void> {
+    this.authChecking = true;
+    try {
+      this.authStatus = await getAuthStatus();
+    } finally {
+      this.authChecking = false;
+    }
+  }
+
+  async signIn(mode: "login" | "register" = "login"): Promise<void> {
+    if (this.authSigningIn) return;
+    this.authSigningIn = true;
+    this.authError = null;
+    try {
+      this.authStatus = await signInWithHub(mode);
+    } catch (err: unknown) {
+      this.authError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.authSigningIn = false;
+    }
+  }
+
+  async cancelSignIn(): Promise<void> {
+    await cancelHubSignIn();
+    this.authSigningIn = false;
+  }
+
+  async signOut(): Promise<void> {
+    this.authError = null;
+    this.authStatus = await signOutFromHub();
+  }
+
+  async updateSettings(next: StudioSettings): Promise<void> {
+    this.settings = { ...next };
+    i18n.setLocale(next.locale);
+    applyThemeToDocument(next.theme);
+    await saveSettings(this.settings);
+  }
+
+  async refreshCatalog(): Promise<void> {
+    this.catalogLoading = true;
+    try {
+      this.catalog = await fetchCatalog();
+      if (!this.selectedModel) {
+        for (const group of this.catalog.families) {
+          if (!isWorkspaceSupportedCategory(group.id)) continue;
+          const firstLocal = group.models.find(
+            (m) => m.installed && isWorkspaceSupportedCategory(m.category),
+          );
+          if (firstLocal) {
+            this.selectedModel = firstLocal;
+            break;
+          }
+        }
+      }
+    } finally {
+      this.catalogLoading = false;
+    }
+  }
+
+  async refreshServeStatus(): Promise<void> {
+    const seq = ++this.serveStatusSeq;
+    const status = await getServeStatus(this.settings.servePort);
+    if (seq === this.serveStatusSeq) {
+      this.serveStatus = status;
+    }
+  }
+
+  async refreshHistory(): Promise<void> {
+    this.history = await listHistory();
+  }
+
+  async refreshProjects(): Promise<void> {
+    this.projects = await listProjects();
+  }
+
+  async refreshNibuxStatus(): Promise<void> {
+    this.nibuxStatus = await getNibuxStatus();
+  }
+
+  async selectModel(model: CatalogModel): Promise<void> {
+    if (!isWorkspaceSupportedCategory(model.category)) {
+      this.inferenceError = `Model family "${model.category}" is not yet supported in the workspace.`;
+      return;
+    }
+    if (!model.installed) {
+      this.openDownloadModal(model);
+      return;
+    }
+    this.selectedModel = model;
+    await this.ensureServing(model);
+  }
+
+  async ensureServing(model: CatalogModel): Promise<void> {
+    while (this.servePromise) {
+      await this.servePromise;
+      if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
+        return;
+      }
+    }
+    if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
+      return;
+    }
+    this.serveStarting = true;
+    this.inferenceError = null;
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const extraArgs = this.settings.extraServeFlags
+          .split(/\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const seq = ++this.serveStatusSeq;
+        const nextStatus = await startServe({
+          model: model.slug,
+          host: this.settings.serveHost || undefined,
+          port: this.settings.servePort,
+          backend: this.settings.backend,
+          hardwareProfile: this.settings.hardwareProfile || undefined,
+          gpuSelectionMode: this.settings.gpuSelectionMode,
+          selectedGpuIndices: this.settings.selectedGpuIndices,
+          keepAlive: this.settings.keepAlive,
+          maxContext: this.settings.maxContext,
+          timeout: this.settings.serveTimeout,
+          apiKeyFile: this.settings.apiKeyFile || undefined,
+          verbosity: this.settings.verbosity,
+          disableUpdateCheck: this.settings.disableUpdateCheck,
+          extraArgs,
+        });
+        if (seq === this.serveStatusSeq) {
+          this.serveStatus = nextStatus;
+        }
+      } finally {
+        if (this.servePromise === run) {
+          this.serveStarting = false;
+          this.servePromise = null;
+        }
+      }
+    })();
+    this.servePromise = run;
+    await run;
+  }
+
+  async stopDaemon(): Promise<void> {
+    this.inferenceError = null;
+    const seq = ++this.serveStatusSeq;
+    try {
+      const nextStatus = await stopServe(this.settings.servePort);
+      if (seq === this.serveStatusSeq) {
+        this.serveStatus = nextStatus;
+      }
+    } catch (err: unknown) {
+      this.inferenceError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  openDownloadModal(model: CatalogModel): void {
+    this.pendingDownloadModel = model;
+    this.downloadLogs = [];
+    this.downloadError = null;
+    this.downloadSuccess = false;
+  }
+
+  closeDownloadModal(): void {
+    if (this.downloading) return;
+    this.pendingDownloadModel = null;
+    this.downloadLogs = [];
+    this.downloadError = null;
+    this.downloadSuccess = false;
+  }
+
+  async confirmHubDownload(): Promise<void> {
+    const target = this.pendingDownloadModel;
+    if (!target || this.downloading) return;
+    this.downloading = true;
+    this.downloadError = null;
+    this.downloadSuccess = false;
+    this.downloadLogs = [];
+
+    try {
+      await importHubModel(target.slug, true, (ev) => {
+        if (ev.event === "log") {
+          this.downloadLogs = [...this.downloadLogs.slice(-80), ev.line];
+        } else if (ev.event === "failed") {
+          this.downloadError = ev.reason;
+        } else if (ev.event === "completed") {
+          this.downloadSuccess = true;
+        }
+      });
+      this.downloadSuccess = true;
+      await this.refreshCatalog();
+      const updated = this.catalog.families
+        .flatMap((g) => g.models)
+        .find((m) => m.slug === target.slug);
+      if (updated && isWorkspaceSupportedCategory(updated.category)) {
+        this.selectedModel = updated;
+      }
+    } catch (err: unknown) {
+      this.downloadError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.downloading = false;
+    }
+  }
+
+  newConversation(): void {
+    this.activeConversationId = makeId("conv");
+    this.messages = [];
+    this.inferenceError = null;
+  }
+
+  async openConversation(id: string): Promise<void> {
+    const rec = await loadHistoryItem(id);
+    this.activeConversationId = rec.id;
+    this.messages = rec.messages;
+    this.workspaceMode = rec.mode === "code" ? "code" : "chat";
+    void this.selectProject(rec.projectId ?? null);
+    this.selectedModel = null;
+    const match = this.catalog.families
+      .flatMap((g) => g.models)
+      .find((m) => m.slug === rec.modelSlug);
+    if (match && !isWorkspaceSupportedCategory(match.category)) {
+      this.inferenceError = `Saved model "${match.slug}" (${match.category}) is not yet supported in the workspace. Select another model before continuing.`;
+    } else if (match?.installed) {
+      this.selectedModel = match;
+      this.inferenceError = null;
+    } else if (match) {
+      this.inferenceError = `Saved model "${match.slug}" is not installed locally. Download it from the Hub before continuing.`;
+      this.openDownloadModal(match);
+    } else if (rec.modelSlug) {
+      this.inferenceError = `Saved model "${rec.modelSlug}" is no longer available in the catalog. Select a model before continuing.`;
+    }
+  }
+
+  async removeConversation(id: string): Promise<void> {
+    await deleteHistoryItem(id);
+    if (this.activeConversationId === id) {
+      this.newConversation();
+    }
+    await this.refreshHistory();
+  }
+
+  async persistCurrentConversation(context?: {
+    conversationId: string;
+    modelSlug: string;
+    family: string;
+    mode: "chat" | "code";
+    projectId: string | null;
+  }): Promise<void> {
+    if (this.messages.length === 0) return;
+    const firstUser = this.messages.find((m) => m.role === "user");
+    const title = (firstUser?.content ?? "Session").slice(0, 64);
+    const record: ConversationRecord = {
+      id: context?.conversationId ?? this.activeConversationId,
+      title,
+      modelSlug: context?.modelSlug ?? this.selectedModel?.slug ?? "",
+      family: context?.family ?? this.selectedModel?.category ?? "LLM",
+      mode: context?.mode ?? this.workspaceMode,
+      projectId: (context ? context.projectId : this.activeProjectId) ?? undefined,
+      updatedAt: Date.now(),
+      messages: $state.snapshot(this.messages),
+    };
+    await saveHistoryItem(record);
+    await this.refreshHistory();
+  }
+
+  private async ensureModelReady(model: CatalogModel): Promise<boolean> {
+    if (this.servePromise) {
+      await this.servePromise;
+    }
+    const ready =
+      this.serveStatus.state === "running_external" ||
+      (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug);
+    if (!ready) {
+      await this.ensureServing(model);
+    }
+    if (this.serveStatus.state === "failed") {
+      this.inferenceError = this.serveStatus.reason;
+      return false;
+    }
+    if (
+      this.serveStatus.state !== "running_external" &&
+      !(this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug)
+    ) {
+      this.inferenceError = "Engine is not ready to serve the selected model.";
+      return false;
+    }
+    return true;
+  }
+
+  async sendPrompt(prompt: string): Promise<void> {
+    const trimmed = prompt.trim();
+    if (!trimmed || this.generating || this.nibuxRunning) return;
+    if (!this.selectedModel) {
+      this.inferenceError = i18n.t.workspace.noModelSelected;
+      return;
+    }
+    if (!isWorkspaceSupportedCategory(this.selectedModel.category)) {
+      this.inferenceError = `Model family "${this.selectedModel.category}" is not yet supported in the workspace.`;
+      return;
+    }
+    if (!this.selectedModel.installed) {
+      this.openDownloadModal(this.selectedModel);
+      return;
+    }
+
+    if (this.workspaceMode === "code") {
+      await this.launchNibux(trimmed);
+      return;
+    }
+
+    const capturedModel = this.selectedModel;
+    const capturedConversationId = this.activeConversationId;
+    const capturedMode = this.workspaceMode;
+    const capturedProjectId = this.activeProjectId;
+    const capturedInstructions = this.activeProjectMemory?.instructionsMarkdown.trim() ?? "";
+
+    this.inferenceError = null;
+    this.generating = true;
+
+    try {
+      const ready = await this.ensureModelReady(capturedModel);
+      if (!ready) {
+        return;
+      }
+
+      const userMsg: StoredMessage = {
+        id: makeId("msg"),
+        role: "user",
+        content: trimmed,
+        createdAt: Date.now(),
+      };
+      this.messages = [...this.messages, userMsg];
+
+      if (capturedModel.category === "IMAGE") {
+        const media = await generateImage({
+          baseUrl: this.activeBaseUrl,
+          model: capturedModel.slug,
+          prompt: trimmed,
+          size: this.settings.imageSize,
+          steps: this.settings.imageSteps,
+          guidanceScale: this.settings.imageGuidanceScale,
+          seed: this.settings.seed,
+        });
+        const assistantMsg: StoredMessage = {
+          id: makeId("msg"),
+          role: "assistant",
+          content: trimmed,
+          mediaDataUrl: media.dataUrl,
+          mediaPath: media.savedPath,
+          mediaMime: media.mimeType,
+          createdAt: Date.now(),
+        };
+        this.messages = [...this.messages, assistantMsg];
+      } else {
+        const assistantId = makeId("msg");
+        const assistantMsg: StoredMessage = {
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          createdAt: Date.now(),
+        };
+        this.messages = [...this.messages, assistantMsg];
+
+        const payloadMessages: { role: string; content: string }[] = [];
+        if (capturedInstructions) {
+          payloadMessages.push({
+            role: "system",
+            content: capturedInstructions,
+          });
+        }
+        const historySlice = capturedModel.conversational ? this.messages.slice(0, -1) : [userMsg];
+        for (const m of historySlice) {
+          payloadMessages.push({ role: m.role, content: m.content });
+        }
+
+        await streamChat(
+          {
+            baseUrl: this.activeBaseUrl,
+            model: capturedModel.slug,
+            messages: payloadMessages,
+            temperature: this.settings.temperature,
+            maxTokens: this.settings.maxTokens,
+            topP: this.settings.topP,
+            topK: this.settings.topK,
+            repetitionPenalty: this.settings.repetitionPenalty,
+            seed: this.settings.seed,
+          },
+          (ev) => {
+            if (ev.event === "delta") {
+              this.messages = this.messages.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: m.content + ev.content,
+                      reasoning: ev.reasoning ? (m.reasoning ?? "") + ev.reasoning : m.reasoning,
+                    }
+                  : m,
+              );
+            } else if (ev.event === "error") {
+              this.inferenceError = ev.message;
+            }
+          },
+        );
+      }
+      await this.persistCurrentConversation({
+        conversationId: capturedConversationId,
+        modelSlug: capturedModel.slug,
+        family: capturedModel.category,
+        mode: capturedMode,
+        projectId: capturedProjectId,
+      });
+    } catch (err: unknown) {
+      this.inferenceError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.generating = false;
+    }
+  }
+
+  async stopGeneration(): Promise<void> {
+    if (this.workspaceMode === "code" && this.nibuxTaskId) {
+      await stopNibuxTask(this.nibuxTaskId);
+      this.nibuxRunning = false;
+      return;
+    }
+    await cancelInference();
+    this.generating = false;
+  }
+
+  async selectProject(projectId: string | null): Promise<void> {
+    const seq = ++this.projectMemorySeq;
+    this.activeProjectId = projectId;
+    this.activeProjectMemory = null;
+    if (!projectId) {
+      return;
+    }
+    const memory = await readProjectMemory(projectId);
+    if (seq === this.projectMemorySeq && this.activeProjectId === projectId) {
+      this.activeProjectMemory = memory;
+    }
+  }
+
+  async createProject(name: string, rootPath: string): Promise<void> {
+    const id = makeId("proj");
+    this.projects = await saveProject({
+      id,
+      name,
+      rootPath,
+      createdAt: Date.now(),
+    });
+    await this.selectProject(id);
+  }
+
+  async saveActiveProjectMemory(markdown: string, expectedProjectId?: string): Promise<boolean> {
+    const projectId = expectedProjectId ?? this.activeProjectId;
+    if (!projectId || this.activeProjectId !== projectId) return false;
+    const seq = ++this.projectMemorySeq;
+    await writeProjectInstructions(projectId, markdown);
+    const memory = await readProjectMemory(projectId);
+    if (seq === this.projectMemorySeq && this.activeProjectId === projectId) {
+      this.activeProjectMemory = memory;
+    }
+    return true;
+  }
+
+  async checkUpdates(currentVersion: string | null): Promise<void> {
+    this.releaseCheck = await checkEngineRelease(currentVersion);
+  }
+
+  async runEngineUpgrade(): Promise<void> {
+    if (this.upgrading) return;
+    this.upgrading = true;
+    this.upgradeOutcome = null;
+    try {
+      this.upgradeOutcome = await upgradeEngine();
+    } finally {
+      this.upgrading = false;
+    }
+  }
+
+  async launchNibux(prompt: string): Promise<void> {
+    const capturedModel = this.selectedModel;
+    if (!capturedModel) return;
+    const workingDir = this.activeProjectMemory?.rootPath?.trim();
+    if (!workingDir) {
+      this.nibuxLogs = [
+        ...this.nibuxLogs,
+        {
+          id: makeId("log"),
+          stream: "stderr",
+          text: "Select a project folder before running a Code task.",
+        },
+      ];
+      return;
+    }
+    this.inferenceError = null;
+    this.nibuxRunning = true;
+    try {
+      const ready = await this.ensureModelReady(capturedModel);
+      if (!ready) {
+        this.nibuxRunning = false;
+        return;
+      }
+      const taskId = makeId("nibux");
+      this.nibuxTaskId = taskId;
+      this.nibuxLogs = [
+        ...this.nibuxLogs,
+        {
+          id: makeId("log"),
+          stream: "system",
+          text: `$ nibux exec "${prompt}" --model ${capturedModel.slug}`,
+        },
+      ];
+      await runNibuxTask(
+        {
+          taskId,
+          prompt,
+          baseUrl: this.activeBaseUrl,
+          model: capturedModel.slug,
+          workingDir,
+          sandbox: "project",
+          approve: "default",
+        },
+        (ev) => {
+          if (ev.event === "stdout") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs.slice(-500),
+              { id: makeId("log"), stream: "stdout", text: ev.line },
+            ];
+          } else if (ev.event === "stderr") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs.slice(-500),
+              { id: makeId("log"), stream: "stderr", text: ev.line },
+            ];
+          } else if (ev.event === "exited") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs,
+              {
+                id: makeId("log"),
+                stream: "system",
+                text: `[exited: ${ev.exit_code ?? "signal"}]`,
+              },
+            ];
+            this.nibuxRunning = false;
+          } else if (ev.event === "error") {
+            this.nibuxLogs = [
+              ...this.nibuxLogs,
+              { id: makeId("log"), stream: "stderr", text: ev.message },
+            ];
+            this.nibuxRunning = false;
+          }
+        },
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.inferenceError = msg;
+      this.nibuxLogs = [
+        ...this.nibuxLogs,
+        {
+          id: makeId("log"),
+          stream: "stderr",
+          text: msg,
+        },
+      ];
+      this.nibuxRunning = false;
+    }
+  }
+}
+
+export const studio = new StudioState();

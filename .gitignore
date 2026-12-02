@@ -39,8 +39,6 @@ Thumbs.db
 .idea/
 *~
 
-# Agent harness state (skills installed from skills-lock.json, local config)
+# Local tooling state
 .agents/skills/
-.claude/skills/
-.codex
 skills-lock.json

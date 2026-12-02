@@ -6,6 +6,7 @@
 use serde::Deserialize;
 
 use super::endpoint::EndpointRecord;
+use super::{DetectedGpu, EngineBranches};
 
 /// Schema stamp the engine puts on every info record
 /// (`cli/json_out.py`, one table for every read command). Refusing an
@@ -32,6 +33,15 @@ pub struct InfoRecord {
     /// Where this instance's daemon listens, exactly as the engine reports
     /// it (protocol.py `Instance.endpoint()`); never recomputed by Studio.
     pub endpoint: Option<EndpointRecord>,
+    /// Hardware profile IDs known to Prism (committed + machine-generated).
+    #[serde(default)]
+    pub hardware_profiles: Vec<String>,
+    /// Accelerators detected by Prism's hardware-agnostic probe.
+    #[serde(default)]
+    pub gpus: Vec<DetectedGpu>,
+    /// Installed compute branches (e.g. triton, torch).
+    #[serde(default)]
+    pub branches: Option<EngineBranches>,
 }
 
 /// Every way an info record can fail its contract; none is a crash.

@@ -18,8 +18,8 @@ use super::discovery::EXECUTABLE_NAME;
 use super::endpoint::{EndpointRecord, ResolveError, StudioInstance};
 use super::info::{parse_info, InfoError};
 use super::lifecycle::{
-    self, classify_death, refused_because_already_running, DaemonSpawner, DeathRecord, OwnedChild,
-    ReadinessConfig, ReadinessOutcome, ServeInvocation, StopConfig, StopOutcome,
+    self, classify_death, refused_because_already_running, DaemonSpawner, DeathRecord, ExitSummary,
+    OwnedChild, ReadinessConfig, ReadinessOutcome, ServeInvocation, StopConfig, StopOutcome,
     SystemDaemonSpawner,
 };
 use super::process::{EngineLocator, ProcessFailure, ProcessRunner, SystemProcessRunner};
@@ -237,12 +237,73 @@ enum Phase {
     Stopping,
 }
 
+/// Shared handle to an owned child so exit cleanup (`stop_owned_sync`) can
+/// terminate and reap it even while `start_claimed` or `stop` is awaiting
+/// outside the `core` mutex. Once reaped or taken for shutdown, the inner
+/// slot becomes `None`, preventing double-signalling or PID-reuse hazards.
+#[derive(Clone)]
+struct SharedChild(Arc<Mutex<Option<Box<dyn OwnedChild>>>>);
+
+impl SharedChild {
+    fn new(child: Box<dyn OwnedChild>) -> Self {
+        Self(Arc::new(Mutex::new(Some(child))))
+    }
+
+    fn kill_and_reap_sync(&self) {
+        let child = self.0.lock().expect("shared child lock").take();
+        if let Some(mut child) = child {
+            lifecycle::kill_and_reap_sync(child.as_mut());
+        }
+    }
+}
+
+impl OwnedChild for SharedChild {
+    fn try_wait(&mut self) -> Option<ExitSummary> {
+        let mut guard = self.0.lock().expect("shared child lock");
+        match guard.as_mut() {
+            Some(child) => {
+                let exit = child.try_wait();
+                if exit.is_some() {
+                    *guard = None;
+                }
+                exit
+            }
+            None => Some(ExitSummary {
+                code: None,
+                stdout_excerpt: String::new(),
+                stderr_excerpt: String::new(),
+            }),
+        }
+    }
+
+    fn excerpts(&self) -> (String, String) {
+        let guard = self.0.lock().expect("shared child lock");
+        guard
+            .as_ref()
+            .map_or_else(|| (String::new(), String::new()), |c| c.excerpts())
+    }
+
+    fn start_kill(&mut self) -> Result<(), String> {
+        let mut guard = self.0.lock().expect("shared child lock");
+        match guard.as_mut() {
+            Some(child) => child.start_kill(),
+            None => Ok(()),
+        }
+    }
+}
+
 /// One owned daemon's session state. Not `Debug`: the child handle behind
 /// the trait object is an implementation detail the state never prints.
 struct Core {
-    /// The owned child while one exists. During an active start's
-    /// readiness poll the child is held by that flow, not here.
-    child: Option<Box<dyn OwnedChild>>,
+    /// The owned child while resting in `Starting` (post-timeout) or `Ready`.
+    child: Option<SharedChild>,
+    /// The owned child while an active `start_claimed` readiness poll or
+    /// `stop` flow holds it outside the lock, so `stop_owned_sync` always
+    /// terminates and reaps it on exit.
+    in_flight_child: Option<SharedChild>,
+    /// Set by `stop_owned_sync` so any concurrent spawn racing with exit is
+    /// immediately terminated and reaped.
+    shutting_down: bool,
     /// Monotonically incremented whenever a new child is stored; binds
     /// asynchronous status probes to the child they observed so a stale
     /// reply can never promote a replacement child.
@@ -287,7 +348,9 @@ impl DaemonManager {
     pub fn new(cache_dir: &Path) -> Self {
         Self::with_dependencies(
             cache_dir,
-            Arc::new(super::process::PathEngineLocator),
+            Arc::new(super::process::ConfiguredEngineLocator {
+                configured_path: None,
+            }),
             Arc::new(SystemProcessRunner),
             Arc::new(SystemDaemonSpawner),
             DaemonConfig::default(),
@@ -304,6 +367,8 @@ impl DaemonManager {
         Self {
             core: Mutex::new(Core {
                 child: None,
+                in_flight_child: None,
+                shutting_down: false,
                 generation: 0,
                 phase: Phase::Idle,
                 model: None,
@@ -515,7 +580,9 @@ impl DaemonManager {
     async fn probe_status(&self, endpoint: &EndpointRecord) -> Result<StatusRecord, ProbeError> {
         let address = endpoint.resolve().map_err(|error| match error {
             ResolveError::NoDaemon => ProbeError::NotListening,
-            ResolveError::EmptyPortFile(_) | ResolveError::UnusablePortFile(_) => {
+            ResolveError::EmptyPortFile(_)
+            | ResolveError::UnusablePortFile(_)
+            | ResolveError::NonLoopbackAddress(_) => {
                 ProbeError::Failed(DaemonCallError::Contract(error.to_string()))
             }
         })?;
@@ -540,10 +607,22 @@ impl DaemonManager {
                 diagnostics: None,
             });
         }
+        if model_id.starts_with('-') {
+            return Err(MutationFailure::Spawn {
+                message: format!("Rejected unsafe model id starting with '-': '{model_id}'."),
+                diagnostics: None,
+            });
+        }
         // Claim the start slot first: duplicate submissions are rejected,
         // never queued.
         {
             let mut core = self.lock_core();
+            if core.shutting_down {
+                return Err(MutationFailure::Spawn {
+                    message: "Studio is shutting down.".to_owned(),
+                    diagnostics: None,
+                });
+            }
             if core.phase != Phase::Idle {
                 return Err(MutationFailure::DuplicateSubmission {
                     message: "A daemon start or stop is already in progress on this instance."
@@ -599,7 +678,7 @@ impl DaemonManager {
         };
         let args = lifecycle::serve_argument_array(&invocation);
         let env = self.instance.env();
-        let mut child = match self.spawner.spawn(&executable, &args, &env) {
+        let raw_child = match self.spawner.spawn(&executable, &args, &env) {
             Ok(child) => child,
             Err(message) => {
                 return Err(self.abandon_start(MutationFailure::Spawn {
@@ -608,16 +687,38 @@ impl DaemonManager {
                 }));
             }
         };
-        match lifecycle::await_readiness(
+        let mut child = SharedChild::new(raw_child);
+        {
+            let mut core = self.lock_core();
+            if core.shutting_down {
+                drop(core);
+                child.kill_and_reap_sync();
+                return Err(self.abandon_start(MutationFailure::Spawn {
+                    message: "Studio is shutting down.".to_owned(),
+                    diagnostics: None,
+                }));
+            }
+            core.in_flight_child = Some(child.clone());
+        }
+        let readiness = lifecycle::await_readiness(
             &endpoint,
-            child.as_mut(),
+            &mut child,
             &self.config.transport,
             &self.config.readiness,
         )
-        .await
-        {
+        .await;
+        match readiness {
             ReadinessOutcome::Ready(record) => {
                 let mut core = self.lock_core();
+                core.in_flight_child = None;
+                if core.shutting_down {
+                    drop(core);
+                    child.kill_and_reap_sync();
+                    return Err(self.abandon_start(MutationFailure::Spawn {
+                        message: "Studio is shutting down.".to_owned(),
+                        diagnostics: None,
+                    }));
+                }
                 core.generation += 1;
                 core.child = Some(child);
                 core.phase = Phase::Ready;
@@ -625,6 +726,10 @@ impl DaemonManager {
                 Ok(ready_status(&record, self.config.idle_timeout_secs))
             }
             ReadinessOutcome::ChildExited(exit) => {
+                {
+                    let mut core = self.lock_core();
+                    core.in_flight_child = None;
+                }
                 if refused_because_already_running(&exit) {
                     return Err(self.abandon_start(MutationFailure::Conflict {
                         message: "A daemon this Studio session did not start is already \
@@ -648,6 +753,15 @@ impl DaemonManager {
                 // loading — it stays owned: a later read finds it if it
                 // comes up, and its death is classified if it does not.
                 let mut core = self.lock_core();
+                core.in_flight_child = None;
+                if core.shutting_down {
+                    drop(core);
+                    child.kill_and_reap_sync();
+                    return Err(self.abandon_start(MutationFailure::Spawn {
+                        message: "Studio is shutting down.".to_owned(),
+                        diagnostics: None,
+                    }));
+                }
                 core.generation += 1;
                 core.child = Some(child);
                 core.phase = Phase::Starting;
@@ -664,6 +778,15 @@ impl DaemonManager {
                 // The daemon is answering something Studio must refuse; it
                 // stays owned and starting, and reads keep saying so.
                 let mut core = self.lock_core();
+                core.in_flight_child = None;
+                if core.shutting_down {
+                    drop(core);
+                    child.kill_and_reap_sync();
+                    return Err(self.abandon_start(MutationFailure::Spawn {
+                        message: "Studio is shutting down.".to_owned(),
+                        diagnostics: None,
+                    }));
+                }
                 core.generation += 1;
                 core.child = Some(child);
                 core.phase = Phase::Starting;
@@ -725,35 +848,41 @@ impl DaemonManager {
                     // when nothing answers. Without this, a wedged start
                     // has no recovery at all.
                     core.phase = Phase::Stopping;
-                    (core.child.take().expect("checked above"), Phase::Starting)
+                    let child = core.child.take().expect("checked above");
+                    core.in_flight_child = Some(child.clone());
+                    (child, Phase::Starting)
                 }
                 Phase::Ready => {
                     core.phase = Phase::Stopping;
-                    (
-                        core.child
-                            .take()
-                            .expect("a ready daemon always has its child handle"),
-                        Phase::Ready,
-                    )
+                    let child = core
+                        .child
+                        .take()
+                        .expect("a ready daemon always has its child handle");
+                    core.in_flight_child = Some(child.clone());
+                    (child, Phase::Ready)
                 }
             }
         };
-        let endpoint = match self.resolve_endpoint().await {
-            Ok(endpoint) => endpoint,
+        let files = self.instance.instance_files();
+        let outcome = match self.resolve_endpoint().await {
+            Ok(endpoint) => {
+                lifecycle::stop_owned(
+                    &endpoint,
+                    &mut child,
+                    &files,
+                    &self.config.transport,
+                    &self.config.stop,
+                )
+                .await
+            }
             Err(error) => {
-                self.restore_child(child, origin);
-                return Err(resolution_to_failure(error));
+                let reason = format!(
+                    "endpoint resolution failed during stop ({:?})",
+                    resolution_to_failure(error)
+                );
+                lifecycle::force_stop_owned(&mut child, &files, &self.config.stop, &reason).await
             }
         };
-        let files = self.instance.instance_files();
-        let outcome = lifecycle::stop_owned(
-            &endpoint,
-            child.as_mut(),
-            &files,
-            &self.config.transport,
-            &self.config.stop,
-        )
-        .await;
         match outcome {
             StopOutcome::Confirmed => {
                 self.finish_stop();
@@ -773,8 +902,35 @@ impl DaemonManager {
         }
     }
 
+    /// Synchronously terminate and reap any Studio-owned daemon child.
+    /// Called on Tauri `RunEvent::Exit` and `Drop` so no owned child ever
+    /// outlives Studio. External daemons (not owned by this session) are
+    /// never touched.
+    pub fn stop_owned_sync(&self) {
+        let (child, in_flight) = {
+            let mut core = self.lock_core();
+            core.shutting_down = true;
+            let child = core.child.take();
+            let in_flight = core.in_flight_child.take();
+            if child.is_some() || in_flight.is_some() {
+                core.phase = Phase::Idle;
+                core.model = None;
+                core.idle_timeout_secs = None;
+                core.death = None;
+            }
+            (child, in_flight)
+        };
+        if let Some(child) = child {
+            child.kill_and_reap_sync();
+        }
+        if let Some(in_flight) = in_flight {
+            in_flight.kill_and_reap_sync();
+        }
+    }
+
     fn finish_stop(&self) {
         let mut core = self.lock_core();
+        core.in_flight_child = None;
         core.phase = Phase::Idle;
         core.model = None;
         core.idle_timeout_secs = None;
@@ -783,8 +939,14 @@ impl DaemonManager {
 
     /// The daemon outlived the stop attempt: it goes back to its phase,
     /// still owned.
-    fn restore_child(&self, child: Box<dyn OwnedChild>, phase: Phase) {
+    fn restore_child(&self, child: SharedChild, phase: Phase) {
         let mut core = self.lock_core();
+        core.in_flight_child = None;
+        if core.shutting_down {
+            drop(core);
+            child.kill_and_reap_sync();
+            return;
+        }
         core.child = Some(child);
         core.phase = phase;
     }
@@ -891,6 +1053,12 @@ impl DaemonManager {
         };
         *self.endpoint.lock().expect("the endpoint lock") = Some(endpoint.clone());
         Ok(endpoint)
+    }
+}
+
+impl Drop for DaemonManager {
+    fn drop(&mut self) {
+        self.stop_owned_sync();
     }
 }
 
@@ -1055,7 +1223,7 @@ mod tests {
     fn info_stdout(endpoint: &EndpointRecord) -> String {
         serde_json::to_string(&json!({
             "schema": "neurobrix.info/2",
-            "engine": "0.6.2",
+            "engine": "0.7.1",
             "protocol": 1,
             "protocol_range": [1, 1],
             "operations": [
@@ -1072,6 +1240,7 @@ mod tests {
     struct ScriptedChild {
         alive: Arc<AtomicBool>,
         exit: lifecycle::ExitSummary,
+        kill_terminates: bool,
     }
 
     impl OwnedChild for ScriptedChild {
@@ -1088,6 +1257,14 @@ mod tests {
                 self.exit.stderr_excerpt.clone(),
             )
         }
+        fn start_kill(&mut self) -> Result<(), String> {
+            if self.kill_terminates {
+                self.alive.store(false, Ordering::Relaxed);
+                Ok(())
+            } else {
+                Err("simulated unkillable child".to_owned())
+            }
+        }
     }
 
     /// One recorded spawn: the executable, its arguments, and the env pairs
@@ -1099,6 +1276,7 @@ mod tests {
     struct ScriptedSpawner {
         alive: Arc<AtomicBool>,
         exit: lifecycle::ExitSummary,
+        kill_terminates: bool,
         recorded: Mutex<Vec<RecordedSpawn>>,
     }
 
@@ -1109,6 +1287,7 @@ mod tests {
                 Arc::new(Self {
                     alive: Arc::clone(&alive),
                     exit,
+                    kill_terminates: true,
                     recorded: Mutex::new(Vec::new()),
                 }),
                 alive,
@@ -1123,10 +1302,28 @@ mod tests {
             })
         }
 
+        fn unkillable() -> (Arc<Self>, Arc<AtomicBool>) {
+            let alive = Arc::new(AtomicBool::new(true));
+            (
+                Arc::new(Self {
+                    alive: Arc::clone(&alive),
+                    exit: lifecycle::ExitSummary {
+                        code: Some(0),
+                        stdout_excerpt: String::new(),
+                        stderr_excerpt: String::new(),
+                    },
+                    kill_terminates: false,
+                    recorded: Mutex::new(Vec::new()),
+                }),
+                alive,
+            )
+        }
+
         fn dead_on_arrival(exit: lifecycle::ExitSummary) -> Arc<dyn DaemonSpawner> {
             Arc::new(Self {
                 alive: Arc::new(AtomicBool::new(false)),
                 exit,
+                kill_terminates: true,
                 recorded: Mutex::new(Vec::new()),
             })
         }
@@ -1151,6 +1348,7 @@ mod tests {
             Ok(Box::new(ScriptedChild {
                 alive: Arc::clone(&self.alive),
                 exit: self.exit.clone(),
+                kill_terminates: self.kill_terminates,
             }))
         }
     }
@@ -1370,7 +1568,7 @@ mod tests {
         let endpoint = dead_endpoint().await;
         let stdout = serde_json::to_string(&json!({
             "schema": "neurobrix.info/2",
-            "engine": "0.6.2",
+            "engine": "0.7.1",
             "protocol": 1,
             "protocol_range": [1, 1],
             "operations": ["generate", "chat", "status"],
@@ -1407,7 +1605,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(model, MODEL);
-                assert_eq!(engine_version, "0.6.2");
+                assert_eq!(engine_version, "0.7.1");
                 assert!(loaded);
             }
             other => panic!("expected an external daemon, got {other:?}"),
@@ -1492,7 +1690,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(model, MODEL);
-                assert_eq!(engine_version, "0.6.2");
+                assert_eq!(engine_version, "0.7.1");
                 assert_eq!(protocol_version, 1);
                 assert_eq!(idle_timeout_secs, 1800);
             }
@@ -1538,7 +1736,7 @@ mod tests {
         let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
         match manager.start(MODEL.to_owned()).await {
             Err(MutationFailure::Conflict { engine_version, .. }) => {
-                assert_eq!(engine_version.as_deref(), Some("0.6.2"));
+                assert_eq!(engine_version.as_deref(), Some("0.7.1"));
             }
             other => panic!("expected a conflict, got {other:?}"),
         }
@@ -1803,18 +2001,18 @@ mod tests {
     async fn a_stop_timeout_is_not_stopped_and_the_daemon_stays_ready() {
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
-        let (spawner, alive) = ScriptedSpawner::always_alive();
+        // An unkillable child cannot be stopped even after fallback termination.
+        let (spawner, alive) = ScriptedSpawner::unkillable();
         let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
         let (status, received) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
         let status = status.expect("the daemon came up and answered the handshake");
         assert!(matches!(status, DaemonStatus::Ready { .. }));
-        // The child never exits, however long the stop waits.
         match manager.stop().await {
             Err(MutationFailure::StopFailed { message }) => {
                 assert!(message.contains("did not stop"), "message: {message}")
             }
-            other => panic!("a stop timeout is never 'stopped', got {other:?}"),
+            other => panic!("an unkillable stop timeout is never 'stopped', got {other:?}"),
         }
         assert!(alive.load(Ordering::Relaxed));
         match manager.read_status().await {
@@ -1833,12 +2031,10 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_a_still_starting_daemon_attempts_the_stop_and_reports_the_refusal() {
-        // Nothing answers on the instance and the child is alive: the stop
-        // is attempted (a slow daemon may have bound), its refusal is
-        // honest, and the child stays owned and starting — not wedged
-        // behind a blanket NotReady.
+        // Nothing answers on the instance and the child is unkillable: the
+        // failure is reported honestly and the child stays owned and starting.
         let endpoint = dead_endpoint().await;
-        let (spawner, _) = ScriptedSpawner::always_alive();
+        let (spawner, _) = ScriptedSpawner::unkillable();
         let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
         assert!(matches!(
             manager.start(MODEL.to_owned()).await,
@@ -1863,7 +2059,8 @@ mod tests {
     async fn stopping_a_starting_daemon_that_has_bound_sends_the_shutdown() {
         // The readiness window passed with nothing to dial; the daemon
         // binds afterwards — the slow-start recovery path: the attempted
-        // stop reaches the engine method.
+        // stop reaches the engine method, and falls back to forced kill
+        // if the child ignores the graceful shutdown request.
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
         let (spawner, alive) = ScriptedSpawner::always_alive();
@@ -1883,13 +2080,13 @@ mod tests {
             panic!("the fake daemon reports its bound port")
         };
         std::fs::write(&port_file, bound_port.to_string()).expect("write the port file");
-        // The child stays alive (the fixture's daemon does not die from
-        // the request), so the stop is refused — but the request landed,
-        // and the next read finds the daemon ready.
+        // Graceful shutdown is sent first; when the child ignores it, fallback
+        // kill terminates and reaps the owned child instead of stranding it.
         assert!(matches!(
             manager.stop().await,
-            Err(MutationFailure::StopFailed { .. })
+            Ok(DaemonStatus::Stopped { .. })
         ));
+        assert!(!alive.load(Ordering::Relaxed));
         let requests = received.lock().expect("record lock").clone();
         assert!(
             requests
@@ -1897,11 +2094,11 @@ mod tests {
                 .any(|request| request["method"] == "shutdown"),
             "the attempted stop reached the engine's shutdown method"
         );
+        // The fake listener is still bound externally, so status now reports ExternalDaemon.
         match manager.read_status().await {
-            DaemonStatus::Ready { model, .. } => assert_eq!(model, MODEL),
-            other => panic!("the restored daemon reads ready, got {other:?}"),
+            DaemonStatus::ExternalDaemon { model, .. } => assert_eq!(model, MODEL),
+            other => panic!("expected ExternalDaemon after owned child was killed, got {other:?}"),
         }
-        assert!(alive.load(Ordering::Relaxed));
     }
 
     #[tokio::test]
@@ -2159,6 +2356,115 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn start_refuses_model_ids_starting_with_dash() {
+        let endpoint = dead_endpoint().await;
+        let manager = manager_with(&temp_dir(), &endpoint, always_alive_spawner());
+        match manager.start("--evil-flag".to_owned()).await {
+            Err(MutationFailure::Spawn { message, .. }) => {
+                assert!(message.contains("--evil-flag"), "message: {message}");
+            }
+            other => panic!("expected Spawn refusal for leading-dash model, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_owned_sync_cleans_up_owned_child_on_exit() {
+        let endpoint = dead_endpoint().await;
+        let (spawner, alive) = ScriptedSpawner::always_alive();
+        let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
+        // Timed-out start leaves the owned child in Phase::Starting.
+        assert!(matches!(
+            manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ReadinessTimeout { .. })
+        ));
+        assert!(alive.load(Ordering::Relaxed));
+        manager.stop_owned_sync();
+        assert!(
+            !alive.load(Ordering::Relaxed),
+            "stop_owned_sync must kill and reap the owned child on exit"
+        );
+        assert_eq!(
+            manager.read_status().await,
+            DaemonStatus::Stopped { stale_files: false }
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_kills_and_reaps_unreachable_wedged_owned_child() {
+        let endpoint = dead_endpoint().await;
+        let (spawner, alive) = ScriptedSpawner::always_alive();
+        let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
+        assert!(matches!(
+            manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ReadinessTimeout { .. })
+        ));
+        assert!(alive.load(Ordering::Relaxed));
+        let stopped = manager
+            .stop()
+            .await
+            .expect("unreachable wedged child must be force-killed rather than stranded");
+        assert_eq!(stopped, DaemonStatus::Stopped { stale_files: false });
+        assert!(!alive.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn stop_reports_failure_only_when_forced_kill_also_fails() {
+        let endpoint = dead_endpoint().await;
+        let (spawner, _alive) = ScriptedSpawner::unkillable();
+        let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
+        assert!(matches!(
+            manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ReadinessTimeout { .. })
+        ));
+        assert!(matches!(
+            manager.stop().await,
+            Err(MutationFailure::StopFailed { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn stop_owned_sync_kills_in_flight_child_during_start_readiness() {
+        let endpoint = dead_endpoint().await;
+        let (spawner, alive) = ScriptedSpawner::always_alive();
+        let mut config = fast_config();
+        config.transport.connect = Duration::from_millis(200);
+        config.readiness.deadline = Duration::from_secs(10);
+        let manager = Arc::new(DaemonManager::with_dependencies(
+            &temp_dir(),
+            Arc::new(FixedLocator(Some(PathBuf::from(EXECUTABLE)))),
+            Arc::new(InfoRunner {
+                stdout: info_stdout(&endpoint),
+                recorded_env: Mutex::new(Vec::new()),
+            }),
+            managed(&spawner),
+            config,
+        ));
+        let starter = Arc::clone(&manager);
+        let handle = tokio::spawn(async move { starter.start(MODEL.to_owned()).await });
+        // Wait until the child is spawned and registered in-flight.
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < wait_deadline {
+            if manager.lock_core().in_flight_child.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            manager.lock_core().in_flight_child.is_some(),
+            "expected in_flight_child during start readiness"
+        );
+        assert!(alive.load(Ordering::Relaxed));
+
+        // Exit cleanup fires while start_claimed is still polling readiness.
+        manager.stop_owned_sync();
+        assert!(
+            !alive.load(Ordering::Relaxed),
+            "in-flight child must be killed and reaped on stop_owned_sync"
+        );
+        assert!(handle.await.expect("start task joins").is_err());
     }
 
     #[tokio::test]
