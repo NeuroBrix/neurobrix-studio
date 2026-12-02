@@ -44,7 +44,7 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
-- **macOS (Developer ID signed & notarized):** Release `.app` and `.dmg` bundles are signed with a Developer ID Application certificate, notarized via Apple's Notary Service, and stapled for offline Gatekeeper verification (`spctl -a -vv "/Applications/NeuroBrix Studio.app"` → `accepted`, `source=Notarized Developer ID`).
+- **macOS (Gatekeeper):** macOS `.dmg` Developer ID signing and notarization are in progress and will be documented once verified on a clean Mac (`spctl -a -vv`). For unsigned builds, clear quarantine after dragging **NeuroBrix Studio.app** to `/Applications`: `xattr -cr "/Applications/NeuroBrix Studio.app"`.
 - **Windows (SmartScreen):** Windows installers are not yet Authenticode-signed. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
 
 ### Engine Requirement
@@ -52,7 +52,7 @@ Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine and never imports Python internals or fabricates inference results.
 
 - **Tested engine range:** `>=0.7.0,<0.8` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and container format `v0.2`).
-- **Installing the engine:** Install the latest `0.7.x` release with `pip install "neurobrix[pytorch]"` followed by `neurobrix setup` (`neurobrix >= 0.7.4`, which picks the PyTorch build for your GPU).
+- **Installing the engine:** Run `pip install --upgrade "neurobrix[pytorch]>=0.7.4,<0.8"` followed by `neurobrix setup` (which picks the PyTorch build for your GPU).
 - **macOS note:** The Studio UI runs on both Apple Silicon and Intel Macs; running the local NeuroBrix engine on macOS requires Apple Silicon.
 - **Engine upgrades:** Studio checks `https://neurobrix.org/api/release/latest` from **Settings** and lets you inspect or trigger engine updates without leaving the app.
 
