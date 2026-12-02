@@ -331,6 +331,7 @@ mod tests {
     use crate::engine::testing::{
         dead_endpoint, dialable, envelope_with, fake_daemon, status_body, test_timeouts,
     };
+    #[cfg(unix)]
     use std::time::Duration;
 
     #[tokio::test]
