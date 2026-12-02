@@ -84,7 +84,6 @@ $RequiredAssets = @(
     "Square44x44Logo.png",
     "Square71x71Logo.png",
     "Square150x150Logo.png",
-    "Square310x310Logo.png"
 )
 
 $StagingDir = Join-Path ([System.IO.Path]::GetTempPath()) ("nbx-studio-msix-" + [System.Guid]::NewGuid().ToString("N"))
