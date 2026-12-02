@@ -116,7 +116,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: pnpm tauri build ${{ matrix.args }} -- --locked
+        run: |
+          if [ "${RUNNER_OS}" = "macOS" ] && { [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; }; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+            pnpm tauri build ${{ matrix.args }} --no-sign -- --locked
+          else
+            pnpm tauri build ${{ matrix.args }} -- --locked
+          fi
 
       - name: Sign, notarize, staple, and verify macOS installers (dry-run)
         if: runner.os == 'macOS'
