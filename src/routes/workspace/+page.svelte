@@ -15,10 +15,19 @@
 
   let promptDraft = $state("");
   let cancelStartBtn = $state<HTMLButtonElement | null>(null);
+  let confirmStartBtn = $state<HTMLButtonElement | null>(null);
+  let previousFocusBeforeConfirm: HTMLElement | null = null;
 
   $effect(() => {
     if (studio.pendingStartConfirm && cancelStartBtn) {
+      if (!previousFocusBeforeConfirm && document.activeElement instanceof HTMLElement) {
+        previousFocusBeforeConfirm = document.activeElement;
+      }
       cancelStartBtn.focus();
+    } else if (!studio.pendingStartConfirm && previousFocusBeforeConfirm) {
+      const target = previousFocusBeforeConfirm;
+      previousFocusBeforeConfirm = null;
+      target.focus();
     }
   });
 
@@ -459,6 +468,14 @@
         if (e.key === "Escape") {
           e.preventDefault();
           handleCancelStart();
+        } else if (e.key === "Tab" && cancelStartBtn && confirmStartBtn) {
+          if (e.shiftKey && document.activeElement === cancelStartBtn) {
+            e.preventDefault();
+            confirmStartBtn.focus();
+          } else if (!e.shiftKey && document.activeElement === confirmStartBtn) {
+            e.preventDefault();
+            cancelStartBtn.focus();
+          }
         }
       }}
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -468,7 +485,12 @@
           Start model before sending?
         </h3>
         <p class="mt-2 text-sm text-muted-foreground">
-          The engine is currently idle. Starting
+          {#if studio.serveStatus.state === "running_owned"}
+            Currently serving <strong class="text-foreground">{studio.serveStatus.model}</strong>.
+            Switching to
+          {:else}
+            The engine is currently idle. Starting
+          {/if}
           <strong class="text-foreground">{studio.pendingStartConfirm.model.name}</strong>
           ({formatModelSize(studio.pendingStartConfirm.model.fileSizeBytes)}) will load it into
           memory before sending your prompt.
@@ -483,6 +505,7 @@
             Cancel
           </button>
           <button
+            bind:this={confirmStartBtn}
             type="button"
             onclick={() => void studio.confirmPendingStart()}
             class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"

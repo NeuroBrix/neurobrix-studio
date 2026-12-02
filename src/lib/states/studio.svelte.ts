@@ -455,6 +455,9 @@ export class StudioState {
   }
 
   isModelCurrentlyServing(model: CatalogModel): boolean {
+    if (this.serveStarting || this.servePromise !== null) {
+      return false;
+    }
     return (
       this.serveStatus.state === "running_external" ||
       (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug)
