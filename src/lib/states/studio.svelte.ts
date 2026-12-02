@@ -341,11 +341,15 @@ export class StudioState {
     this.messages = rec.messages;
     this.workspaceMode = rec.mode === "code" ? "code" : "chat";
     this.activeProjectId = rec.projectId ?? null;
+    this.selectedModel = null;
     const match = this.catalog.families
       .flatMap((g) => g.models)
       .find((m) => m.slug === rec.modelSlug);
     if (match) {
       this.selectedModel = match;
+      this.inferenceError = null;
+    } else if (rec.modelSlug) {
+      this.inferenceError = `Saved model "${rec.modelSlug}" is no longer available in the catalog. Select a model before continuing.`;
     }
   }
 
@@ -525,9 +529,13 @@ export class StudioState {
   }
 
   async saveActiveProjectMemory(markdown: string): Promise<void> {
-    if (!this.activeProjectId) return;
-    await writeProjectInstructions(this.activeProjectId, markdown);
-    this.activeProjectMemory = await readProjectMemory(this.activeProjectId);
+    const projectId = this.activeProjectId;
+    if (!projectId) return;
+    await writeProjectInstructions(projectId, markdown);
+    const memory = await readProjectMemory(projectId);
+    if (this.activeProjectId === projectId) {
+      this.activeProjectMemory = memory;
+    }
   }
 
   async checkUpdates(currentVersion: string | null): Promise<void> {
@@ -547,6 +555,18 @@ export class StudioState {
 
   async launchNibux(prompt: string): Promise<void> {
     if (!this.selectedModel) return;
+    const workingDir = this.activeProjectMemory?.rootPath?.trim();
+    if (!workingDir) {
+      this.nibuxLogs = [
+        ...this.nibuxLogs,
+        {
+          id: makeId("log"),
+          stream: "stderr",
+          text: "Select a project folder before running a Code task.",
+        },
+      ];
+      return;
+    }
     const taskId = makeId("nibux");
     this.nibuxTaskId = taskId;
     this.nibuxRunning = true;
@@ -559,7 +579,6 @@ export class StudioState {
       },
     ];
     try {
-      const workingDir = this.activeProjectMemory?.rootPath;
       await runNibuxTask(
         {
           taskId,

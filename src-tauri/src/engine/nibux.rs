@@ -101,6 +101,22 @@ impl NibuxManager {
         Ok(args)
     }
 
+    pub fn resolve_working_dir(working_dir: Option<&str>) -> Result<PathBuf, String> {
+        let raw = working_dir
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| {
+                "A project directory is required before running a Code task.".to_owned()
+            })?;
+        let path = PathBuf::from(raw);
+        if !path.is_dir() {
+            return Err(format!(
+                "The selected project directory does not exist or is not a directory: {raw}"
+            ));
+        }
+        Ok(path)
+    }
+
     pub fn run_task(
         &self,
         req: NibuxRunRequest,
@@ -117,12 +133,8 @@ impl NibuxManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        if let Some(dir) = req.working_dir.as_deref().filter(|d| !d.trim().is_empty()) {
-            let path = PathBuf::from(dir);
-            if path.is_dir() {
-                cmd.current_dir(path);
-            }
-        }
+        let dir = Self::resolve_working_dir(req.working_dir.as_deref())?;
+        cmd.current_dir(dir);
 
         #[cfg(windows)]
         {
@@ -248,6 +260,20 @@ mod tests {
                 "--approve",
                 "default",
             ]
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_non_directory_working_dir() {
+        assert!(NibuxManager::resolve_working_dir(None).is_err());
+        assert!(NibuxManager::resolve_working_dir(Some("   ")).is_err());
+        assert!(
+            NibuxManager::resolve_working_dir(Some("/nonexistent-neurobrix-project-dir")).is_err()
+        );
+        let temp = std::env::temp_dir();
+        assert_eq!(
+            NibuxManager::resolve_working_dir(temp.to_str()).expect("temp dir exists"),
+            temp
         );
     }
 }
