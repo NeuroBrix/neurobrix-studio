@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { CatalogModel } from "#lib/services/studio.js";
 import { studio } from "./studio.svelte.js";
 
@@ -15,7 +15,45 @@ const SAMPLE_MODEL: CatalogModel = {
   conversational: true,
 };
 
+const SECOND_MODEL: CatalogModel = {
+  ...SAMPLE_MODEL,
+  slug: "Qwen2.5-Coder-7B-Instruct",
+  name: "Qwen 2.5 Coder 7B",
+  org: "Qwen",
+  fileSizeBytes: Math.round(14.5 * 1024 * 1024 * 1024),
+};
+
 describe("StudioStore start-on-send confirmation", () => {
+  test("selecting an installed model only updates selectedModel and never auto-starts serving", async () => {
+    studio.selectedModel = null;
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    studio.serveStarting = false;
+    studio.pendingStartConfirm = null;
+    studio.inferenceError = "Previous error";
+
+    const ensureServingSpy = vi.spyOn(studio, "ensureServing");
+    try {
+      studio.selectModel(SECOND_MODEL);
+
+      expect(studio.selectedModel).toEqual(SECOND_MODEL);
+      expect(studio.inferenceError).toBeNull();
+      expect(studio.serveStarting).toBe(false);
+      expect(studio.serveStatus).toEqual({ state: "stopped", port: 8765 });
+      expect(ensureServingSpy).not.toHaveBeenCalled();
+
+      // Sending a prompt afterwards still asks for explicit confirmation.
+      await studio.sendPrompt("Write a unit test");
+      expect(studio.pendingStartConfirm).toEqual({
+        model: SECOND_MODEL,
+        prompt: "Write a unit test",
+      });
+      expect(ensureServingSpy).not.toHaveBeenCalled();
+    } finally {
+      ensureServingSpy.mockRestore();
+      studio.cancelPendingStart();
+    }
+  });
+
   test("sending with an idle engine asks for confirmation instead of starting silently", async () => {
     studio.selectedModel = SAMPLE_MODEL;
     studio.serveStatus = { state: "stopped", port: 8765 };

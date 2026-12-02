@@ -39,7 +39,7 @@
 
   function handleSelect(model: CatalogModel): void {
     closeMenu();
-    void studio.selectModel(model);
+    studio.selectModel(model);
   }
 
   function handleKeydown(event: KeyboardEvent): void {

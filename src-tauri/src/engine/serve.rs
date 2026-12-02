@@ -134,6 +134,7 @@ struct ServeState {
 }
 
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Ask an owned `neurobrix serve` process to exit cleanly (SIGTERM on Unix so
 /// its cleanup handler removes `daemon.sock` and `daemon.pid`), escalating to
@@ -733,7 +734,7 @@ impl ServeManager {
         ServeStatus::Stopped { port }
     }
 
-    /// Permanently mark shutdown and terminate any Studio-owned daemon.
+    /// Permanently mark shutdown and gracefully terminate any Studio-owned daemon.
     pub fn stop_owned_sync(&self) {
         let daemon = {
             let mut guard = self.state.lock().expect("serve manager lock");
@@ -741,8 +742,7 @@ impl ServeManager {
             guard.owned.take()
         };
         if let Some(mut daemon) = daemon {
-            let _ = daemon.child.kill();
-            let _ = daemon.child.wait();
+            terminate_gracefully(&mut daemon.child, SHUTDOWN_GRACEFUL_STOP_TIMEOUT);
         }
     }
 }
@@ -1217,6 +1217,57 @@ mod tests {
         assert!(
             !tmp.exists(),
             "graceful SIGTERM stop must let the daemon remove its instance files"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_owned_sync_sends_sigterm_so_daemon_cleans_instance_files() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nbx_studio_sync_graceful_stop_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg(r#"f="$1"; trap 'rm -f "$f"; exit 0' TERM; touch "$f"; while true; do sleep 0.05; done"#)
+            .arg("_")
+            .arg(&tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sh trap test child");
+        let pid = child.id();
+
+        let manager = ServeManager::new();
+        manager
+            .register_owned_child(child, "test-model".into(), 18766)
+            .expect("register owned child");
+
+        // Wait until the child has created the sentinel file (simulating daemon.sock/daemon.pid).
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while !tmp.exists() && Instant::now() < wait_deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            tmp.exists(),
+            "sentinel file must exist before stop_owned_sync"
+        );
+
+        manager.stop_owned_sync();
+        assert!(
+            !tmp.exists(),
+            "stop_owned_sync must send SIGTERM so the daemon removes its instance files"
+        );
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "owned serve child (PID {pid}) outlived stop_owned_sync"
         );
     }
 }
