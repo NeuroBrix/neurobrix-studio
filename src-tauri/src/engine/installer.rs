@@ -776,14 +776,17 @@ mod tests {
         );
     }
 
-    fn scratch_env(tag: &str) -> PathBuf {
+    /// A real scratch environment in `platform`'s layout: the layout of the
+    /// code path under test (`execute` reads the host's; `execute_then_setup`
+    /// the one it is given).
+    fn scratch_env(tag: &str, platform: Platform) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "nbx-installer-{tag}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let python = managed_python(Platform::Linux, &dir);
+        let python = managed_python(platform, &dir);
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(&python, b"").unwrap();
         dir
@@ -791,7 +794,7 @@ mod tests {
 
     #[test]
     fn a_redirected_install_is_not_reported_as_success() {
-        let env_dir = scratch_env("redirect");
+        let env_dir = scratch_env("redirect", Platform::current());
         let runner = Recorder {
             calls: Mutex::new(Vec::new()),
             exit: 0,
@@ -811,7 +814,7 @@ mod tests {
 
     #[test]
     fn an_environment_without_pip_is_recreated_not_reused() {
-        let env_dir = scratch_env("incomplete");
+        let env_dir = scratch_env("incomplete", Platform::Linux);
         let runner = Recorder {
             calls: Mutex::new(Vec::new()),
             exit: 1,
