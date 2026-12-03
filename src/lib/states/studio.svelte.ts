@@ -1,4 +1,5 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
+import { getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
   type AuthStatus,
   type CatalogModel,
@@ -45,6 +46,13 @@ import {
   upgradeEngine,
   writeProjectInstructions,
 } from "#lib/services/studio.js";
+import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.js";
+
+/** The start-up engine install/update, as the notice shows it. */
+export type EngineMaintenanceNotice =
+  | { phase: "installing" | "updating" | "deferred" }
+  | { phase: "done"; message: string }
+  | { phase: "failed"; message: string; diagnostics?: string };
 
 export interface NibuxLogLine {
   id: string;
@@ -138,6 +146,9 @@ export class StudioState {
   // Release & Updater
   releaseCheck = $state.raw<ReleaseCheck | null>(null);
   upgrading = $state(false);
+  engineMaintenance = $state.raw<EngineMaintenanceNotice | null>(null);
+  private upgradePromise: Promise<void> | null = null;
+  private maintenanceDeferred = false;
   upgradeOutcome = $state.raw<UpgradeOutcome | null>(null);
 
   // nibux (Code tab)
@@ -172,6 +183,8 @@ export class StudioState {
       this.refreshProjects(),
       this.refreshNibuxStatus(),
     ]);
+    // In the background: the window stays usable while the engine installs.
+    void this.maintainEngine();
   }
 
   async refreshAuthStatus(): Promise<void> {
@@ -270,6 +283,8 @@ export class StudioState {
   }
 
   async ensureServing(model: CatalogModel): Promise<void> {
+    // Never start a model on an engine that is being installed or replaced.
+    if (this.upgradePromise) await this.upgradePromise;
     while (this.servePromise) {
       await this.servePromise;
       if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
@@ -329,6 +344,9 @@ export class StudioState {
       }
     } catch (err: unknown) {
       this.inferenceError = err instanceof Error ? err.message : String(err);
+    }
+    if (this.maintenanceDeferred && !this.isServing) {
+      void this.maintainEngine();
     }
   }
 
@@ -706,26 +724,83 @@ export class StudioState {
     this.releaseCheck = await checkEngineRelease(currentVersion);
   }
 
+  get isServing(): boolean {
+    return (
+      this.serveStarting ||
+      this.serveStatus.state === "running_owned" ||
+      this.serveStatus.state === "running_external"
+    );
+  }
+
+  /**
+   * Start-up engine maintenance: install the engine when it is missing and
+   * update it when a newer one is published, with a visible notice and its
+   * outcome. Never while a model is serving: it waits until the model stops.
+   */
+  async maintainEngine(): Promise<void> {
+    if (!this.settings.autoCheckUpdates || this.upgrading) return;
+    const availability = await getEngineAvailability();
+    const version = installedEngineVersion(availability);
+    let updateAvailable = false;
+    if (version !== null) {
+      await this.checkUpdates(version);
+      updateAvailable = this.releaseCheck?.updateAvailable === true;
+    }
+    const action = decideMaintenance({ availability, updateAvailable, serving: this.isServing });
+    if (action === "none") {
+      this.maintenanceDeferred = false;
+      return;
+    }
+    if (action === "defer") {
+      this.maintenanceDeferred = true;
+      this.engineMaintenance = { phase: "deferred" };
+      return;
+    }
+    this.maintenanceDeferred = false;
+    this.engineMaintenance = { phase: action === "install" ? "installing" : "updating" };
+    await this.runEngineUpgrade();
+    const outcome = this.upgradeOutcome;
+    this.engineMaintenance = outcome?.success
+      ? { phase: "done", message: outcome.message }
+      : {
+          phase: "failed",
+          message: outcome?.message ?? "The engine could not be installed or updated.",
+          diagnostics: outcome?.diagnostics,
+        };
+    if (outcome?.success && version !== null) {
+      await this.checkUpdates(installedEngineVersion(await getEngineAvailability()));
+    }
+  }
+
+  dismissEngineMaintenance(): void {
+    this.engineMaintenance = null;
+  }
+
   async runEngineUpgrade(): Promise<void> {
-    if (this.upgrading) return;
+    if (this.upgradePromise) return this.upgradePromise;
     this.upgrading = true;
     this.upgradeOutcome = null;
-    try {
-      this.upgradeOutcome = await upgradeEngine();
-      if (this.upgradeOutcome.success) {
-        // A fresh install stores the engine path on the native side: take it
-        // over so a later save from Settings cannot write the old value back.
-        const persisted = await loadSettings();
-        if (persisted.engineExecutablePath !== this.settings.engineExecutablePath) {
-          this.settings = {
-            ...this.settings,
-            engineExecutablePath: persisted.engineExecutablePath,
-          };
+    const run = (async () => {
+      try {
+        this.upgradeOutcome = await upgradeEngine();
+        if (this.upgradeOutcome.success) {
+          // A fresh install stores the engine path on the native side: take it
+          // over so a later save from Settings cannot write the old value back.
+          const persisted = await loadSettings();
+          if (persisted.engineExecutablePath !== this.settings.engineExecutablePath) {
+            this.settings = {
+              ...this.settings,
+              engineExecutablePath: persisted.engineExecutablePath,
+            };
+          }
         }
+      } finally {
+        this.upgrading = false;
+        this.upgradePromise = null;
       }
-    } finally {
-      this.upgrading = false;
-    }
+    })();
+    this.upgradePromise = run;
+    return run;
   }
 
   async launchNibux(prompt: string): Promise<void> {

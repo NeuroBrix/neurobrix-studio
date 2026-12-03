@@ -50,9 +50,11 @@ const UV_UPGRADE_ARGS: &[&str] = &["--upgrade", ENGINE_PACKAGE];
 pub enum InstallPlan {
     /// The engine lives in a Python environment with pip: upgrade it there.
     PipUpgrade { python: PathBuf },
-    /// The engine was installed as a uv tool: `uv tool upgrade`.
+    /// The engine was installed as a uv tool: `uv tool upgrade`, which
+    /// upgrades every package of the tool environment.
     UvToolUpgrade,
-    /// The engine was installed with pipx: `pipx upgrade`.
+    /// The engine was installed with pipx: `pipx upgrade` with pip's eager
+    /// strategy, so the engine's libraries reach their latest too.
     PipxUpgrade,
     /// No engine: create Studio's environment and install into it.
     ManagedInstall { env_dir: PathBuf },
@@ -181,7 +183,11 @@ pub fn execute(
             Some(pipx) => done(run_step(
                 runner,
                 &pipx,
-                &["upgrade", ENGINE_PACKAGE],
+                &[
+                    "upgrade",
+                    "--pip-args=--upgrade-strategy eager",
+                    ENGINE_PACKAGE,
+                ],
                 "NeuroBrix engine updated to the latest version (pipx).",
                 "pipx could not update the engine.",
             )),
@@ -517,6 +523,26 @@ mod tests {
         assert!(!result.outcome.success);
         assert_eq!(result.outcome.diagnostics.as_deref(), Some("boom"));
         assert!(result.new_engine_path.is_none());
+    }
+
+    #[test]
+    fn pipx_and_uv_tool_upgrades_bring_the_libraries_up_too() {
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let tools = |name: &str| Some(PathBuf::from(format!("/bin/{name}")));
+        execute(InstallPlan::PipxUpgrade, &runner, &tools);
+        execute(InstallPlan::UvToolUpgrade, &runner, &tools);
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(
+            calls[0].1.join(" "),
+            format!("upgrade --pip-args=--upgrade-strategy eager {ENGINE_PACKAGE}")
+        );
+        assert_eq!(
+            calls[1].1.join(" "),
+            format!("tool upgrade {ENGINE_PACKAGE}")
+        );
     }
 
     #[test]

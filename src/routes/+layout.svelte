@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EngineMaintenanceNotice from "#lib/components/engine-maintenance-notice.svelte";
   import "./layout.css";
   import { Loader2, Lock, LogIn, LogOut, UserPlus } from "@lucide/svelte";
   import { onMount, type Snippet } from "svelte";
@@ -153,6 +154,13 @@
   </header>
 
   <main id="main-content" tabindex="-1" class="flex min-w-0 flex-col space-y-6 p-6 md:p-8">
+    {#if studio.engineMaintenance}
+      <EngineMaintenanceNotice
+        notice={studio.engineMaintenance}
+        dismiss={() => studio.dismissEngineMaintenance()}
+      />
+    {/if}
+
     {#if titleError}
       <p role="alert" class="rounded-md border border-destructive p-3 text-sm">
         The window title could not be updated. Reopen Studio to try again.
