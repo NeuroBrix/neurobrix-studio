@@ -36,6 +36,8 @@ export const es: Messages = {
     downloadAsset: "Descargar",
     reasoningLabel: "Razonamiento",
     compactionNote: "Los mensajes anteriores se resumieron para que la conversación continúe.",
+    cutAtContextEnd: "Esta respuesta se detuvo al final del contexto.",
+    engineNoteLabel: "Una nota del motor",
     statelessNotice: "Modo de generación sin contexto — los pesos permanecen calientes en memoria.",
     mediaPending: "Generando contenido multimedia en tu hardware local…",
     codeAgentBanner: "Agente de código en segundo plano impulsado por nibux (NBX Code).",

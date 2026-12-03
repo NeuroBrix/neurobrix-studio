@@ -36,6 +36,8 @@ export const en: Messages = {
     downloadAsset: "Download",
     reasoningLabel: "Reasoning",
     compactionNote: "Earlier messages were summarised to keep the conversation going.",
+    cutAtContextEnd: "This answer stopped at the end of the context.",
+    engineNoteLabel: "A note from the engine",
     statelessNotice: "Stateless generation mode — model weights remain warm in memory.",
     mediaPending: "Generating media on local hardware…",
     codeAgentBanner: "Background coding agent powered by nibux (NBX Code).",

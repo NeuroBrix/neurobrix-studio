@@ -673,6 +673,12 @@ export class StudioState {
                     }
                   : m,
               );
+            } else if (ev.event === "note" || ev.event === "finish") {
+              const fact =
+                ev.event === "note" ? { engineNote: ev.text } : { finishReason: ev.reason };
+              this.messages = this.messages.map((m) =>
+                m.id === assistantId ? { ...m, ...fact } : m,
+              );
             } else if (ev.event === "compaction" && capturedModel.conversational) {
               const { event: _event, ...compaction } = ev;
               try {

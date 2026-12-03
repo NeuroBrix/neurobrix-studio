@@ -165,6 +165,10 @@ export interface StoredMessage {
   createdAt: number;
   /** On the first message the engine kept when it compacted: see `chat-history.ts`. */
   compaction?: Compaction;
+  /** On an answer: the engine's informational note on its reply (`X-NeuroBrix-Note`). */
+  engineNote?: string;
+  /** On an answer: why it ended, as the engine said (`length`: cut at its bound or the context end). */
+  finishReason?: string;
 }
 
 export interface ConversationRecord {
@@ -228,6 +232,14 @@ export const streamEventSchema = v.variant("event", [
     messages: v.array(
       v.object({ role: v.picklist(["user", "assistant", "system"]), content: v.string() }),
     ),
+  }),
+  v.object({
+    event: v.literal("note"),
+    text: v.string(),
+  }),
+  v.object({
+    event: v.literal("finish"),
+    reason: v.string(),
   }),
   v.object({
     event: v.literal("done"),

@@ -57,6 +57,8 @@ export interface Messages {
     downloadAsset: string;
     reasoningLabel: string;
     compactionNote: string;
+    cutAtContextEnd: string;
+    engineNoteLabel: string;
     statelessNotice: string;
     mediaPending: string;
     codeAgentBanner: string;

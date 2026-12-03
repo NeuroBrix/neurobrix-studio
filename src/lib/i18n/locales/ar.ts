@@ -36,6 +36,8 @@ export const ar: Messages = {
     downloadAsset: "تنزيل",
     reasoningLabel: "التفكير",
     compactionNote: "تم تلخيص الرسائل السابقة لمواصلة المحادثة.",
+    cutAtContextEnd: "توقفت هذه الإجابة عند نهاية السياق.",
+    engineNoteLabel: "ملاحظة من المحرك",
     statelessNotice: "وضع التوليد المباشر — تبقى أوزان النموذج جاهزة في الذاكرة.",
     mediaPending: "جارٍ توليد الوسائط على جهازك المحلي…",
     codeAgentBanner: "وكيل برمجة يعمل في الخلفية بواسطة nibux (NBX Code).",
