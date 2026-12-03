@@ -51,7 +51,7 @@ describe("StudioStore engine install", () => {
   });
 
   test("a managed install whose setup failed: the saved engine path and the cleared setup record are taken over", async () => {
-    // qa 1595 B1: the native side saves the new managed engine path and clears engineSetupCompletedAt when setup
+    // The native side saves the new managed engine path and clears engineSetupCompletedAt when setup
     // fails after a successful managed install; the UI must take both, or a later Settings save writes the old ones back
     studio.settings = {
       ...DEFAULT_SETTINGS,
