@@ -31,6 +31,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 futures-util = "0.3"
 base64 = "0.22"
 sha2 = "0.10"
+# uv's release archive, unpacked in process (no tar or unzip of the machine)
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rand = "0.8"
 # Already in the lockfile via Tauri; the direct dependency brings the serving
 # transport, HTTP streaming, and owned-child lifecycle primitives.

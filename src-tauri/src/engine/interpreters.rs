@@ -51,6 +51,53 @@ impl Platform {
         }
     }
 
+    /// The separator inside one path (`\\` on Windows). Every path Studio builds
+    /// for a platform is joined here, so it follows the TARGET platform, never
+    /// the host Studio was compiled on (a Windows test of a macOS layout, or the
+    /// reverse, sees the same paths a user's machine would).
+    fn dir_separator(self) -> char {
+        if self == Platform::Windows {
+            '\\'
+        } else {
+            '/'
+        }
+    }
+
+    /// `base` followed by `parts`, joined with this platform's separator.
+    pub fn join(self, base: &Path, parts: &[&str]) -> PathBuf {
+        let mut out = base.to_string_lossy().into_owned();
+        for part in parts {
+            if !out.is_empty() && !out.ends_with(['/', '\\']) {
+                out.push(self.dir_separator());
+            }
+            out.push_str(part);
+        }
+        PathBuf::from(out)
+    }
+
+    /// A program's file name on this platform (`<stem>.exe` on Windows).
+    pub fn program(self, stem: &str) -> String {
+        if self == Platform::Windows {
+            format!("{stem}.exe")
+        } else {
+            stem.to_string()
+        }
+    }
+
+    /// The scripts folder of a virtual environment (`Scripts` on Windows).
+    fn env_scripts(self) -> &'static str {
+        if self == Platform::Windows {
+            "Scripts"
+        } else {
+            "bin"
+        }
+    }
+
+    /// A program inside the virtual environment `env_dir`.
+    pub fn env_program(self, env_dir: &Path, stem: &str) -> PathBuf {
+        self.join(env_dir, &[self.env_scripts(), &self.program(stem)])
+    }
+
     fn path_separator(self) -> char {
         if self == Platform::Windows {
             ';'
@@ -296,7 +343,7 @@ fn install_folders(platform: Platform, machine: &dyn Machine) -> Vec<PathBuf> {
             .collect();
         entries.sort();
         for entry in entries {
-            dirs.push(tail.iter().fold(entry, |p, part| p.join(part)));
+            dirs.push(platform.join(&entry, tail));
         }
     };
     match platform {
@@ -304,14 +351,23 @@ fn install_folders(platform: Platform, machine: &dyn Machine) -> Vec<PathBuf> {
             let local = var("LOCALAPPDATA");
             each(
                 &mut dirs,
-                local.as_ref().map(|l| l.join("Programs").join("Python")),
+                local
+                    .as_ref()
+                    .map(|l| platform.join(l, &["Programs", "Python"])),
                 "Python",
+                &[],
+            );
+            // the Python install manager (`py install`): `%LOCALAPPDATA%\\Python\\pythoncore-3.N-64`
+            each(
+                &mut dirs,
+                local.as_ref().map(|l| platform.join(l, &["Python"])),
+                "pythoncore-",
                 &[],
             );
             each(&mut dirs, var("ProgramFiles"), "Python", &[]);
             each(
                 &mut dirs,
-                var("APPDATA").map(|a| a.join("uv").join("python")),
+                var("APPDATA").map(|a| platform.join(&a, &["uv", "python"])),
                 "",
                 &[],
             );
@@ -320,13 +376,13 @@ fn install_folders(platform: Platform, machine: &dyn Machine) -> Vec<PathBuf> {
             each(
                 &mut dirs,
                 home.as_ref()
-                    .map(|h| h.join(".pyenv").join("pyenv-win").join("versions")),
+                    .map(|h| platform.join(h, &[".pyenv", "pyenv-win", "versions"])),
                 "",
                 &[],
             );
             for conda in ["miniconda3", "anaconda3", "miniforge3"] {
                 if let Some(h) = &home {
-                    dirs.push(h.join(conda));
+                    dirs.push(platform.join(h, &[conda]));
                 }
             }
         }
@@ -383,32 +439,36 @@ fn install_folders(platform: Platform, machine: &dyn Machine) -> Vec<PathBuf> {
 }
 
 /// The interpreters the Windows `py` launcher has registered (`py -0p`).
+///
+/// The launcher is looked for on PATH, in `%SystemRoot%` (python.org's
+/// all-users install), in the per-user launcher folder, and as the Python
+/// install manager's app execution alias (`WindowsApps\py.exe`). Such an alias
+/// is a reparse point that no file test sees, so every candidate is RUN, in
+/// that order, and the first that answers is used.
 fn py_launcher_paths(machine: &dyn Machine, runner: &dyn ProcessRunner) -> Vec<PathBuf> {
-    let mut launchers: Vec<PathBuf> = split_path(Platform::Windows, machine.var("PATH").as_deref())
+    let w = Platform::Windows;
+    let mut launchers: Vec<PathBuf> = split_path(w, machine.var("PATH").as_deref())
         .into_iter()
-        .map(|dir| dir.join("py.exe"))
+        .map(|dir| w.join(&dir, &["py.exe"]))
         .collect();
     if let Some(root) = machine.var("SystemRoot") {
-        launchers.push(PathBuf::from(root).join("py.exe"));
+        launchers.push(w.join(Path::new(&root), &["py.exe"]));
     }
     if let Some(local) = machine.var("LOCALAPPDATA") {
-        launchers.push(
-            PathBuf::from(local)
-                .join("Programs")
-                .join("Python")
-                .join("Launcher")
-                .join("py.exe"),
-        );
+        let local = PathBuf::from(local);
+        launchers.push(w.join(&local, &["Programs", "Python", "Launcher", "py.exe"]));
+        launchers.push(w.join(&local, &["Microsoft", "WindowsApps", "py.exe"]));
     }
-    let Some(launcher) = launchers.into_iter().find(|p| machine.is_file(p)) else {
-        return Vec::new();
-    };
-    match runner.run(&launcher, &["-0p"], &[], PROBE_TIMEOUT) {
-        Ok(out) if out.exit_code == Some(0) => {
-            out.stdout.lines().filter_map(py_launcher_line).collect()
+    let mut seen = std::collections::BTreeSet::new();
+    launchers.retain(|p| seen.insert(p.to_string_lossy().to_ascii_lowercase()));
+    for launcher in launchers {
+        if let Ok(out) = runner.run(&launcher, &["-0p"], &[], PROBE_TIMEOUT) {
+            if out.exit_code == Some(0) {
+                return out.stdout.lines().filter_map(py_launcher_line).collect();
+            }
         }
-        _ => Vec::new(),
     }
+    Vec::new()
 }
 
 /// The interpreter path of one `py -0p` line (` -V:3.13 *   C:\Program Files\Python313\python.exe`).
@@ -428,6 +488,12 @@ pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Mutex;
 
+    /// A path with `\\` read as `/`: the fakes read both separators, as Windows
+    /// does, so a test of one platform's layout runs the same on every host.
+    pub fn norm(path: &Path) -> PathBuf {
+        PathBuf::from(path.to_string_lossy().replace('\\', "/"))
+    }
+
     /// A file system of named files and links, and a variable table.
     #[derive(Default)]
     pub struct FakeMachine {
@@ -439,7 +505,7 @@ pub(crate) mod tests {
     impl FakeMachine {
         pub fn with_files(files: &[&str]) -> Self {
             Self {
-                files: files.iter().map(PathBuf::from).collect(),
+                files: files.iter().map(|f| norm(Path::new(f))).collect(),
                 ..Default::default()
             }
         }
@@ -448,8 +514,9 @@ pub(crate) mod tests {
             self
         }
         pub fn link(mut self, from: &str, to: &str) -> Self {
-            self.files.insert(PathBuf::from(from));
-            self.links.insert(PathBuf::from(from), PathBuf::from(to));
+            self.files.insert(norm(Path::new(from)));
+            self.links
+                .insert(norm(Path::new(from)), norm(Path::new(to)));
             self
         }
     }
@@ -459,6 +526,8 @@ pub(crate) mod tests {
             self.vars.get(name).cloned()
         }
         fn read_dir(&self, dir: &Path) -> Vec<PathBuf> {
+            let dir = norm(dir);
+            let dir = dir.as_path();
             let mut out: BTreeSet<PathBuf> = BTreeSet::new();
             for file in &self.files {
                 let mut cur = file.as_path();
@@ -473,11 +542,11 @@ pub(crate) mod tests {
             out.into_iter().collect()
         }
         fn is_file(&self, path: &Path) -> bool {
-            self.files.contains(path)
+            self.files.contains(&norm(path))
         }
         fn canonical(&self, path: &Path) -> PathBuf {
             self.links
-                .get(path)
+                .get(&norm(path))
                 .cloned()
                 .unwrap_or_else(|| path.to_path_buf())
         }
@@ -492,7 +561,10 @@ pub(crate) mod tests {
 
     impl FakeRunner {
         pub fn answer(mut self, program: &str, code: i32, stdout: &str) -> Self {
-            self.answers.insert(program.into(), (code, stdout.into()));
+            self.answers.insert(
+                norm(Path::new(program)).to_string_lossy().into_owned(),
+                (code, stdout.into()),
+            );
             self
         }
         pub fn version(self, program: &str, version: &str) -> Self {
@@ -512,7 +584,10 @@ pub(crate) mod tests {
                 program.to_path_buf(),
                 args.iter().map(|a| a.to_string()).collect(),
             ));
-            match self.answers.get(&program.to_string_lossy().into_owned()) {
+            match self
+                .answers
+                .get(&norm(program).to_string_lossy().into_owned())
+            {
                 Some((code, stdout)) => Ok(ProcessOutcome {
                     exit_code: Some(*code),
                     stdout: stdout.clone(),
@@ -712,6 +787,43 @@ pub(crate) mod tests {
         assert!(is_python_name(Platform::Windows, "Python3.EXE"));
         assert!(!is_python_name(Platform::Windows, "python"));
         assert!(!is_python_name(Platform::Windows, "pythonw.exe"));
+    }
+
+    /// The REAL launcher on a Windows machine (the CI's windows runners):
+    /// when `py` is there, `py -0p` is run and parsed, and every interpreter it
+    /// names is found by discovery as a file that answers its version.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_py_launcher_is_run_and_read_on_windows() {
+        use crate::engine::process::SystemProcessRunner;
+        let Ok(py) = which::which("py") else {
+            eprintln!("no py launcher on this Windows machine: nothing to prove");
+            return;
+        };
+        let listed = SystemProcessRunner
+            .run(&py, &["-0p"], &[], PROBE_TIMEOUT)
+            .expect("py -0p runs");
+        let paths = py_launcher_paths(&SystemMachine, &SystemProcessRunner);
+        assert!(
+            !paths.is_empty(),
+            "py -0p listed:\n{}\nbut no interpreter path was read from it",
+            listed.stdout
+        );
+        assert!(paths.iter().all(|p| p.is_file()), "{paths:?}");
+        let found = discover(
+            Platform::Windows,
+            &SystemMachine,
+            &SystemProcessRunner,
+            Path::new("C:/no-engine-env"),
+        );
+        assert!(
+            found.usable.iter().any(|i| i.source == Source::PyLauncher
+                || paths
+                    .iter()
+                    .any(|p| SystemMachine.canonical(p) == SystemMachine.canonical(&i.path))),
+            "{paths:?} / {:?}",
+            found.usable
+        );
     }
 
     #[test]

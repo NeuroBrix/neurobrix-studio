@@ -25,6 +25,7 @@ use std::time::Duration;
 use super::interpreters::{Machine, Platform};
 use super::managed_env;
 use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
+use super::uv_provision::Download;
 use super::DIAGNOSTIC_LIMIT;
 
 /// The package Studio installs and keeps current.
@@ -155,32 +156,25 @@ pub fn plan(
 
 /// The interpreter of the environment whose scripts directory is `bin_dir`.
 fn env_python(bin_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &["python.exe"]
+    let platform = Platform::current();
+    let stems: &[&str] = if platform == Platform::Windows {
+        &["python"]
     } else {
         &["python3", "python"]
     };
-    candidates
+    stems
         .iter()
-        .map(|name| bin_dir.join(name))
+        .map(|stem| platform.join(bin_dir, &[&platform.program(stem)]))
         .find(|path| exists(path))
 }
 
-/// Paths inside Studio's managed environment.
-pub fn managed_engine_executable(env_dir: &Path) -> PathBuf {
-    if cfg!(windows) {
-        env_dir.join("Scripts").join("neurobrix.exe")
-    } else {
-        env_dir.join("bin").join("neurobrix")
-    }
+/// Paths inside Studio's managed environment, in `platform`'s layout.
+pub fn managed_engine_executable(platform: Platform, env_dir: &Path) -> PathBuf {
+    platform.env_program(env_dir, "neurobrix")
 }
 
-pub(crate) fn managed_python(env_dir: &Path) -> PathBuf {
-    if cfg!(windows) {
-        env_dir.join("Scripts").join("python.exe")
-    } else {
-        env_dir.join("bin").join("python")
-    }
+pub(crate) fn managed_python(platform: Platform, env_dir: &Path) -> PathBuf {
+    platform.env_program(env_dir, "python")
 }
 
 /// Carry out `plan`. `find_tool` resolves a program on PATH (`which`).
@@ -222,7 +216,7 @@ pub fn execute(
                 None,
             )),
         },
-        InstallPlan::ManagedInstall { env_dir } => upgrade_managed_env(runner, &env_dir).unwrap_or_else(|| {
+        InstallPlan::ManagedInstall { env_dir } => upgrade_managed_env(runner, &env_dir, Platform::current()).unwrap_or_else(|| {
             done(fail(
                 "Studio's engine environment is missing or incomplete; it is built with the engine's setup.",
                 None,
@@ -285,8 +279,12 @@ pub(crate) fn pip_is_usable(runner: &dyn ProcessRunner, python: &Path) -> bool {
 /// environment is complete (an interpreter with a usable pip); `None` when it
 /// must be built (missing, or its pip bootstrap failed: it is recreated, not
 /// reused).
-fn upgrade_managed_env(runner: &dyn ProcessRunner, env_dir: &Path) -> Option<Executed> {
-    let python = managed_python(env_dir);
+fn upgrade_managed_env(
+    runner: &dyn ProcessRunner,
+    env_dir: &Path,
+    platform: Platform,
+) -> Option<Executed> {
+    let python = managed_python(platform, env_dir);
     if !(python.is_file() && pip_is_usable(runner, &python)) {
         return None;
     }
@@ -300,7 +298,7 @@ fn upgrade_managed_env(runner: &dyn ProcessRunner, env_dir: &Path) -> Option<Exe
     if !installed.success {
         return Some(done(installed));
     }
-    let executable = managed_engine_executable(env_dir);
+    let executable = managed_engine_executable(platform, env_dir);
     if !executable.is_file() {
         // pip succeeded but put the engine elsewhere (PIP_TARGET, PIP_PREFIX,
         // PIP_USER or a pip.conf that redirects installs).
@@ -427,6 +425,15 @@ fn done(outcome: InstallOutcome) -> Executed {
     }
 }
 
+/// The machine Studio runs on, as the managed environment needs it: its
+/// files and variables, its platform's layout, and Studio's HTTP client.
+#[derive(Clone, Copy)]
+pub struct Host<'a> {
+    pub machine: &'a dyn Machine,
+    pub platform: Platform,
+    pub download: &'a dyn Download,
+}
+
 /// [`execute`], then — when the install or update succeeded — the engine's own
 /// `neurobrix setup -y`, run with the engine program Studio will use: the one a
 /// managed install just created, else `engine` (the located program the plan was
@@ -440,14 +447,18 @@ pub fn execute_then_setup(
     runner: &dyn ProcessRunner,
     find_tool: &dyn Fn(&str) -> Option<PathBuf>,
     on_step: &dyn Fn(Step),
-    machine: &dyn Machine,
-    platform: Platform,
+    host: &Host,
 ) -> Executed {
+    let Host {
+        machine,
+        platform,
+        download,
+    } = *host;
     if let InstallPlan::ManagedInstall { env_dir } = &plan {
         // a complete environment is updated and set up in place; one that is
         // missing, incomplete or whose setup fails is (re)built from the newest
         // Python the engine accepts
-        if let Some(updated) = upgrade_managed_env(runner, env_dir) {
+        if let Some(updated) = upgrade_managed_env(runner, env_dir, platform) {
             if !updated.outcome.success {
                 return updated;
             }
@@ -477,6 +488,7 @@ pub fn execute_then_setup(
                 machine,
                 runner,
                 find_tool,
+                download,
                 data_dir,
                 on_step,
             },
@@ -542,6 +554,7 @@ pub(crate) fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOu
 mod tests {
     use super::*;
     use crate::engine::interpreters::tests::FakeMachine;
+    use crate::engine::uv_provision::tests::NoDownload;
     use std::sync::Mutex;
 
     fn data() -> PathBuf {
@@ -749,8 +762,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(!result.outcome.success);
         assert!(
@@ -767,7 +783,7 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let python = managed_python(&dir);
+        let python = managed_python(Platform::Linux, &dir);
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(&python, b"").unwrap();
         dir
@@ -808,8 +824,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         // pip is probed in the existing environment, found unusable, and the
         // installer goes looking for a Python to rebuild it from.
@@ -886,8 +905,11 @@ mod tests {
             &runner,
             &|_| None,
             &|s| seen.lock().unwrap().push(s),
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(result.outcome.success, "{}", result.outcome.message);
         assert!(result.setup_completed);
@@ -913,8 +935,11 @@ mod tests {
                 &runner,
                 &|name| Some(PathBuf::from(format!("/usr/bin/{name}"))),
                 &|_| {},
-                &FakeMachine::default(),
-                Platform::Linux,
+                &Host {
+                    machine: &FakeMachine::default(),
+                    platform: Platform::Linux,
+                    download: &NoDownload,
+                },
             );
             assert!(
                 result.outcome.success && result.setup_completed,
@@ -937,8 +962,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(!result.outcome.success);
         assert!(!result.setup_completed);
@@ -1136,8 +1164,11 @@ mod tests {
             &runner,
             &|_| None,
             &|s| seen.lock().unwrap().push(s),
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(!result.outcome.success && !result.setup_completed);
         assert!(runner
@@ -1158,8 +1189,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(!result.outcome.success && !result.setup_completed);
         assert!(runner.calls.lock().unwrap().is_empty());
@@ -1182,8 +1216,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
-            &FakeMachine::default(),
-            Platform::Linux,
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
@@ -1193,10 +1230,13 @@ mod tests {
         );
         assert_eq!(
             result.new_engine_path.as_deref(),
-            Some(managed_engine_executable(&env_dir).as_path())
+            Some(managed_engine_executable(Platform::Linux, &env_dir).as_path())
         );
         let calls = runner.calls.lock().unwrap();
-        assert_eq!(calls.last().unwrap().0, managed_engine_executable(&env_dir));
+        assert_eq!(
+            calls.last().unwrap().0,
+            managed_engine_executable(Platform::Linux, &env_dir)
+        );
         assert_eq!(
             calls.last().unwrap().1,
             vec!["setup".to_owned(), "-y".to_owned()]

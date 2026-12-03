@@ -6,14 +6,20 @@
 //!   found, and the tools (process runner, machine view, uv provisioning).
 //! - Each interpreter, newest first, is tried as a whole: create the
 //!   environment, install the engine (pip enforces its `requires-python`),
-//!   ask the engine's own plan (`neurobrix setup --plan-only --json`: a
-//!   `refusal_reason` refuses it), run the engine's setup. The first that passes
-//!   every step is kept. Once an engine has installed, its `requires-python` is
-//!   read from its metadata and interpreters outside it are refused without a
-//!   new environment.
-//! - When none passes: the CPython versions uv can install, newest first,
-//!   except a minor version the engine's plan or setup already refused, each
-//!   installed into Studio's data folder and tried the same way.
+//!   ask the engine's own plan (`neurobrix setup --plan-only --json`), run the
+//!   engine's setup. The first that passes every step is kept. Once an engine
+//!   has installed, its `requires-python` is read from its metadata and
+//!   interpreters outside it are refused without a new environment.
+//! - The plan's refusal says what it is about (`refusal_scope`): `"python"`
+//!   (this Python; `covered_python` lists the `major.minor` versions that would
+//!   do) moves on to the next interpreter, skipping the uncovered ones without
+//!   building anything; `"machine"`, or no scope, STOPS at once with the
+//!   engine's own reason and remedy: no other Python can change the machine.
+//!   A failed setup stops the same way (its log says why).
+//! - When no installed interpreter passes and every refusal was about the
+//!   Python: the CPython versions uv can install, newest first, only those the
+//!   engine covers (or not yet refused, when it named no list), each installed
+//!   into Studio's data folder and tried the same way.
 //! - Output: [`Executed`] with the engine path and `setup_completed`; its
 //!   message says which Python is used, whether Studio installed it, and which
 //!   were not used; on failure, every interpreter found and why it was refused.
@@ -40,6 +46,8 @@ pub struct Tools<'a> {
     pub machine: &'a dyn Machine,
     pub runner: &'a dyn ProcessRunner,
     pub find_tool: &'a dyn Fn(&str) -> Option<PathBuf>,
+    /// Studio's own HTTP client (fetching uv needs no program of the machine).
+    pub download: &'a dyn uv_provision::Download,
     pub data_dir: &'a Path,
     pub on_step: &'a dyn Fn(Step),
 }
@@ -50,11 +58,74 @@ struct Refusal {
     reason: String,
 }
 
-/// Where a try stopped: an interpreter the engine's plan or setup refused
-/// marks its minor version as refused for the uv versions too.
+/// Where a try stopped.
 enum Stop {
+    /// This interpreter could not be used (environment, install): try the next.
     Before(String),
-    BySetup(String),
+    /// The engine's plan refused this Python (`refusal_scope: "python"`), with
+    /// the versions it covers when it named them.
+    Python {
+        reason: String,
+        covered: Option<Vec<(u32, u32)>>,
+    },
+    /// The engine refused the MACHINE (plan scope `"machine"` or none, or a
+    /// failed setup): no other Python can help.
+    Machine(String),
+}
+
+/// What one try leads to.
+enum Next {
+    Used(Executed),
+    TryAnother,
+    Halt(Executed),
+}
+
+/// What the tries so far tell about the next interpreter.
+#[derive(Default)]
+struct Known {
+    requires: Option<String>,
+    covered: Option<Vec<(u32, u32)>>,
+    refused_minors: Vec<(u32, u32)>,
+}
+
+impl Known {
+    /// Why `version` need not be tried, when the engine already said so.
+    fn skip(&self, version: (u32, u32, u32)) -> Option<String> {
+        let text = format!("{}.{}.{}", version.0, version.1, version.2);
+        if outside_requires(&text, self.requires.as_deref()) {
+            return Some(format!(
+                "the engine needs Python {} (its requires-python)",
+                self.requires.as_deref().unwrap_or_default()
+            ));
+        }
+        if let Some(covered) = &self.covered {
+            if !covered.contains(&(version.0, version.1)) {
+                return Some(format!(
+                    "the engine's setup plan covers Python {} only",
+                    covered_text(covered)
+                ));
+            }
+        }
+        self.refused_minors
+            .contains(&(version.0, version.1))
+            .then(|| {
+                format!(
+                    "the engine's setup plan refused Python {}.{}",
+                    version.0, version.1
+                )
+            })
+    }
+}
+
+fn covered_text(covered: &[(u32, u32)]) -> String {
+    if covered.is_empty() {
+        return "(none)".into();
+    }
+    covered
+        .iter()
+        .map(|(a, b)| format!("{a}.{b}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Build the environment (see the module contract).
@@ -68,19 +139,13 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
             reason: reason.clone(),
         })
         .collect();
-    let mut requires: Option<String> = None;
-    let mut refused_minors: Vec<(u32, u32)> = Vec::new();
+    let mut known = Known::default();
 
     for interpreter in &found.usable {
-        if let Some(executed) = attempt(
-            env_dir,
-            interpreter,
-            tools,
-            &mut requires,
-            &mut refused_minors,
-            &mut refusals,
-        ) {
-            return finish(executed, interpreter, &refusals);
+        match attempt(env_dir, interpreter, tools, &mut known, &mut refusals) {
+            Next::Used(executed) => return finish(executed, interpreter, &refusals),
+            Next::Halt(executed) => return executed,
+            Next::TryAnother => {}
         }
     }
 
@@ -88,7 +153,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
     let uv = match uv_provision::locate_or_fetch(
         tools.platform,
         tools.machine,
-        tools.runner,
+        tools.download,
         tools.find_tool,
         tools.data_dir,
     ) {
@@ -115,10 +180,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
         let Some(parts) = parse_version(&version) else {
             continue;
         };
-        if refused_minors.contains(&(parts.0, parts.1)) {
-            continue;
-        }
-        if outside_requires(&version, requires.as_deref()) {
+        if known.skip(parts).is_some() {
             continue;
         }
         let path = match uv_provision::install(tools.runner, &uv, tools.data_dir, &version) {
@@ -136,44 +198,53 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
             version: parts,
             source: Source::Provisioned,
         };
-        if let Some(executed) = attempt(
-            env_dir,
-            &interpreter,
-            tools,
-            &mut requires,
-            &mut refused_minors,
-            &mut refusals,
-        ) {
-            return finish(executed, &interpreter, &refusals);
+        match attempt(env_dir, &interpreter, tools, &mut known, &mut refusals) {
+            Next::Used(executed) => return finish(executed, &interpreter, &refusals),
+            Next::Halt(executed) => return executed,
+            Next::TryAnother => {}
         }
     }
     none_fits(&found.usable, &refusals)
 }
 
-/// Try one interpreter; on refusal, record why and return `None`.
+/// Try one interpreter (skipped at once when the engine already ruled its
+/// version out); record why it was not used.
 fn attempt(
     env_dir: &Path,
     interpreter: &Interpreter,
     tools: &Tools,
-    requires: &mut Option<String>,
-    refused_minors: &mut Vec<(u32, u32)>,
+    known: &mut Known,
     refusals: &mut Vec<Refusal>,
-) -> Option<Executed> {
-    match try_interpreter(env_dir, interpreter, tools, requires) {
-        Ok(executed) => Some(executed),
-        Err(stop) => {
-            let reason = match stop {
-                Stop::Before(reason) => reason,
-                Stop::BySetup(reason) => {
-                    refused_minors.push((interpreter.version.0, interpreter.version.1));
-                    reason
-                }
-            };
-            refusals.push(Refusal {
-                label: label(interpreter),
-                reason,
-            });
-            None
+) -> Next {
+    let refuse = |refusals: &mut Vec<Refusal>, reason: String| {
+        refusals.push(Refusal {
+            label: label(interpreter),
+            reason,
+        })
+    };
+    if let Some(reason) = known.skip(interpreter.version) {
+        refuse(refusals, reason);
+        return Next::TryAnother;
+    }
+    match try_interpreter(env_dir, interpreter, tools, &mut known.requires) {
+        Ok(executed) => Next::Used(executed),
+        Err(Stop::Before(reason)) => {
+            refuse(refusals, reason);
+            Next::TryAnother
+        }
+        Err(Stop::Python { reason, covered }) => {
+            known
+                .refused_minors
+                .push((interpreter.version.0, interpreter.version.1));
+            if covered.is_some() {
+                known.covered = covered;
+            }
+            refuse(refusals, reason);
+            Next::TryAnother
+        }
+        Err(Stop::Machine(reason)) => {
+            refuse(refusals, reason.clone());
+            Next::Halt(machine_refused(&reason, refusals))
         }
     }
 }
@@ -185,12 +256,6 @@ fn try_interpreter(
     requires: &mut Option<String>,
 ) -> Result<Executed, Stop> {
     let runner = tools.runner;
-    if outside_requires(&interpreter.version_text(), requires.as_deref()) {
-        return Err(Stop::Before(format!(
-            "the engine needs Python {} (its requires-python)",
-            requires.as_deref().unwrap_or_default()
-        )));
-    }
     let env_arg = env_dir.to_string_lossy().into_owned();
     let created = run_step(
         runner,
@@ -202,7 +267,7 @@ fn try_interpreter(
     if !created.success {
         return Err(Stop::Before(outcome_text(&created)));
     }
-    let python = managed_python(env_dir);
+    let python = managed_python(tools.platform, env_dir);
     let installed = run_step(
         runner,
         &python,
@@ -213,7 +278,7 @@ fn try_interpreter(
     if !installed.success {
         return Err(Stop::Before(outcome_text(&installed)));
     }
-    let executable = managed_engine_executable(env_dir);
+    let executable = managed_engine_executable(tools.platform, env_dir);
     if !tools.machine.is_file(&executable) {
         // pip succeeded but put the engine elsewhere (PIP_TARGET, PIP_PREFIX,
         // PIP_USER or a pip.conf that redirects installs).
@@ -227,14 +292,16 @@ fn try_interpreter(
         *requires = read_requires_python(runner, &python);
     }
     if let Some(refusal) = plan_refusal(runner, &executable) {
-        return Err(Stop::BySetup(format!(
-            "the engine's setup plan refuses it: {refusal}"
-        )));
+        let reason = format!("the engine's setup plan refuses it: {}", refusal.text);
+        return Err(match refusal.scope {
+            Scope::Python { covered } => Stop::Python { reason, covered },
+            Scope::Machine => Stop::Machine(reason),
+        });
     }
     (tools.on_step)(Step::Setup);
     let setup = run_setup(runner, &executable);
     if !setup.success {
-        return Err(Stop::BySetup(outcome_text(&setup)));
+        return Err(Stop::Machine(outcome_text(&setup)));
     }
     Ok(Executed {
         outcome: InstallOutcome {
@@ -264,9 +331,26 @@ fn read_requires_python(runner: &dyn ProcessRunner, python: &Path) -> Option<Str
     (out.exit_code == Some(0) && !spec.is_empty()).then(|| spec.to_string())
 }
 
-/// The engine plan's `refusal_reason` (with its `remedy`), when it gives one.
-/// A plan that cannot be read refuses nothing: the setup then speaks for itself.
-fn plan_refusal(runner: &dyn ProcessRunner, engine: &Path) -> Option<String> {
+/// What an engine plan's refusal is about (`refusal_scope`).
+#[derive(Debug, PartialEq)]
+enum Scope {
+    /// This Python; `covered_python` (`["3.12", "3.13"]`) when the plan names it.
+    Python { covered: Option<Vec<(u32, u32)>> },
+    /// The machine: `"machine"`, or no scope at all (an engine that does not
+    /// say is never taken to mean "another Python would do").
+    Machine,
+}
+
+#[derive(Debug, PartialEq)]
+struct PlanRefusal {
+    text: String,
+    scope: Scope,
+}
+
+/// The engine plan's `refusal_reason` (with its `remedy`) and its scope, when
+/// it refuses. A plan that cannot be read refuses nothing: the setup then
+/// speaks for itself.
+fn plan_refusal(runner: &dyn ProcessRunner, engine: &Path) -> Option<PlanRefusal> {
     let out = runner
         .run(
             engine,
@@ -275,7 +359,11 @@ fn plan_refusal(runner: &dyn ProcessRunner, engine: &Path) -> Option<String> {
             PROBE_TIMEOUT,
         )
         .ok()?;
-    let plan: serde_json::Value = serde_json::from_str(out.stdout.trim()).ok()?;
+    parse_plan_refusal(out.stdout.trim())
+}
+
+fn parse_plan_refusal(json: &str) -> Option<PlanRefusal> {
+    let plan: serde_json::Value = serde_json::from_str(json).ok()?;
     let reason = plan.get("refusal_reason")?.as_str()?.trim();
     if reason.is_empty() {
         return None;
@@ -285,10 +373,31 @@ fn plan_refusal(runner: &dyn ProcessRunner, engine: &Path) -> Option<String> {
         .and_then(|r| r.as_str())
         .map(str::trim)
         .filter(|r| !r.is_empty());
-    Some(match remedy {
+    let text = match remedy {
         Some(remedy) => format!("{reason} ({remedy})"),
         None => reason.to_string(),
-    })
+    };
+    let scope = match plan.get("refusal_scope").and_then(|s| s.as_str()) {
+        Some("python") => Scope::Python {
+            covered: plan
+                .get("covered_python")
+                .and_then(|c| c.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str())
+                        .filter_map(parse_minor)
+                        .collect()
+                }),
+        },
+        _ => Scope::Machine,
+    };
+    Some(PlanRefusal { text, scope })
+}
+
+/// `"3.13"` -> (3, 13).
+fn parse_minor(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
@@ -343,6 +452,19 @@ fn finish(mut executed: Executed, used: &Interpreter, refusals: &[Refusal]) -> E
     }
     executed.outcome.message = message;
     executed
+}
+
+/// The engine refused the machine itself: Studio stops and shows the
+/// engine's own words; trying other Pythons would change nothing.
+fn machine_refused(reason: &str, refusals: &[Refusal]) -> Executed {
+    Executed {
+        outcome: fail(
+            &format!("The NeuroBrix engine cannot run on this machine as it is: {reason}"),
+            Some(refusal_lines(refusals)).filter(|l| !l.is_empty()),
+        ),
+        new_engine_path: None,
+        setup_completed: false,
+    }
 }
 
 fn none_fits(usable: &[Interpreter], refusals: &[Refusal]) -> Executed {
@@ -448,12 +570,22 @@ mod tests {
         )
     }
 
-    /// An engine whose setup refuses Python 3.15 (no Metal wheels for it) and accepts the others.
+    /// The plan of an engine whose Apple GPU wheels cover Python 3.10-3.13 only.
+    const PLAN_UNCOVERED: &str = r#"{"refusal_reason": "The Apple GPU wheels of nbxtensor cover Python 3.10, 3.11, 3.12, 3.13; this Python is 3.15 (cp315).", "remedy": "Create the engine's environment with a covered Python (3.10, 3.11, 3.12, 3.13), then run neurobrix setup again.", "refusal_scope": "python", "covered_python": ["3.10", "3.11", "3.12", "3.13"]}"#;
+
+    /// An engine whose plan refuses Python 3.15 (scope python, the covered
+    /// versions named) and accepts the others.
     fn engine_script(current_minor: &'static Mutex<u32>) -> Script {
         let mut s = Script::new()
             .on(|p, a| a.len() > 2 && a[0] == "-m" && a[1] == "venv" && p.contains("python"), 0, "", "")
             .on(|p, a| p == ENV_PY && a.contains(&"install".to_string()), 0, "", "")
             .on(|p, a| p == ENV_PY && a[1].contains("Requires-Python"), 0, ">=3.10\n", "")
+            .on(
+                move |p, a| p == ENGINE && a.contains(&"--plan-only".to_string()) && *current_minor.lock().unwrap() == 15,
+                0,
+                PLAN_UNCOVERED,
+                "",
+            )
             .on(|p, a| p == ENGINE && a.contains(&"--plan-only".to_string()), 0, r#"{"refusal_reason": null}"#, "")
             .on(
                 move |p, a| p == ENGINE && a == ["setup", "-y"] && *current_minor.lock().unwrap() == 15,
@@ -477,6 +609,7 @@ mod tests {
             machine,
             runner,
             find_tool: find,
+            download: &crate::engine::uv_provision::tests::NoDownload,
             data_dir: Path::new("/data"),
             on_step: Box::leak(Box::new(move |s| steps.lock().unwrap().push(s))),
         }
@@ -543,18 +676,6 @@ mod tests {
                 "/data/python/cpython-3.13.11/bin/python3.13\n",
                 "",
             );
-        // 3.14 is refused by the engine too in this scene (as 3.15), 3.13 passes
-        script.rules.insert(
-            1,
-            (
-                Box::new(|p, a| {
-                    p == ENGINE && a == ["setup", "-y"] && *MINOR.lock().unwrap() == 14
-                }),
-                1,
-                "carries no Metal wheels for Python 3.14 (cp314)".into(),
-                String::new(),
-            ),
-        );
         let machine = FakeMachine::with_files(&[PY315, "/usr/bin/python3", ENGINE, "/data/uv/uv"])
             .var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
         let steps = Mutex::new(Vec::new());
@@ -575,18 +696,22 @@ mod tests {
                 .any(|c| c.contains("python install --no-bin 3.15.2")),
             "{calls:#?}"
         );
+        // nor uv's 3.14: the plan named the versions it covers (3.10-3.13)
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains("python install --no-bin 3.14.3")),
+            "{calls:#?}"
+        );
         assert!(calls
             .iter()
-            .any(|c| c.contains("python install --no-bin 3.14.3")));
+            .any(|c| c.contains("python install --no-bin 3.13.11")));
         // Apple's stub never ran (no Command Line Tools)
         assert!(
             !calls.iter().any(|c| c.starts_with("/usr/bin/python3")),
             "{calls:#?}"
         );
-        assert_eq!(
-            *steps.lock().unwrap(),
-            vec![Step::Setup, Step::Python, Step::Setup, Step::Setup]
-        );
+        assert_eq!(*steps.lock().unwrap(), vec![Step::Python, Step::Setup]);
         assert!(executed.outcome.diagnostics.unwrap().contains("cp315"));
     }
 
@@ -633,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_plan_refusal_is_used_before_running_setup() {
+    fn a_plan_refusal_without_scope_stops_at_once_with_the_engines_words() {
         let script = Script::new()
             .on(|p, a| p == PY315 && a[0] == "-c", 0, "3.15.2\n", "")
             .on(|_, a| a.len() > 1 && a[0] == "-m" && a[1] == "venv", 0, "", "")
@@ -650,15 +775,155 @@ mod tests {
             !script.calls().iter().any(|c| c.ends_with("setup -y")),
             "setup is not run on a refused plan"
         );
-        let details = executed.outcome.diagnostics.unwrap();
         assert!(
-            details.contains("no Metal build for Python 3.15 (use Python 3.10-3.13)"),
-            "{details}"
+            executed
+                .outcome
+                .message
+                .contains("no Metal build for Python 3.15 (use Python 3.10-3.13)"),
+            "{}",
+            executed.outcome.message
         );
         assert!(
-            details.contains("uv"),
-            "uv's refusal is listed too: {details}"
+            !steps.lock().unwrap().contains(&Step::Python),
+            "an engine that does not say the refusal is about the Python gets no other Python"
         );
+    }
+
+    /// qa B1 (1599): a refusal about the MACHINE (an NVIDIA driver too old, a GPU
+    /// the validated build does not cover) stops at the first interpreter: no
+    /// other installed Python is tried, no uv, no Python installed.
+    #[test]
+    fn a_machine_refusal_stops_at_once_without_trying_other_pythons_or_uv() {
+        let script = Script::new()
+            .on(|p, a| p == PY315 && a[0] == "-c", 0, "3.15.2\n", "")
+            .on(|p, a| p == "/opt/homebrew/bin/python3.13" && a[0] == "-c", 0, "3.13.9\n", "")
+            .on(|_, a| a.len() > 1 && a[0] == "-m" && a[1] == "venv", 0, "", "")
+            .on(|p, a| p == ENV_PY && a.contains(&"install".to_string()), 0, "", "")
+            .on(|p, a| p == ENV_PY && a[1].contains("Requires-Python"), 0, ">=3.10\n", "")
+            .on(|p, a| p == ENGINE && a.contains(&"--plan-only".to_string()), 0,
+                r#"{"refusal_reason": "The NVIDIA driver 470 is older than the validated build needs (535).", "remedy": "Update the NVIDIA driver.", "refusal_scope": "machine", "covered_python": []}"#, "");
+        let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
+            .var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &str| None;
+        let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
+        assert!(!executed.outcome.success);
+        let msg = &executed.outcome.message;
+        assert!(
+            msg.starts_with("The NeuroBrix engine cannot run on this machine"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("NVIDIA driver 470") && msg.contains("Update the NVIDIA driver."),
+            "{msg}"
+        );
+        let calls = script.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("/opt/homebrew/bin/python3.13 -m venv")),
+            "{calls:#?}"
+        );
+        assert!(!steps.lock().unwrap().contains(&Step::Python), "no uv");
+    }
+
+    /// A setup that fails after an accepting plan speaks for the machine too.
+    #[test]
+    fn a_failed_setup_stops_at_once_with_its_log() {
+        let script = Script::new()
+            .on(|p, a| p == PY315 && a[0] == "-c", 0, "3.15.2\n", "")
+            .on(
+                |p, a| p == "/opt/homebrew/bin/python3.13" && a[0] == "-c",
+                0,
+                "3.13.9\n",
+                "",
+            )
+            .on(
+                |_, a| a.len() > 1 && a[0] == "-m" && a[1] == "venv",
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a.contains(&"install".to_string()),
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a[1].contains("Requires-Python"),
+                0,
+                ">=3.10\n",
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a.contains(&"--plan-only".to_string()),
+                0,
+                r#"{"refusal_reason": null}"#,
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a == ["setup", "-y"],
+                1,
+                "the disk is full",
+                "",
+            );
+        let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
+            .var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &str| None;
+        let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
+        assert!(!executed.outcome.success);
+        assert!(
+            executed.outcome.message.contains("the disk is full"),
+            "{}",
+            executed.outcome.message
+        );
+        assert!(!script
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("/opt/homebrew/bin/python3.13 -m venv")));
+    }
+
+    #[test]
+    fn plan_refusals_are_read_with_their_scope() {
+        assert_eq!(parse_plan_refusal(r#"{"refusal_reason": null}"#), None);
+        assert_eq!(parse_plan_refusal("not json"), None);
+        let python = parse_plan_refusal(PLAN_UNCOVERED).unwrap();
+        assert_eq!(
+            python.scope,
+            Scope::Python {
+                covered: Some(vec![(3, 10), (3, 11), (3, 12), (3, 13)])
+            }
+        );
+        assert!(python.text.contains("(Create the engine's environment"));
+        let unnamed =
+            parse_plan_refusal(r#"{"refusal_reason": "x", "refusal_scope": "python"}"#).unwrap();
+        assert_eq!(unnamed.scope, Scope::Python { covered: None });
+        for json in [
+            r#"{"refusal_reason": "x", "refusal_scope": "machine"}"#,
+            r#"{"refusal_reason": "x"}"#,
+            r#"{"refusal_reason": "x", "refusal_scope": "something new"}"#,
+        ] {
+            assert_eq!(
+                parse_plan_refusal(json).unwrap().scope,
+                Scope::Machine,
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_installed_python_outside_the_covered_list_is_skipped_without_an_environment() {
+        let known = Known {
+            covered: Some(vec![(3, 12), (3, 13)]),
+            ..Default::default()
+        };
+        assert!(known.skip((3, 13, 9)).is_none());
+        assert!(known
+            .skip((3, 14, 1))
+            .unwrap()
+            .contains("covers Python 3.12, 3.13 only"));
     }
 
     #[test]
@@ -718,7 +983,8 @@ mod tests {
             "{}",
             executed.outcome.message
         );
-        assert!(executed.outcome.diagnostics.unwrap().contains("curl"));
+        let details = executed.outcome.diagnostics.unwrap();
+        assert!(details.contains("uv (to install a Python)"), "{details}");
     }
 
     #[test]
@@ -791,10 +1057,7 @@ mod live {
         };
         let steps = Mutex::new(Vec::new());
         let on_step = |s: Step| steps.lock().unwrap().push(s);
-        let find_tool = |name: &str| match name {
-            "curl" | "tar" => which::which(name).ok(),
-            _ => None,
-        };
+        let find_tool = |_: &str| None;
         let executed = build(
             &data.join("engine-env"),
             &Tools {
@@ -802,6 +1065,7 @@ mod live {
                 machine: &machine,
                 runner: &SystemProcessRunner,
                 find_tool: &find_tool,
+                download: &crate::engine::uv_provision::HttpDownload,
                 data_dir: &data,
                 on_step: &on_step,
             },
