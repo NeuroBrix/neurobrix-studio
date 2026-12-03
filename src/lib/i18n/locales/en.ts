@@ -124,6 +124,7 @@ export const en: Messages = {
     enginePathLabel: "neurobrix executable path (optional)",
     enginePathPlaceholder: "Auto-detect from PATH / venv (or paste full path to neurobrix)",
     checkUpdates: "Check for engine updates",
+    installEngine: "Install the engine",
     upgradeNow: "Update engine now",
     upToDate: "Engine is up to date.",
     updateAvailable: "New engine release available:",

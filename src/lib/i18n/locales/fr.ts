@@ -124,6 +124,7 @@ export const fr: Messages = {
     enginePathLabel: "Chemin de l'exécutable neurobrix (optionnel)",
     enginePathPlaceholder: "Détection auto (ou collez le chemin complet vers neurobrix)",
     checkUpdates: "Vérifier les mises à jour moteur",
+    installEngine: "Installer le moteur",
     upgradeNow: "Mettre à jour le moteur",
     upToDate: "Le moteur est à jour.",
     updateAvailable: "Nouvelle version moteur disponible :",

@@ -124,6 +124,7 @@ export const ar: Messages = {
     enginePathLabel: "مسار ملف neurobrix التنفيذي (اختياري)",
     enginePathPlaceholder: "اكتشاف تلقائي (أو الصق المسار الكامل لـ neurobrix)",
     checkUpdates: "التحقق من تحديثات المحرك",
+    installEngine: "تثبيت المحرك",
     upgradeNow: "تحديث المحرك الآن",
     upToDate: "المحرك محدث إلى آخر إصدار.",
     updateAvailable: "يتوفر إصدار جديد من المحرك:",

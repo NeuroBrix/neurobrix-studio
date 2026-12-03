@@ -54,6 +54,14 @@
     engineAvailability = await getEngineAvailability();
   }
 
+  async function installOrUpgradeEngine(): Promise<void> {
+    await studio.runEngineUpgrade();
+    if (studio.upgradeOutcome?.success) {
+      await refreshEngine();
+      await studio.checkUpdates(currentEngineVersion);
+    }
+  }
+
   onMount(() => {
     void refreshEngine();
   });
@@ -192,21 +200,34 @@
 <section class="max-w-3xl space-y-4 rounded-xl border bg-background p-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-lg font-semibold">{i18n.t.settings.engineUpdatesSection}</h2>
-    <button
-      type="button"
-      onclick={() => studio.checkUpdates(currentEngineVersion)}
-      class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-accent"
-    >
-      <RefreshCw class="size-3.5" />
-      {i18n.t.settings.checkUpdates}
-    </button>
+    {#if engineAvailability?.state !== "unsupported"}
+      <button
+        type="button"
+        onclick={() => studio.checkUpdates(currentEngineVersion)}
+        class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+      >
+        <RefreshCw class="size-3.5" />
+        {i18n.t.settings.checkUpdates}
+      </button>
+    {/if}
   </div>
 
   {#if engineAvailability}
     <EngineStatus availability={engineAvailability} refresh={() => void refreshEngine()} />
   {/if}
 
-  {#if studio.releaseCheck}
+  {#if engineAvailability?.state === "absent"}
+    <button
+      type="button"
+      disabled={studio.upgrading}
+      onclick={() => void installOrUpgradeEngine()}
+      class="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+    >
+      {i18n.t.settings.installEngine}
+    </button>
+  {/if}
+
+  {#if studio.releaseCheck && engineAvailability?.state !== "unsupported"}
     <div class="rounded-lg border bg-muted/30 p-3 text-xs">
       {#if studio.releaseCheck.error}
         <p class="text-destructive">{studio.releaseCheck.error}</p>
@@ -218,7 +239,7 @@
           <button
             type="button"
             disabled={studio.upgrading}
-            onclick={() => studio.runEngineUpgrade()}
+            onclick={() => void installOrUpgradeEngine()}
             class="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
           >
             {i18n.t.settings.upgradeNow}

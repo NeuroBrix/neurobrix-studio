@@ -13,6 +13,11 @@ const cases: [name: string, availability: EngineAvailability, expected: RegExp][
   ["absent", { state: "absent" }, /No NeuroBrix engine found/],
   ["unavailable", { state: "unavailable", reason: "did not respond" }, /did not respond/],
   [
+    "unsupported",
+    { state: "unsupported", reason: "This application does not run on this machine." },
+    /^This application does not run on this machine\.$/,
+  ],
+  [
     "contract failure",
     { state: "contract_failure", reason: "unrecognized schema" },
     /unrecognized status/,
@@ -32,4 +37,15 @@ test("failure states retry through the page-provided refresh", async () => {
   });
   await screen.getByRole("button", { name: "Check again" }).click();
   expect(refresh).toHaveBeenCalledOnce();
+});
+
+test("the unsupported state offers no action", async () => {
+  const screen = await render(EngineStatus, {
+    availability: {
+      state: "unsupported",
+      reason: "This application does not run on this machine.",
+    },
+    refresh: () => {},
+  });
+  expect(screen.container.querySelector("button")).toBeNull();
 });

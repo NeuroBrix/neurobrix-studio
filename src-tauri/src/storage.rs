@@ -86,7 +86,7 @@ pub struct StudioSettings {
     /// Suppress engine daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`)
     #[serde(default)]
     pub disable_update_check: bool,
-    /// Automatically check `neurobrix.org/api/release/latest` on startup
+    /// Automatically check the latest engine version on PyPI on startup
     pub auto_check_updates: bool,
     /// Extra CLI flags passed to `neurobrix serve`
     pub extra_serve_flags: String,
