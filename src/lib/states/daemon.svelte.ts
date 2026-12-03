@@ -5,6 +5,7 @@ import {
   stopOwnedDaemon,
   toMutationFailure,
 } from "#lib/services/daemon.js";
+import { normalizeTerminalOutput } from "#lib/utils/terminal-output.js";
 
 /** The lifecycle the UI renders, derived from the manager's status —
  * never invented. A died daemon is an expected stop (the idle timeout or
@@ -197,13 +198,13 @@ export class DaemonLifecycle {
       details.push(`Exit code: ${failure.exit_code}`);
     }
     if ("diagnostics" in failure && failure.diagnostics !== undefined) {
-      details.push(`Diagnostics: ${failure.diagnostics}`);
+      details.push(`Diagnostics: ${normalizeTerminalOutput(failure.diagnostics)}`);
     }
     if ("stdout_excerpt" in failure && failure.stdout_excerpt !== undefined) {
-      details.push(`Stdout: ${failure.stdout_excerpt}`);
+      details.push(`Stdout: ${normalizeTerminalOutput(failure.stdout_excerpt)}`);
     }
     if ("stderr_excerpt" in failure && failure.stderr_excerpt !== undefined) {
-      details.push(`Stderr: ${failure.stderr_excerpt}`);
+      details.push(`Stderr: ${normalizeTerminalOutput(failure.stderr_excerpt)}`);
     }
     this.failure = details.join("\n");
   }

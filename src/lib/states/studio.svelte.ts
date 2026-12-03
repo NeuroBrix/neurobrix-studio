@@ -46,6 +46,12 @@ import {
   upgradeEngine,
   writeProjectInstructions,
 } from "#lib/services/studio.js";
+import {
+  appendTerminalOutput,
+  createTerminalLogState,
+  normalizeTerminalOutput,
+  type TerminalLogState,
+} from "#lib/utils/terminal-output.js";
 import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.js";
 
 /** The start-up engine install/update, as the notice shows it. */
@@ -67,6 +73,8 @@ export interface PendingSlowPlanConsent {
 }
 
 const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
+const MAX_DOWNLOAD_LOGS = 80;
+const MAX_NIBUX_LOGS = 500;
 
 export function isWorkspaceSupportedCategory(category: string): boolean {
   return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
@@ -128,6 +136,7 @@ export class StudioState {
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloading = $state(false);
   downloadLogs = $state<string[]>([]);
+  private downloadLogState: TerminalLogState = createTerminalLogState();
   downloadError = $state<string | null>(null);
   downloadSuccess = $state(false);
 
@@ -156,6 +165,8 @@ export class StudioState {
   nibuxTaskId = $state<string | null>(null);
   nibuxRunning = $state(false);
   nibuxLogs = $state<NibuxLogLine[]>([]);
+  private nibuxLineOpen = false;
+  private nibuxReplaceOnNextWrite = false;
 
   activeBaseUrl = $derived.by(() => {
     if (
@@ -324,7 +335,13 @@ export class StudioState {
           extraArgs,
         });
         if (seq === this.serveStatusSeq) {
-          this.serveStatus = nextStatus;
+          this.serveStatus =
+            nextStatus.state === "failed" && nextStatus.diagnostics !== undefined
+              ? {
+                  ...nextStatus,
+                  diagnostics: normalizeTerminalOutput(nextStatus.diagnostics),
+                }
+              : nextStatus;
           if (nextStatus.state === "running_owned" || nextStatus.state === "running_external") {
             this.clearStaleMaintenanceFailure();
           }
@@ -358,6 +375,7 @@ export class StudioState {
 
   openDownloadModal(model: CatalogModel): void {
     this.pendingDownloadModel = model;
+    this.downloadLogState = createTerminalLogState();
     this.downloadLogs = [];
     this.downloadError = null;
     this.downloadSuccess = false;
@@ -366,6 +384,7 @@ export class StudioState {
   closeDownloadModal(): void {
     if (this.downloading) return;
     this.pendingDownloadModel = null;
+    this.downloadLogState = createTerminalLogState();
     this.downloadLogs = [];
     this.downloadError = null;
     this.downloadSuccess = false;
@@ -377,14 +396,20 @@ export class StudioState {
     this.downloading = true;
     this.downloadError = null;
     this.downloadSuccess = false;
+    this.downloadLogState = createTerminalLogState();
     this.downloadLogs = [];
 
     try {
       await importHubModel(target.slug, true, (ev) => {
         if (ev.event === "log") {
-          this.downloadLogs = [...this.downloadLogs.slice(-80), ev.line];
+          this.downloadLogState = appendTerminalOutput(
+            this.downloadLogState,
+            ev.line,
+            MAX_DOWNLOAD_LOGS,
+          );
+          this.downloadLogs = this.downloadLogState.lines;
         } else if (ev.event === "failed") {
-          this.downloadError = ev.reason;
+          this.downloadError = normalizeTerminalOutput(ev.reason);
         } else if (ev.event === "completed") {
           this.downloadSuccess = true;
         }
@@ -811,7 +836,7 @@ export class StudioState {
     this.upgradeOutcome = null;
     const run = (async () => {
       try {
-        this.upgradeOutcome = await upgradeEngine((step) => {
+        const rawOutcome = await upgradeEngine((step) => {
           // the notice says when Studio installs a Python for the engine, and when the
           // engine's own `neurobrix setup` runs (after every install or update)
           if (this.engineMaintenance !== null && this.engineMaintenance.phase !== "deferred") {
@@ -820,6 +845,15 @@ export class StudioState {
             };
           }
         });
+        this.upgradeOutcome = {
+          ...rawOutcome,
+          ...(rawOutcome.diagnostics !== undefined
+            ? { diagnostics: normalizeTerminalOutput(rawOutcome.diagnostics) }
+            : {}),
+          ...(rawOutcome.fullLog !== undefined
+            ? { fullLog: normalizeTerminalOutput(rawOutcome.fullLog) }
+            : {}),
+        };
         if (this.upgradeOutcome?.success) {
           this.clearStaleMaintenanceFailure();
         }
@@ -849,6 +883,31 @@ export class StudioState {
     return run;
   }
 
+  private appendNibuxOutput(stream: "stdout" | "stderr", chunk: string): void {
+    const last = this.nibuxLogs[this.nibuxLogs.length - 1];
+    const continueLast = last !== undefined && last.stream === stream && this.nibuxLineOpen;
+    const baseState: TerminalLogState = continueLast
+      ? {
+          lines: [last.text],
+          lineOpen: true,
+          replaceOnNextWrite: this.nibuxReplaceOnNextWrite,
+        }
+      : createTerminalLogState();
+    const nextState = appendTerminalOutput(baseState, chunk);
+    this.nibuxLineOpen = nextState.lineOpen;
+    this.nibuxReplaceOnNextWrite = nextState.replaceOnNextWrite;
+    if (nextState.lines.length === 0) return;
+
+    const prefix = continueLast ? this.nibuxLogs.slice(0, -1) : this.nibuxLogs;
+    const entries: NibuxLogLine[] = nextState.lines.map((text, idx) => ({
+      id: continueLast && idx === 0 ? last.id : makeId("log"),
+      stream,
+      text,
+    }));
+    const combined = [...prefix, ...entries];
+    this.nibuxLogs = combined.length > MAX_NIBUX_LOGS ? combined.slice(-MAX_NIBUX_LOGS) : combined;
+  }
+
   async launchNibux(prompt: string): Promise<void> {
     const capturedModel = this.selectedModel;
     if (!capturedModel) return;
@@ -874,6 +933,8 @@ export class StudioState {
       }
       const taskId = makeId("nibux");
       this.nibuxTaskId = taskId;
+      this.nibuxLineOpen = false;
+      this.nibuxReplaceOnNextWrite = false;
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -894,16 +955,12 @@ export class StudioState {
         },
         (ev) => {
           if (ev.event === "stdout") {
-            this.nibuxLogs = [
-              ...this.nibuxLogs.slice(-500),
-              { id: makeId("log"), stream: "stdout", text: ev.line },
-            ];
+            this.appendNibuxOutput("stdout", ev.line);
           } else if (ev.event === "stderr") {
-            this.nibuxLogs = [
-              ...this.nibuxLogs.slice(-500),
-              { id: makeId("log"), stream: "stderr", text: ev.line },
-            ];
+            this.appendNibuxOutput("stderr", ev.line);
           } else if (ev.event === "exited") {
+            this.nibuxLineOpen = false;
+            this.nibuxReplaceOnNextWrite = false;
             this.nibuxLogs = [
               ...this.nibuxLogs,
               {
@@ -914,9 +971,11 @@ export class StudioState {
             ];
             this.nibuxRunning = false;
           } else if (ev.event === "error") {
+            this.nibuxLineOpen = false;
+            this.nibuxReplaceOnNextWrite = false;
             this.nibuxLogs = [
               ...this.nibuxLogs,
-              { id: makeId("log"), stream: "stderr", text: ev.message },
+              { id: makeId("log"), stream: "stderr", text: normalizeTerminalOutput(ev.message) },
             ];
             this.nibuxRunning = false;
           }

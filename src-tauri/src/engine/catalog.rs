@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -11,6 +10,7 @@ use tauri::ipc::Channel;
 use super::discovery::EXECUTABLE_NAME;
 use super::installer;
 use super::process::{hidden_command, locate_executable, ProcessRunner, SystemProcessRunner};
+use super::terminal::{stream_terminal_chunks, TerminalLogBuffer};
 use super::version::{self, VersionError};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
@@ -420,27 +420,24 @@ impl ImportManager {
         let out_ch = on_event.clone();
         let out_handle = std::thread::spawn(move || {
             if let Some(pipe) = stdout_pipe {
-                let reader = BufReader::new(pipe);
-                for line in reader.lines().map_while(Result::ok) {
-                    let _ = out_ch.send(ImportProgressEvent::Log { line });
-                }
+                stream_terminal_chunks(pipe, |chunk| {
+                    let _ = out_ch.send(ImportProgressEvent::Log { line: chunk });
+                });
             }
         });
 
         let err_ch = on_event.clone();
         let err_handle = std::thread::spawn(move || {
-            let mut last_lines: Vec<String> = Vec::new();
+            let mut err_buf = TerminalLogBuffer::new();
             if let Some(pipe) = stderr_pipe {
-                let reader = BufReader::new(pipe);
-                for line in reader.lines().map_while(Result::ok) {
-                    let _ = err_ch.send(ImportProgressEvent::Log { line: line.clone() });
-                    if last_lines.len() >= 10 {
-                        last_lines.remove(0);
-                    }
-                    last_lines.push(line);
-                }
+                stream_terminal_chunks(pipe, |chunk| {
+                    err_buf.push_chunk(&chunk);
+                    let _ = err_ch.send(ImportProgressEvent::Log { line: chunk });
+                });
             }
-            last_lines
+            let lines = err_buf.lines();
+            let start = lines.len().saturating_sub(10);
+            lines[start..].to_vec()
         });
 
         let _ = out_handle.join();

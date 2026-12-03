@@ -6,13 +6,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 
 use super::process::hidden_command;
+use super::terminal::stream_terminal_chunks;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,13 +199,12 @@ impl NibuxManager {
         let out_id = task_id.clone();
         let stdout_handle = std::thread::spawn(move || {
             if let Some(pipe) = stdout {
-                let reader = BufReader::new(pipe);
-                for line in reader.lines().map_while(Result::ok) {
+                stream_terminal_chunks(pipe, |chunk| {
                     let _ = out_event.send(NibuxStreamEvent::Stdout {
                         task_id: out_id.clone(),
-                        line,
+                        line: chunk,
                     });
-                }
+                });
             }
         });
 
@@ -213,13 +212,12 @@ impl NibuxManager {
         let err_id = task_id.clone();
         let stderr_handle = std::thread::spawn(move || {
             if let Some(pipe) = stderr {
-                let reader = BufReader::new(pipe);
-                for line in reader.lines().map_while(Result::ok) {
+                stream_terminal_chunks(pipe, |chunk| {
                     let _ = err_event.send(NibuxStreamEvent::Stderr {
                         task_id: err_id.clone(),
-                        line,
+                        line: chunk,
                     });
-                }
+                });
             }
         });
 
