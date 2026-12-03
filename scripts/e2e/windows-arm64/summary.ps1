@@ -3,6 +3,8 @@
 param([Parameter(Mandatory)] [string]$OutDir)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Continue'
+# The summary runs on every failure path, also before any step created the output folder.
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 function Read-Match([string]$File, [string]$Pattern) {
   $path = Join-Path $OutDir $File

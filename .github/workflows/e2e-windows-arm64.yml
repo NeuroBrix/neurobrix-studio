@@ -142,8 +142,13 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'studio-installer'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $exe = $null
           if ($env:INSTALLER_URL) {
-            Invoke-WebRequest -Uri $env:INSTALLER_URL -OutFile (Join-Path $dir 'studio-setup.exe')
+            # The URL names the installer under test: it is taken as given (its architecture is checked once installed).
+            $leaf = [System.IO.Path]::GetFileName(([System.Uri]$env:INSTALLER_URL).LocalPath)
+            if (-not $leaf.EndsWith('.exe')) { $leaf = 'studio-setup.exe' }
+            Invoke-WebRequest -Uri $env:INSTALLER_URL -OutFile (Join-Path $dir $leaf)
+            $exe = Get-Item (Join-Path $dir $leaf)
           } elseif ($env:RUN_ID) {
             gh run download $env:RUN_ID --repo $env:GITHUB_REPOSITORY --pattern '*windows-11-arm*' --dir $dir
             if ($LASTEXITCODE -ne 0) { throw "Could not download the arm64 installer of run $env:RUN_ID." }
@@ -155,7 +160,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'The Studio build failed.' }
             Copy-Item src-tauri/target/release/bundle/nsis/*.exe $dir
           }
-          $exe = Get-ChildItem -Path $dir -Recurse -Filter '*.exe' | Where-Object { $_.Name -match 'arm64|aarch64' } | Select-Object -First 1
+          if (-not $env:INSTALLER_URL) {
+            $exe = Get-ChildItem -Path $dir -Recurse -Filter '*.exe' | Where-Object { $_.Name -match 'arm64|aarch64' } | Select-Object -First 1
+          }
           if (-not $exe) { throw "No arm64 NSIS installer in $dir" }
           "installer: $($exe.FullName)" | Tee-Object -FilePath "$env:OUT\inputs.txt" -Append
           "STUDIO_INSTALLER=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
