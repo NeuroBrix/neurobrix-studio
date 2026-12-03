@@ -168,6 +168,7 @@ export const en: Messages = {
     generationSection: "Text Generation & Sampling Defaults",
     temperatureLabel: "Temperature (--temperature)",
     maxTokensLabel: "Max tokens (--max-tokens)",
+    maxTokensPlaceholder: "Auto (model default)",
     topPLabel: "Top-P (--top-p)",
     topKLabel: "Top-K (--top-k)",
     topKPlaceholder: "Default (0 = disabled)",

@@ -29,7 +29,11 @@ export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compil
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
 
+export const CURRENT_SETTINGS_SCHEMA_VERSION = 1;
+const LEGACY_DEFAULT_MAX_TOKENS = 2048;
+
 export interface StudioSettings {
+  schemaVersion?: number;
   locale: string;
   theme: StudioTheme;
   engineExecutablePath: string;
@@ -46,7 +50,7 @@ export interface StudioSettings {
   serveTimeout: number | null;
   apiKeyFile: string;
   temperature: number;
-  maxTokens: number;
+  maxTokens: number | null;
   topP: number;
   topK: number | null;
   repetitionPenalty: number | null;
@@ -61,6 +65,7 @@ export interface StudioSettings {
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
+  schemaVersion: CURRENT_SETTINGS_SCHEMA_VERSION,
   locale: "en",
   theme: "system",
   engineExecutablePath: "",
@@ -76,7 +81,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   serveTimeout: null,
   apiKeyFile: "",
   temperature: 0.7,
-  maxTokens: 2048,
+  maxTokens: null,
   topP: 0.95,
   topK: null,
   repetitionPenalty: null,
@@ -275,14 +280,35 @@ export async function signOutFromHub(): Promise<AuthStatus> {
   return invoke<AuthStatus>("auth_sign_out");
 }
 
+export function migrateSettings(settings: StudioSettings): StudioSettings {
+  const version = typeof settings.schemaVersion === "number" ? settings.schemaVersion : 0;
+  if (version < 1) {
+    return {
+      ...settings,
+      maxTokens: settings.maxTokens === LEGACY_DEFAULT_MAX_TOKENS ? null : settings.maxTokens,
+      schemaVersion: CURRENT_SETTINGS_SCHEMA_VERSION,
+    };
+  }
+  return {
+    ...settings,
+    schemaVersion: version,
+  };
+}
+
 export async function loadSettings(): Promise<StudioSettings> {
-  if (!isTauri()) return { ...DEFAULT_SETTINGS };
-  return invoke<StudioSettings>("settings_load");
+  if (!isTauri()) return migrateSettings({ ...DEFAULT_SETTINGS });
+  const loaded = await invoke<StudioSettings>("settings_load");
+  return migrateSettings(loaded);
 }
 
 export async function saveSettings(settings: StudioSettings): Promise<void> {
   if (!isTauri()) return;
-  await invoke("settings_save", { settings });
+  await invoke("settings_save", {
+    settings: {
+      ...settings,
+      schemaVersion: CURRENT_SETTINGS_SCHEMA_VERSION,
+    },
+  });
 }
 
 export async function fetchCatalog(): Promise<ModelCatalog> {
@@ -368,7 +394,7 @@ export async function streamChat(
     model: string;
     messages: { role: string; content: string }[];
     temperature?: number;
-    maxTokens?: number;
+    maxTokens?: number | null;
     topP?: number;
     topK?: number | null;
     repetitionPenalty?: number | null;
@@ -378,6 +404,17 @@ export async function streamChat(
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native Tauri runtime required for inference.");
+  const explicitMaxTokens =
+    typeof request.maxTokens === "number" &&
+    Number.isFinite(request.maxTokens) &&
+    request.maxTokens >= 1
+      ? Math.floor(request.maxTokens)
+      : undefined;
+  const { maxTokens: _ignoredMaxTokens, ...rest } = request;
+  const payload = {
+    ...rest,
+    ...(explicitMaxTokens !== undefined ? { maxTokens: explicitMaxTokens } : {}),
+  };
   const channel = new Channel<unknown>();
   let consentPayload: SlowPlanConsentPayload | null = null;
   let contractError: Error | null = null;
@@ -406,7 +443,7 @@ export async function streamChat(
     onEvent(ev);
   };
   try {
-    await invoke("inference_chat_stream", { request, onEvent: channel });
+    await invoke("inference_chat_stream", { request: payload, onEvent: channel });
   } catch (err: unknown) {
     if (consentPayload) {
       throw new SlowPlanConsentRequiredError(consentPayload);

@@ -167,6 +167,7 @@ export const ar: Messages = {
     generationSection: "توليد النصوص والعينات",
     temperatureLabel: "درجة الحرارة (--temperature)",
     maxTokensLabel: "الحد الأقصى للرموز (--max-tokens)",
+    maxTokensPlaceholder: "تلقائي (افتراضي النموذج)",
     topPLabel: "Top-P (--top-p)",
     topKLabel: "Top-K (--top-k)",
     topKPlaceholder: "افتراضي (0 = معطل)",

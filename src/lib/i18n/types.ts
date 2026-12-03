@@ -184,6 +184,7 @@ export interface Messages {
     generationSection: string;
     temperatureLabel: string;
     maxTokensLabel: string;
+    maxTokensPlaceholder: string;
     topPLabel: string;
     topKLabel: string;
     topKPlaceholder: string;

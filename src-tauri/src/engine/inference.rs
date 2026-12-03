@@ -53,6 +53,7 @@ pub struct ChatStreamRequest {
     pub model: String,
     pub messages: Vec<ChatMessagePayload>,
     pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     pub top_p: Option<f32>,
     #[serde(default)]
@@ -63,6 +64,48 @@ pub struct ChatStreamRequest {
     pub seed: Option<i64>,
     #[serde(default)]
     pub accept_slow: bool,
+}
+
+/// Wire payload sent to `/v1/chat/completions`.
+///
+/// Optional sampling fields — notably `max_tokens` — are omitted when `None` so
+/// the engine applies the container's own default generation budget.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatCompletionBody<'a> {
+    pub model: &'a str,
+    pub messages: &'a [ChatMessagePayload],
+    pub stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repetition_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+}
+
+/// Build the serialized `/v1/chat/completions` body for a chat stream request.
+///
+/// Omits `max_tokens` when unset (or `Some(0)`) so the engine applies the
+/// container's own default generation budget, and forwards any explicit
+/// positive user limit verbatim.
+pub fn build_chat_completion_body(req: &ChatStreamRequest) -> ChatCompletionBody<'_> {
+    ChatCompletionBody {
+        model: &req.model,
+        messages: &req.messages,
+        stream: true,
+        temperature: req.temperature,
+        max_tokens: req.max_tokens.filter(|&n| n > 0),
+        top_p: req.top_p,
+        top_k: req.top_k,
+        repetition_penalty: req.repetition_penalty,
+        seed: req.seed,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,34 +179,12 @@ impl InferenceManager {
             *guard = Some(tx);
         }
 
-        let mut body = serde_json::json!({
-            "model": req.model,
-            "messages": req.messages,
-            "stream": true,
-        });
-        if let Some(temp) = req.temperature {
-            body["temperature"] = serde_json::json!(temp);
-        }
-        if let Some(max_t) = req.max_tokens {
-            body["max_tokens"] = serde_json::json!(max_t);
-        }
-        if let Some(top_p) = req.top_p {
-            body["top_p"] = serde_json::json!(top_p);
-        }
-        if let Some(top_k) = req.top_k {
-            body["top_k"] = serde_json::json!(top_k);
-        }
-        if let Some(rep) = req.repetition_penalty {
-            body["repetition_penalty"] = serde_json::json!(rep);
-        }
-        if let Some(seed) = req.seed {
-            body["seed"] = serde_json::json!(seed);
-        }
-
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())?;
+
+        let body = build_chat_completion_body(&req);
 
         let endpoint = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
         let mut request_builder = client.post(&endpoint).json(&body);
@@ -408,5 +429,51 @@ mod tests {
         assert_eq!(image_request_timeout(true), None);
         assert!(build_image_client(false).is_ok());
         assert!(build_image_client(true).is_ok());
+    }
+
+    fn sample_chat_request(max_tokens: Option<u32>) -> ChatStreamRequest {
+        ChatStreamRequest {
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            messages: vec![ChatMessagePayload {
+                role: "user".into(),
+                content: "What is the capital of France?".into(),
+            }],
+            temperature: Some(0.7),
+            max_tokens,
+            top_p: Some(0.95),
+            top_k: None,
+            repetition_penalty: None,
+            seed: None,
+            accept_slow: false,
+        }
+    }
+
+    #[test]
+    fn default_chat_request_omits_max_tokens_from_serialized_body() {
+        let req = sample_chat_request(None);
+        let body = build_chat_completion_body(&req);
+        let json = serde_json::to_value(&body).expect("serialize chat body");
+        let obj = json.as_object().expect("json object");
+        assert!(
+            !obj.contains_key("max_tokens"),
+            "default chat payload must omit max_tokens, got: {json}"
+        );
+    }
+
+    #[test]
+    fn explicit_max_tokens_is_forwarded_verbatim() {
+        let req = sample_chat_request(Some(512));
+        let body = build_chat_completion_body(&req);
+        let json = serde_json::to_value(&body).expect("serialize chat body");
+        assert_eq!(json.get("max_tokens"), Some(&serde_json::json!(512)));
+    }
+
+    #[test]
+    fn zero_max_tokens_is_omitted_from_serialized_body() {
+        let req = sample_chat_request(Some(0));
+        let body = build_chat_completion_body(&req);
+        let json = serde_json::to_value(&body).expect("serialize chat body");
+        assert!(!json.as_object().expect("object").contains_key("max_tokens"));
     }
 }

@@ -615,13 +615,20 @@ export class StudioState {
           payloadMessages.push({ role: m.role, content: m.content });
         }
 
+        const explicitMaxTokens =
+          typeof this.settings.maxTokens === "number" &&
+          Number.isFinite(this.settings.maxTokens) &&
+          this.settings.maxTokens >= 1
+            ? Math.floor(this.settings.maxTokens)
+            : undefined;
+
         await streamChat(
           {
             baseUrl: this.activeBaseUrl,
             model: capturedModel.slug,
             messages: payloadMessages,
             temperature: this.settings.temperature,
-            maxTokens: this.settings.maxTokens,
+            ...(explicitMaxTokens !== undefined ? { maxTokens: explicitMaxTokens } : {}),
             topP: this.settings.topP,
             topK: this.settings.topK,
             repetitionPenalty: this.settings.repetitionPenalty,
