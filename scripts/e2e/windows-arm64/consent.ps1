@@ -1,9 +1,8 @@
-# The slow-plan consent path. A last-resort offload strategy always requires
-# consent, with or without an accelerator; NBX_FORCE_STRATEGY (the engine's own
-# deterministic strategy selection) forces one. Expected:
-#   neurobrix run without --accept-slow  -> exit 75
-#   neurobrix serve, request without consent -> HTTP 409 slow_plan_consent_required
-#   nibux exec without --accept-slow     -> exit 75
+# The slow-plan consent contract on a CPU-only machine (engine pytorch/prism/slow_plan.py): with no accelerator,
+# consent is asked only for a plan estimated at an hour or more, so a small model answers without it. Expected:
+#   neurobrix run without --accept-slow, no terminal on stdin -> exit 0 and an answer (not 75)
+#   neurobrix serve, a request without the consent header      -> HTTP 200 and an answer (not 409)
+# The consent gate itself (75 / 409, then an accepted answer) is proven on a machine with an accelerator.
 param(
   [Parameter(Mandatory)] [string]$Model,
   [Parameter(Mandatory)] [int]$Port,
@@ -12,46 +11,39 @@ param(
 . "$PSScriptRoot/common.ps1"
 $log = Join-Path $OutDir 'consent.log'
 $neurobrix = $env:NBX_E2E_NEUROBRIX
-$offloadStrategies = @('cpu_offload', 'zero3', 'layer_streaming')
+Remove-Item env:NBX_FORCE_STRATEGY -ErrorAction SilentlyContinue
 
-Write-Step 'Consent: neurobrix run stops with 75'
-$forced = $null
-foreach ($strategy in $offloadStrategies) {
-  $env:NBX_FORCE_STRATEGY = $strategy
-  $code = Invoke-Logged $log $neurobrix @('run', '--model', $Model, '--prompt', 'Hello', '--max-tokens', '4')
-  "strategy $strategy -> exit $code" | Tee-Object -FilePath $log -Append | Out-Host
-  if ($code -eq 75) { $forced = $strategy; break }
-}
-Assert-True ($null -ne $forced) "No offload strategy produced the consent exit (75); see consent.log."
-Set-Output 'NBX_E2E_SLOW_STRATEGY' $forced
+Write-Step 'CPU-only: neurobrix run without --accept-slow answers (no 75)'
+$runOut = Join-Path $OutDir 'consent-run.log'
+$emptyStdin = [System.IO.Path]::Combine($env:RUNNER_TEMP, 'empty-stdin.txt')
+New-Item -ItemType File -Force -Path $emptyStdin | Out-Null
+$process = Start-Process -FilePath $neurobrix -NoNewWindow -PassThru -Wait `
+  -ArgumentList @('run', '--model', $Model, '--prompt', '"Name one planet of the solar system."', '--max-tokens', '24') `
+  -RedirectStandardInput $emptyStdin `
+  -RedirectStandardOutput $runOut -RedirectStandardError "$runOut.err"
+$code = $process.ExitCode
+Get-Content $runOut, "$runOut.err" -ErrorAction SilentlyContinue | Tee-Object -FilePath $log -Append | Out-Host
+"run without --accept-slow -> exit $code" | Tee-Object -FilePath $log -Append | Out-Host
+Assert-True ($code -ne 75) 'The run asked for slow-plan consent on a CPU-only machine for a small model.'
+Assert-True ($code -eq 0) "The run exited with $code."
+Assert-True (((Get-Content $runOut -Raw) -as [string]).Trim().Length -gt 0) 'The run printed no answer.'
+Invoke-Logged $log $neurobrix @('stop') | Out-Null
 End-Step
 
-Write-Step "Consent: the server answers 409 ($forced forced)"
-$env:NBX_FORCE_STRATEGY = $forced
-$serveLog = Join-Path $OutDir 'serve-slow.log'
+Write-Step 'CPU-only: the server answers 200 without the consent header (no 409)'
+$serveLog = Join-Path $OutDir 'serve-consent.log'
 $server = Start-Serve $neurobrix $Model $Port $serveLog
 try {
-  Assert-True (Wait-Serve $server $Port 1800) 'The slow-plan server did not become ready.'
-  $reply = Invoke-Chat $Port $Model 'Hello' 4
-  $reply.Body | Out-File -FilePath (Join-Path $OutDir 'consent-409.json') -Encoding utf8
+  Assert-True (Wait-Serve $server $Port 1800) 'The server did not become ready.'
+  $reply = Invoke-Chat $Port $Model 'Name one planet of the solar system.' 24
+  $reply.Body | Out-File -FilePath (Join-Path $OutDir 'consent-200.json') -Encoding utf8
   "HTTP $($reply.Status): $($reply.Body)" | Tee-Object -FilePath $log -Append | Out-Host
-  Assert-True ($reply.Status -eq 409) "Expected HTTP 409, got $($reply.Status)."
-  $payload = $reply.Body | ConvertFrom-Json
-  Assert-True ($payload.error -eq 'slow_plan_consent_required') "Unexpected 409 payload: $($reply.Body)"
-End-Step
-
-Write-Step 'Consent: nibux exec stops with 75'
-  $project = Join-Path $env:RUNNER_TEMP 'nibux-consent'
-  New-Item -ItemType Directory -Force -Path $project | Out-Null
-  Push-Location $project
-  $code = Invoke-Logged (Join-Path $OutDir 'nibux-consent.log') $env:NBX_E2E_NIBUX @('exec', 'Say hello.',
-    '--base-url', "http://127.0.0.1:$Port/v1", '--model', $Model, '--output-format', 'json',
-    '--tools', 'minimal', '--max-tokens', '16', '--max-turns', '1', '--context-tokens', '4096')
-  Pop-Location
-  "nibux exec without --accept-slow -> exit $code" | Tee-Object -FilePath $log -Append | Out-Host
-  Assert-True ($code -eq 75) "nibux exec exited with $code, expected 75."
+  Assert-True ($reply.Status -ne 409) 'The server asked for slow-plan consent on a CPU-only machine for a small model.'
+  Assert-True ($reply.Status -eq 200) "Expected HTTP 200, got $($reply.Status)."
+  $content = (($reply.Body | ConvertFrom-Json).choices[0].message.content).Trim()
+  "server answer without the consent header: $content" | Tee-Object -FilePath $log -Append | Out-Host
+  Assert-True ($content.Length -gt 0) 'The server answered with an empty text.'
 } finally {
   Stop-Serve $neurobrix $server $Port $serveLog
-  Remove-Item env:NBX_FORCE_STRATEGY -ErrorAction SilentlyContinue
 }
 End-Step

@@ -1,7 +1,9 @@
 name: E2E Windows ARM64
 
 # Run by hand only (never on push): one end-to-end pass of Studio, the engine
-# and nibux on a Windows ARM64 machine, on the CPU.
+# and nibux on a Windows ARM64 machine, on the CPU. The slow-plan consent gate
+# (75 / 409) is proven on a machine with an accelerator; here the CPU-only side
+# of the contract is: a small model answers without consent.
 # With no input it is a dry run on current builds: Studio is built from this
 # ref, the engine and nibux from their repositories' refs. For a release
 # candidate, give the RC artifacts instead.
@@ -236,8 +238,8 @@ jobs:
       - name: nibux install and one answer
         run: ./scripts/e2e/windows-arm64/nibux.ps1 -Wheels $env:NBX_E2E_NIBUX_WHEELS -Model $env:NIBUX_MODEL -Port $env:PORT -OutDir $env:OUT
 
-      - name: Slow-plan consent path
-        run: ./scripts/e2e/windows-arm64/consent.ps1 -Model $env:NIBUX_MODEL -Port $env:PORT -OutDir $env:OUT
+      - name: Slow-plan consent contract on a CPU-only machine (answers without consent)
+        run: ./scripts/e2e/windows-arm64/consent.ps1 -Model $env:MODEL -Port $env:PORT -OutDir $env:OUT
 
       - name: Stop any server left running
         if: always()

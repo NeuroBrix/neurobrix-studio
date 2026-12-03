@@ -26,9 +26,9 @@ $nibuxVersion = Read-Match 'nibux.log' '^(nibux \S+)$'
 $nibuxResult = Read-Match 'nibux.log' 'nibux result: (.*)'
 $nibuxAnswer = $null
 if ($nibuxResult) { try { $nibuxAnswer = ($nibuxResult | ConvertFrom-Json).answer } catch { } }
-$consentRun = Read-Match 'consent.log' '(strategy \S+ -> exit 75)'
+$consentRun = Read-Match 'consent.log' 'run without --accept-slow -> exit (\d+)'
 $consentHttp = Read-Match 'consent.log' '^(HTTP \d+):'
-$consentNibux = Read-Match 'consent.log' 'nibux exec without --accept-slow -> exit (\d+)'
+$consentAnswer = Read-Match 'consent.log' 'server answer without the consent header: (.*)'
 
 $rows = [ordered]@{
   'Studio installer' = (Or-Missing $(if ($installer) { "$(Split-Path $installer -Leaf) ($installerSha)" }))
@@ -38,9 +38,9 @@ $rows = [ordered]@{
   "TinyLlama CPU answer ($env:MODEL)" = (Or-Missing $answer)
   'nibux' = (Or-Missing $nibuxVersion)
   "nibux answer ($env:NIBUX_MODEL)" = (Or-Missing $nibuxAnswer)
-  'Consent: neurobrix run' = (Or-Missing $consentRun)
-  'Consent: server' = (Or-Missing $consentHttp)
-  'Consent: nibux exec exit' = (Or-Missing $consentNibux)
+  'CPU-only consent contract: run without --accept-slow, exit (0 expected, not 75)' = (Or-Missing $consentRun)
+  'CPU-only consent contract: server without the header (HTTP 200 expected, not 409)' = (Or-Missing $consentHttp)
+  'CPU-only consent contract: server answer' = (Or-Missing $consentAnswer)
 }
 $md = @('## Windows ARM64 end to end (CPU)', '', '| Check | Result |', '| --- | --- |')
 foreach ($key in $rows.Keys) { $md += "| $key | $($rows[$key] -replace '\|', '\|') |" }
@@ -63,10 +63,10 @@ $record = [ordered]@{
   answer = $answer
   nibux = $nibuxVersion
   nibux_answer = $nibuxAnswer
-  consent_run = $consentRun
-  consent_http = $consentHttp
-  consent_nibux_exit = $consentNibux
-  rc = $(if ($answer -and $nibuxAnswer -and $consentRun -and $consentHttp -eq 'HTTP 409' -and $consentNibux -eq '75') { 0 } else { 1 })
+  cpu_only_run_without_accept_slow_exit = $consentRun
+  cpu_only_serve_without_header = $consentHttp
+  cpu_only_serve_answer = $consentAnswer
+  rc = $(if ($answer -and $nibuxAnswer -and $consentRun -eq '0' -and $consentHttp -eq 'HTTP 200' -and $consentAnswer) { 0 } else { 1 })
 }
 $record | ConvertTo-Json -Depth 3 | Out-File -FilePath (Join-Path $OutDir 'stat_run.json') -Encoding utf8
 Get-Content (Join-Path $OutDir 'stat_run.json') | Out-Host
