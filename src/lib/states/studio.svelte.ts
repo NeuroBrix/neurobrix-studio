@@ -792,9 +792,11 @@ export class StudioState {
             this.engineMaintenance = { phase: "settingUp" };
           }
         });
-        if (this.upgradeOutcome.success) {
-          // A fresh install stores the engine path on the native side: take it
-          // over so a later save from Settings cannot write the old value back.
+        if (isNativeRuntime()) {
+          // The native side saves the engine path and the setup record whenever
+          // it answers, success or not (a managed install whose setup failed
+          // keeps its new path and clears the record): take both over so a
+          // later save from Settings cannot write the old values back.
           const persisted = await loadSettings();
           if (
             persisted.engineExecutablePath !== this.settings.engineExecutablePath ||

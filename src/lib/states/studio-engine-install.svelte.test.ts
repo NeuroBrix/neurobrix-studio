@@ -36,17 +36,49 @@ describe("StudioStore engine install", () => {
     expect(studio.settings.servePort).toBe(9001);
   });
 
-  test("a failed install leaves the settings untouched", async () => {
-    studio.settings = { ...DEFAULT_SETTINGS, engineExecutablePath: "" };
+  test("a failed install keeps the settings the native side kept", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, engineExecutablePath: "", servePort: 9001 };
     native.invoke.mockImplementation(async (command: string) => {
       if (command === "engine_upgrade") return { success: false, message: "no python" };
+      if (command === "settings_load") return { ...DEFAULT_SETTINGS, engineExecutablePath: "" };
       throw new Error(`unexpected command ${command}`);
     });
 
     await studio.runEngineUpgrade();
 
     expect(studio.settings.engineExecutablePath).toBe("");
-    expect(native.invoke).not.toHaveBeenCalledWith("settings_load");
+    expect(studio.settings.servePort).toBe(9001);
+  });
+
+  test("a managed install whose setup failed: the saved engine path and the cleared setup record are taken over", async () => {
+    // qa 1595 B1: the native side saves the new managed engine path and clears engineSetupCompletedAt when setup
+    // fails after a successful managed install; the UI must take both, or a later Settings save writes the old ones back
+    studio.settings = {
+      ...DEFAULT_SETTINGS,
+      engineExecutablePath: "",
+      engineSetupCompletedAt: 1700000000,
+      servePort: 9001,
+    };
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_upgrade") {
+        return {
+          success: false,
+          message: "The engine was installed, but its setup (neurobrix setup) failed.",
+          diagnostics: "verification failed",
+        };
+      }
+      if (command === "settings_load") {
+        return { ...DEFAULT_SETTINGS, engineExecutablePath: MANAGED, engineSetupCompletedAt: null };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.runEngineUpgrade();
+
+    expect(studio.upgradeOutcome?.success).toBe(false);
+    expect(studio.settings.engineExecutablePath).toBe(MANAGED);
+    expect(studio.settings.engineSetupCompletedAt).toBeNull();
+    expect(studio.settings.servePort).toBe(9001);
   });
 });
 
@@ -199,10 +231,7 @@ describe("StudioStore start-up engine maintenance", () => {
 
     await studio.maintainEngine();
     expect(studio.engineMaintenance).toEqual({ phase: "deferred" });
-    expect(native.invoke).not.toHaveBeenCalledWith(
-      "engine_upgrade",
-      expect.objectContaining({ onStep: expect.anything() }),
-    );
+    expect(native.invoke.mock.calls.map((call) => call[0])).not.toContain("engine_upgrade");
 
     await studio.stopDaemon();
     await vi.waitFor(() =>
@@ -222,10 +251,7 @@ describe("StudioStore start-up engine maintenance", () => {
       { updateAvailable: false, latestVersion: "0.7.10" },
     );
     await studio.maintainEngine();
-    expect(native.invoke).not.toHaveBeenCalledWith(
-      "engine_upgrade",
-      expect.objectContaining({ onStep: expect.anything() }),
-    );
+    expect(native.invoke.mock.calls.map((call) => call[0])).not.toContain("engine_upgrade");
     expect(studio.engineMaintenance).toBeNull();
 
     native.invoke.mockReset();
