@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <img src="https://raw.githubusercontent.com/NeuroBrix/neurobrix-studio/main/docs/assets/studio-demo.gif" alt="NeuroBrix Studio: choosing a model from the model menu, asking a question and the answer streaming" width="720" />
+</p>
+
+<p align="center">
   <a href="https://neurobrix.org">Website</a> &nbsp;|&nbsp;
   <a href="https://github.com/NeuroBrix/neurobrix">Engine</a> &nbsp;|&nbsp;
   <a href="https://neurobrix.org/models">Model Hub</a> &nbsp;|&nbsp;
