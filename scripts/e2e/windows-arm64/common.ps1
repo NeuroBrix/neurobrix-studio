@@ -58,11 +58,13 @@ function Stop-Serve([string]$Neurobrix, $Process, [int]$Port, [string]$Log) {
   }
 }
 
-# Wait until the OpenAI endpoint answers /v1/models, or the server process ends.
+# Wait until the OpenAI endpoint answers /v1/models. `neurobrix serve` hands the
+# server to a background process and returns, so only a failed start (a
+# non-zero exit) or the timeout ends the wait early.
 function Wait-Serve($Process, [int]$Port, [int]$TimeoutSeconds) {
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
   while ((Get-Date) -lt $deadline) {
-    if ($Process.HasExited) { return $false }
+    if ($Process.HasExited -and $Process.ExitCode -ne 0) { return $false }
     try {
       Invoke-RestMethod -Uri "http://127.0.0.1:$Port/v1/models" -TimeoutSec 5 | Out-Null
       return $true
