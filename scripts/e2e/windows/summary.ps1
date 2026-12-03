@@ -1,6 +1,9 @@
 # Write the job summary and a stat_runs record (stat_run.json) from the step
 # outputs in -OutDir. Runs whatever the outcome: a missing output reads "not reached".
 param([Parameter(Mandatory)] [string]$OutDir)
+# Each Actions step is its own process: the shared helpers (Get-Leg) come from common.ps1, dot-sourced first;
+# its 'Stop' preference is then relaxed, since the summary must write its record on every failure path.
+. "$PSScriptRoot/common.ps1"
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Continue'
 # The summary runs on every failure path, also before any step created the output folder.
@@ -46,7 +49,7 @@ $rows = [ordered]@{
   'CPU-only consent contract: server without the header (HTTP 200 expected, not 409)' = (Or-Missing $consentHttp)
   'CPU-only consent contract: server answer' = (Or-Missing $consentAnswer)
 }
-$leg = Get-Leg
+$leg = try { Get-Leg } catch { [pscustomobject]@{ Arch = "leg not named ($_)"; Runner = 'unknown' } }
 $md = @("## Windows $($leg.Arch) end to end (CPU)", '', '| Check | Result |', '| --- | --- |')
 foreach ($key in $rows.Keys) { $md += "| $key | $($rows[$key] -replace '\|', '\|') |" }
 $md += ''
