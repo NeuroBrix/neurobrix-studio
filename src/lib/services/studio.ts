@@ -33,6 +33,8 @@ export interface StudioSettings {
   locale: string;
   theme: StudioTheme;
   engineExecutablePath: string;
+  /** When the engine's own `neurobrix setup` last finished after a Studio install or update (unix seconds). */
+  engineSetupCompletedAt?: number | null;
   serveHost: string;
   servePort: number;
   backend: string;
@@ -62,6 +64,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   locale: "en",
   theme: "system",
   engineExecutablePath: "",
+  engineSetupCompletedAt: null,
   serveHost: "127.0.0.1",
   servePort: 8765,
   backend: "auto",
@@ -345,11 +348,18 @@ export async function checkEngineRelease(currentVersion: string | null): Promise
   return invoke<ReleaseCheck>("engine_check_release", { currentVersion });
 }
 
-export async function upgradeEngine(): Promise<UpgradeOutcome> {
+/** A step of an engine install or update, told by the native side as it starts. */
+export type EngineMaintenanceStep = "setup";
+
+export async function upgradeEngine(
+  onStep: (step: EngineMaintenanceStep) => void = () => {},
+): Promise<UpgradeOutcome> {
   if (!isTauri()) {
     return { success: false, message: "Native Tauri runtime required." };
   }
-  return invoke<UpgradeOutcome>("engine_upgrade");
+  const channel = new Channel<EngineMaintenanceStep>();
+  channel.onmessage = onStep;
+  return invoke<UpgradeOutcome>("engine_upgrade", { onStep: channel });
 }
 
 export async function streamChat(

@@ -94,7 +94,10 @@ async fn engine_check_release(current_version: Option<String>) -> ReleaseCheck {
 }
 
 #[tauri::command]
-async fn engine_upgrade(app: AppHandle) -> UpgradeOutcome {
+async fn engine_upgrade(
+    app: AppHandle,
+    on_step: Channel<engine::installer::Step>,
+) -> UpgradeOutcome {
     let configured = configured_engine_path(&app);
     let Ok(data_dir) = app.path().app_data_dir() else {
         return UpgradeOutcome {
@@ -106,23 +109,37 @@ async fn engine_upgrade(app: AppHandle) -> UpgradeOutcome {
     let executed = {
         let data_dir = data_dir.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            engine::catalog::install_or_upgrade_engine_blocking(configured.as_deref(), &data_dir)
+            engine::catalog::install_or_upgrade_engine_blocking(
+                configured.as_deref(),
+                &data_dir,
+                &|step| {
+                    // the install notice shows the step; a closed channel (window gone) changes nothing
+                    let _ = on_step.send(step);
+                },
+            )
         })
         .await
     };
     match executed {
         Ok(executed) => {
-            if let Some(path) = executed.new_engine_path {
-                let mut settings = storage::load_settings(&data_dir);
+            let mut settings = storage::load_settings(&data_dir);
+            if let Some(path) = &executed.new_engine_path {
                 settings.engine_executable_path = path.to_string_lossy().into_owned();
-                if let Err(err) = storage::save_settings(&data_dir, &settings) {
-                    return UpgradeOutcome {
-                        success: false,
-                        message: "The engine was installed, but Studio could not save its path."
-                            .into(),
-                        diagnostics: Some(err),
-                    };
-                }
+            }
+            // whether the engine's own setup finished after this install or update (none recorded when it failed)
+            settings.engine_setup_completed_at = executed.setup_completed.then(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            });
+            if let Err(err) = storage::save_settings(&data_dir, &settings) {
+                return UpgradeOutcome {
+                    success: false,
+                    message: "The engine was installed, but Studio could not save its settings."
+                        .into(),
+                    diagnostics: Some(err),
+                };
             }
             executed.outcome
         }

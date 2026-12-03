@@ -588,10 +588,12 @@ fn compare_release(installed: Option<&str>, latest: Option<&str>) -> (bool, Opti
 }
 
 /// Install the latest engine when none is found, or upgrade the installed
-/// one, through the standard Python package tools (see `installer`).
+/// one, through the standard Python package tools, then run the engine's own
+/// `neurobrix setup -y` (see `installer`). `on_step` is told when setup starts.
 pub fn install_or_upgrade_engine_blocking(
     configured_path: Option<&std::path::Path>,
     data_dir: &std::path::Path,
+    on_step: &dyn Fn(installer::Step),
 ) -> installer::Executed {
     let located = locate_executable(EXECUTABLE_NAME, configured_path)
         .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
@@ -601,7 +603,13 @@ pub fn install_or_upgrade_engine_blocking(
         installer::local_engine_unsupported(),
         &|path| path.is_file(),
     );
-    installer::execute(plan, &SystemProcessRunner, &|name| which::which(name).ok())
+    installer::execute_then_setup(
+        plan,
+        located.as_deref(),
+        &SystemProcessRunner,
+        &|name| which::which(name).ok(),
+        on_step,
+    )
 }
 
 #[cfg(test)]

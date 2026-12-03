@@ -8,6 +8,11 @@
 //! - Refusals, by name: no supported platform, no Python 3.10+ to create the
 //!   engine environment, a package tool that failed or timed out.
 //!
+//! - After every successful install or update, whatever the tool, the engine's
+//!   own `neurobrix setup -y` runs ([`execute_then_setup`]): it installs the
+//!   per-platform compute build the engine resolves for this machine (PyTorch,
+//!   Triton Metal, …). Studio holds no copy of that logic and names no platform.
+//!
 //! Decision ([`plan`]) is pure and apart from execution ([`execute`]). Every
 //! command inherits the parent environment, so the standard pip variables
 //! (`PIP_FIND_LINKS`, `PIP_PRE`, `PIP_INDEX_URL`, …) apply as they would in a
@@ -27,6 +32,11 @@ const MIN_PYTHON: (u32, u32) = (3, 10);
 /// A full engine install downloads several packages on a slow link.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// `neurobrix setup` downloads and verifies a compute build (a PyTorch wheel can
+/// be gigabytes on a slow link).
+const SETUP_TIMEOUT: Duration = Duration::from_secs(3600);
+/// The engine's setup, non-interactive (its documented `-y` / `--yes`).
+pub const SETUP_ARGS: &[&str] = &["setup", "-y"];
 
 /// `pip install` arguments that bring the engine and its dependencies to
 /// the newest versions the configured index allows.
@@ -76,6 +86,16 @@ pub struct InstallOutcome {
 pub struct Executed {
     pub outcome: InstallOutcome,
     pub new_engine_path: Option<PathBuf>,
+    /// True once the engine's `neurobrix setup` finished with exit code 0.
+    pub setup_completed: bool,
+}
+
+/// The step [`execute_then_setup`] is in, told to the caller as it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    /// `neurobrix setup -y` is running.
+    Setup,
 }
 
 /// True when this build cannot run the local engine on this machine.
@@ -305,6 +325,7 @@ fn managed_install(
     Executed {
         outcome: installed,
         new_engine_path: Some(executable),
+        setup_completed: false,
     }
 }
 
@@ -378,6 +399,71 @@ fn done(outcome: InstallOutcome) -> Executed {
     Executed {
         outcome,
         new_engine_path: None,
+        setup_completed: false,
+    }
+}
+
+/// [`execute`], then — when the install or update succeeded — the engine's own
+/// `neurobrix setup -y`, run with the engine program Studio will use: the one a
+/// managed install just created, else `engine` (the located program the plan was
+/// made from). `on_step` is told before setup starts (the install notice shows
+/// it). A setup that exits non-zero, times out or cannot start is a failure,
+/// with its output as the diagnostics; the engine path of a managed install is
+/// still returned so Studio keeps it.
+pub fn execute_then_setup(
+    plan: InstallPlan,
+    engine: Option<&Path>,
+    runner: &dyn ProcessRunner,
+    find_tool: &dyn Fn(&str) -> Option<PathBuf>,
+    on_step: &dyn Fn(Step),
+) -> Executed {
+    let mut executed = execute(plan, runner, find_tool);
+    if !executed.outcome.success {
+        return executed;
+    }
+    let Some(program) = executed
+        .new_engine_path
+        .clone()
+        .or_else(|| engine.map(Path::to_path_buf))
+    else {
+        executed.outcome = fail(
+            "The engine was installed, but Studio does not know where its program is, so its setup \
+             (neurobrix setup) could not run.",
+            None,
+        );
+        return executed;
+    };
+    on_step(Step::Setup);
+    let setup = run_setup(runner, &program);
+    if setup.success {
+        executed.setup_completed = true;
+        executed.outcome.message = format!("{} {}", executed.outcome.message, setup.message);
+    } else {
+        executed.outcome = setup;
+    }
+    executed
+}
+
+fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOutcome {
+    const FAILED: &str = "The engine was installed, but its setup (neurobrix setup) failed.";
+    match runner.run(program, SETUP_ARGS, &[], SETUP_TIMEOUT) {
+        Ok(out) if out.exit_code == Some(0) => InstallOutcome {
+            success: true,
+            message: "Its setup finished (neurobrix setup).".into(),
+            diagnostics: None,
+        },
+        Ok(out) => fail(
+            FAILED,
+            non_empty_excerpt(&format!("{}{}", out.stdout, out.stderr)),
+        ),
+        Err(ProcessFailure::Timeout { stderr }) => fail(
+            &format!(
+                "{FAILED} It did not finish within {} minutes.",
+                SETUP_TIMEOUT.as_secs() / 60
+            ),
+            non_empty_excerpt(&stderr),
+        ),
+        Err(ProcessFailure::Spawn(err)) => fail(FAILED, Some(excerpt(&err))),
     }
 }
 
@@ -655,5 +741,200 @@ mod tests {
     fn parses_python_versions() {
         assert_eq!(parse_major_minor("3.12"), Some((3, 12)));
         assert_eq!(parse_major_minor("garbage"), None);
+    }
+
+    /// Answers each call by its arguments: `setup_exit` for the engine's setup, 0 for everything else; records calls.
+    struct SetupRunner {
+        calls: Mutex<Vec<(PathBuf, Vec<String>)>>,
+        setup_exit: i32,
+        install_exit: i32,
+    }
+
+    impl ProcessRunner for SetupRunner {
+        fn run(
+            &self,
+            program: &Path,
+            args: &[&str],
+            _env: &[(String, String)],
+            _timeout: Duration,
+        ) -> Result<ProcessOutcome, ProcessFailure> {
+            self.calls.lock().unwrap().push((
+                program.to_path_buf(),
+                args.iter().map(|a| (*a).to_owned()).collect(),
+            ));
+            let is_setup = args == SETUP_ARGS;
+            Ok(ProcessOutcome {
+                exit_code: Some(if is_setup {
+                    self.setup_exit
+                } else {
+                    self.install_exit
+                }),
+                stdout: if is_setup {
+                    "Plan: triton -> install\n".into()
+                } else {
+                    String::new()
+                },
+                stderr: if is_setup {
+                    "setup exploded".into()
+                } else {
+                    String::new()
+                },
+            })
+        }
+    }
+
+    fn setup_runner(install_exit: i32, setup_exit: i32) -> SetupRunner {
+        SetupRunner {
+            calls: Mutex::new(Vec::new()),
+            setup_exit,
+            install_exit,
+        }
+    }
+
+    #[test]
+    fn an_update_runs_the_engines_setup_with_the_located_engine_after_pip() {
+        let runner = setup_runner(0, 0);
+        let engine = PathBuf::from("/venv/bin/neurobrix");
+        let seen: Mutex<Vec<Step>> = Mutex::new(Vec::new());
+        let result = execute_then_setup(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            Some(&engine),
+            &runner,
+            &|_| None,
+            &|s| seen.lock().unwrap().push(s),
+        );
+        assert!(result.outcome.success, "{}", result.outcome.message);
+        assert!(result.setup_completed);
+        assert!(result.outcome.message.contains("neurobrix setup"));
+        let calls = runner.calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        assert_eq!(last.0, engine);
+        assert_eq!(last.1, vec!["setup".to_owned(), "-y".to_owned()]);
+        assert!(calls[..calls.len() - 1]
+            .iter()
+            .all(|(_, a)| a != &vec!["setup".to_owned(), "-y".to_owned()]));
+        assert_eq!(*seen.lock().unwrap(), vec![Step::Setup]);
+    }
+
+    #[test]
+    fn a_uv_tool_or_pipx_update_runs_the_setup_too() {
+        for plan in [InstallPlan::UvToolUpgrade, InstallPlan::PipxUpgrade] {
+            let runner = setup_runner(0, 0);
+            let engine = PathBuf::from("/tools/bin/neurobrix");
+            let result = execute_then_setup(
+                plan,
+                Some(&engine),
+                &runner,
+                &|name| Some(PathBuf::from(format!("/usr/bin/{name}"))),
+                &|_| {},
+            );
+            assert!(
+                result.outcome.success && result.setup_completed,
+                "{}",
+                result.outcome.message
+            );
+            assert_eq!(runner.calls.lock().unwrap().last().unwrap().0, engine);
+        }
+    }
+
+    #[test]
+    fn a_failed_setup_is_a_failure_with_its_output_and_records_nothing() {
+        let runner = setup_runner(0, 3);
+        let engine = PathBuf::from("/venv/bin/neurobrix");
+        let result = execute_then_setup(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            Some(&engine),
+            &runner,
+            &|_| None,
+            &|_| {},
+        );
+        assert!(!result.outcome.success);
+        assert!(!result.setup_completed);
+        assert!(
+            result
+                .outcome
+                .message
+                .contains("its setup (neurobrix setup) failed"),
+            "{}",
+            result.outcome.message
+        );
+        let diagnostics = result.outcome.diagnostics.unwrap_or_default();
+        assert!(
+            diagnostics.contains("setup exploded") && diagnostics.contains("Plan: triton"),
+            "{diagnostics}"
+        );
+    }
+
+    #[test]
+    fn a_failed_install_never_runs_the_setup() {
+        let runner = setup_runner(1, 0);
+        let engine = PathBuf::from("/venv/bin/neurobrix");
+        let seen: Mutex<Vec<Step>> = Mutex::new(Vec::new());
+        let result = execute_then_setup(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            Some(&engine),
+            &runner,
+            &|_| None,
+            &|s| seen.lock().unwrap().push(s),
+        );
+        assert!(!result.outcome.success && !result.setup_completed);
+        assert!(runner
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, a)| a != &vec!["setup".to_owned(), "-y".to_owned()]));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unsupported_machine_runs_no_setup() {
+        let runner = setup_runner(0, 0);
+        let result =
+            execute_then_setup(InstallPlan::Unsupported, None, &runner, &|_| None, &|_| {});
+        assert!(!result.outcome.success && !result.setup_completed);
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_install_runs_the_setup_of_the_engine_it_just_created() {
+        let dir = std::env::temp_dir().join(format!("studio-setup-test-{}", std::process::id()));
+        let env_dir = dir.join(MANAGED_ENV_DIR);
+        std::fs::create_dir_all(env_dir.join("bin")).unwrap();
+        std::fs::write(env_dir.join("bin").join("python"), "").unwrap(); // a complete environment, kept
+        std::fs::write(env_dir.join("bin").join("neurobrix"), "").unwrap(); // what pip leaves there
+        let runner = setup_runner(0, 0);
+        let result = execute_then_setup(
+            InstallPlan::ManagedInstall {
+                env_dir: env_dir.clone(),
+            },
+            None,
+            &runner,
+            &|_| None,
+            &|_| {},
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            result.outcome.success && result.setup_completed,
+            "{}",
+            result.outcome.message
+        );
+        assert_eq!(
+            result.new_engine_path.as_deref(),
+            Some(managed_engine_executable(&env_dir).as_path())
+        );
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.last().unwrap().0, managed_engine_executable(&env_dir));
+        assert_eq!(
+            calls.last().unwrap().1,
+            vec!["setup".to_owned(), "-y".to_owned()]
+        );
     }
 }

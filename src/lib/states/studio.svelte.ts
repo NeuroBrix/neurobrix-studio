@@ -50,7 +50,7 @@ import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.
 
 /** The start-up engine install/update, as the notice shows it. */
 export type EngineMaintenanceNotice =
-  | { phase: "installing" | "updating" | "deferred" }
+  | { phase: "installing" | "updating" | "settingUp" | "deferred" }
   | { phase: "done"; message: string }
   | { phase: "failed"; message: string; diagnostics?: string };
 
@@ -782,15 +782,30 @@ export class StudioState {
     this.upgradeOutcome = null;
     const run = (async () => {
       try {
-        this.upgradeOutcome = await upgradeEngine();
-        if (this.upgradeOutcome.success) {
-          // A fresh install stores the engine path on the native side: take it
-          // over so a later save from Settings cannot write the old value back.
+        this.upgradeOutcome = await upgradeEngine((step) => {
+          // the engine's own `neurobrix setup` runs after every install or update: the notice says so
+          if (
+            step === "setup" &&
+            this.engineMaintenance !== null &&
+            this.engineMaintenance.phase !== "deferred"
+          ) {
+            this.engineMaintenance = { phase: "settingUp" };
+          }
+        });
+        if (isNativeRuntime()) {
+          // The native side saves the engine path and the setup record whenever
+          // it answers, success or not (a managed install whose setup failed
+          // keeps its new path and clears the record): take both over so a
+          // later save from Settings cannot write the old values back.
           const persisted = await loadSettings();
-          if (persisted.engineExecutablePath !== this.settings.engineExecutablePath) {
+          if (
+            persisted.engineExecutablePath !== this.settings.engineExecutablePath ||
+            persisted.engineSetupCompletedAt !== this.settings.engineSetupCompletedAt
+          ) {
             this.settings = {
               ...this.settings,
               engineExecutablePath: persisted.engineExecutablePath,
+              engineSetupCompletedAt: persisted.engineSetupCompletedAt,
             };
           }
         }

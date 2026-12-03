@@ -11,6 +11,16 @@ test("progress is announced as busy and cannot be dismissed", async () => {
   expect(screen.container.querySelector("button")).toBeNull();
 });
 
+test("the engine's setup step is shown as busy progress with its own text", async () => {
+  const screen = await render(EngineMaintenanceNotice, {
+    notice: { phase: "settingUp" },
+    dismiss: () => {},
+  });
+  await expect.element(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+  await expect.element(screen.getByText(/neurobrix setup/)).toBeVisible();
+  expect(screen.container.querySelector("button")).toBeNull();
+});
+
 test("a failure is an alert with its diagnostics and can be dismissed", async () => {
   const dismiss = vi.fn();
   const screen = await render(EngineMaintenanceNotice, {
