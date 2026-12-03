@@ -89,12 +89,14 @@ enum Next {
 struct Known {
     requires: Option<String>,
     covered: Option<Vec<(u32, u32)>>,
-    refused_minors: Vec<(u32, u32)>,
+    /// Exact releases the engine's plan refused (`3.11.0rc1`): never a whole minor,
+    /// so the released patch of a refused pre-release is still tried.
+    refused_releases: Vec<String>,
 }
 
 impl Known {
     /// Why `version` need not be tried, when the engine already said so.
-    fn skip(&self, version: (u32, u32, u32)) -> Option<String> {
+    fn skip(&self, version: (u32, u32, u32), release: &str) -> Option<String> {
         let text = format!("{}.{}.{}", version.0, version.1, version.2);
         if outside_requires(&text, self.requires.as_deref()) {
             return Some(format!(
@@ -110,14 +112,10 @@ impl Known {
                 ));
             }
         }
-        self.refused_minors
-            .contains(&(version.0, version.1))
-            .then(|| {
-                format!(
-                    "the engine's setup plan refused Python {}.{}",
-                    version.0, version.1
-                )
-            })
+        self.refused_releases
+            .iter()
+            .any(|r| r == release)
+            .then(|| format!("the engine's setup plan refused Python {release}"))
     }
 }
 
@@ -181,10 +179,10 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
         }
     };
     for version in versions {
-        let Some(parts) = parse_version(&version) else {
+        let Some(parts) = interpreters::parse_version(&version) else {
             continue;
         };
-        if known.skip(parts).is_some() {
+        if known.skip(parts, &version).is_some() {
             continue;
         }
         let path = match uv_provision::install(tools.runner, &uv, tools.data_dir, &version) {
@@ -200,6 +198,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
         let interpreter = Interpreter {
             path,
             version: parts,
+            release: version.clone(),
             source: Source::Provisioned,
         };
         match attempt(env_dir, &interpreter, tools, &mut known, &mut refusals) {
@@ -226,7 +225,7 @@ fn attempt(
             reason,
         })
     };
-    if let Some(reason) = known.skip(interpreter.version) {
+    if let Some(reason) = known.skip(interpreter.version, &interpreter.release) {
         refuse(refusals, reason);
         return Next::TryAnother;
     }
@@ -237,9 +236,7 @@ fn attempt(
             Next::TryAnother
         }
         Err(Stop::Python { reason, covered }) => {
-            known
-                .refused_minors
-                .push((interpreter.version.0, interpreter.version.1));
+            known.refused_releases.push(interpreter.release.clone());
             if covered.is_some() {
                 known.covered = covered;
             }
@@ -410,15 +407,6 @@ fn parse_minor(text: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = text.split('.');
-    Some((
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ))
-}
-
 fn label(interpreter: &Interpreter) -> String {
     format!(
         "Python {} ({})",
@@ -573,7 +561,7 @@ mod tests {
     fn version_rule(path: &'static str, v: &'static str) -> Rule {
         (
             Box::new(move |p, a| {
-                p == path && a.first().is_some_and(|x| x == "-c") && a[1].contains("version_info")
+                p == path && a.first().is_some_and(|x| x == "-c") && a[1].contains("python_version")
             }),
             0,
             format!("{v}\n"),
@@ -700,7 +688,7 @@ mod tests {
         assert!(msg.contains("Studio installed this Python itself"), "{msg}");
         assert!(msg.contains("Not used: Python 3.15.2"), "{msg}");
         let calls = script.calls();
-        // uv's own 3.15 is not tried: the engine already refused that minor version
+        // uv's own 3.15.2 is not tried: the engine already refused that very release
         assert!(
             !calls
                 .iter()
@@ -724,6 +712,111 @@ mod tests {
         );
         assert_eq!(*steps.lock().unwrap(), vec![Step::Python, Step::Setup]);
         assert!(executed.outcome.diagnostics.unwrap().contains("cp315"));
+    }
+
+    #[test]
+    fn a_refused_pre_release_does_not_rule_out_the_released_patch_of_its_minor() {
+        // Ubuntu 22.04: its only python3.11 is 3.11.0rc1; the engine refuses a pre-release
+        // (scope python, 3.11 still covered) and uv offers the released 3.11.14
+        const RC: &str = "/usr/bin/python3.11";
+        const UV_311: &str = "/data/python/cpython-3.11.14/bin/python3.11";
+        static BUILT_WITH_RC: Mutex<bool> = Mutex::new(false);
+        let plan_rc = r#"{"refusal_reason": "Python 3.11.0rc1 is a pre-release.", "remedy": "Use a released Python.", "refusal_scope": "python", "covered_python": ["3.10", "3.11", "3.12", "3.13"]}"#;
+        let script = Script::new()
+            // what a real 3.11.0rc1 answers to each version probe
+            .on(
+                |p, a| p == RC && a.len() > 1 && a[1].contains("version_info"),
+                0,
+                "3.11.0\n",
+                "",
+            )
+            .on(
+                |p, a| p == RC && a.len() > 1 && a[1].contains("python_version"),
+                0,
+                "3.11.0rc1\n",
+                "",
+            )
+            .on(
+                |p, a| {
+                    if a.len() > 1 && a[0] == "-m" && a[1] == "venv" {
+                        *BUILT_WITH_RC.lock().unwrap() = p == RC;
+                        return true;
+                    }
+                    false
+                },
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a.contains(&"install".to_string()),
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a[1].contains("Requires-Python"),
+                0,
+                ">=3.10\n",
+                "",
+            )
+            .on(
+                |p, a| {
+                    p == ENGINE
+                        && a.contains(&"--plan-only".to_string())
+                        && *BUILT_WITH_RC.lock().unwrap()
+                },
+                0,
+                plan_rc,
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a.contains(&"--plan-only".to_string()),
+                0,
+                r#"{"refusal_reason": null}"#,
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a == ["setup", "-y"],
+                0,
+                "Setup complete and verified.",
+                "",
+            )
+            .on(
+                |p, a| p == "/data/uv/uv" && a[..2] == ["python", "list"],
+                0,
+                r#"[{"version":"3.11.14","implementation":"cpython","variant":"default"}]"#,
+                "",
+            )
+            .on(
+                |p, a| p == "/data/uv/uv" && a[..2] == ["python", "install"],
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| {
+                    p == "/data/uv/uv"
+                        && a[..2] == ["python", "find"]
+                        && a.contains(&"3.11.14".to_string())
+                },
+                0,
+                "/data/python/cpython-3.11.14/bin/python3.11\n",
+                "",
+            );
+        let machine =
+            FakeMachine::with_files(&[RC, UV_311, ENGINE, "/data/uv/uv"]).var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &str| None;
+        let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
+        let msg = &executed.outcome.message;
+        assert!(executed.outcome.success, "{msg}");
+        assert!(msg.contains("Python 3.11.14"), "{msg}");
+        assert!(msg.contains("Not used: Python 3.11.0rc1"), "{msg}");
+        assert!(script
+            .calls()
+            .iter()
+            .any(|c| c.contains("python install --no-bin 3.11.14")));
     }
 
     #[test]
@@ -939,9 +1032,9 @@ mod tests {
             covered: Some(vec![(3, 12), (3, 13)]),
             ..Default::default()
         };
-        assert!(known.skip((3, 13, 9)).is_none());
+        assert!(known.skip((3, 13, 9), "3.13.9").is_none());
         assert!(known
-            .skip((3, 14, 1))
+            .skip((3, 14, 1), "3.14.1")
             .unwrap()
             .contains("covers Python 3.12, 3.13 only"));
     }

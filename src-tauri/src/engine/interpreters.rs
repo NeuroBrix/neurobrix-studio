@@ -25,7 +25,8 @@ use super::process::{ProcessOutcome, ProcessRunner};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A login shell reads the user's profile files; a slow one is skipped, not waited for.
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
-const VERSION_PROBE: &str = "import sys; print('%d.%d.%d' % sys.version_info[:3])";
+/// The exact release (`3.11.0rc1`, not `3.11.0`): a pre-release must stay apart from the release.
+const VERSION_PROBE: &str = "import platform; print(platform.python_version())";
 const PATH_START: &str = "__NBX_PATH_START__";
 const PATH_END: &str = "__NBX_PATH_END__";
 /// On macOS `/usr/bin/python3` is a stub: without the Command Line Tools it opens
@@ -150,13 +151,16 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interpreter {
     pub path: PathBuf,
+    /// Numbers, for ordering and requires-python.
     pub version: (u32, u32, u32),
+    /// The exact release as the interpreter states it (`3.11.0rc1`).
+    pub release: String,
     pub source: Source,
 }
 
 impl Interpreter {
     pub fn version_text(&self) -> String {
-        format!("{}.{}.{}", self.version.0, self.version.1, self.version.2)
+        self.release.clone()
     }
 }
 
@@ -185,9 +189,10 @@ pub fn discover(
         }
         seen.push(real);
         match probe_version(runner, &path) {
-            Ok(version) => found.usable.push(Interpreter {
+            Ok((version, release)) => found.usable.push(Interpreter {
                 path,
                 version,
+                release,
                 source,
             }),
             Err(reason) => found.unusable.push((path, reason)),
@@ -199,18 +204,23 @@ pub fn discover(
 }
 
 /// Ask an interpreter its version.
-pub fn probe_version(runner: &dyn ProcessRunner, python: &Path) -> Result<(u32, u32, u32), String> {
+pub fn probe_version(
+    runner: &dyn ProcessRunner,
+    python: &Path,
+) -> Result<((u32, u32, u32), String), String> {
     match runner.run(python, &["-c", VERSION_PROBE], &[], PROBE_TIMEOUT) {
         Ok(ProcessOutcome {
             exit_code: Some(0),
             stdout,
             ..
-        }) => parse_version(stdout.trim()).ok_or_else(|| {
-            format!(
-                "it answered '{}' instead of a version",
-                excerpt(stdout.trim())
-            )
-        }),
+        }) => parse_version(stdout.trim())
+            .map(|v| (v, stdout.trim().to_string()))
+            .ok_or_else(|| {
+                format!(
+                    "it answered '{}' instead of a version",
+                    excerpt(stdout.trim())
+                )
+            }),
         Ok(out) => Err(format!(
             "it exited with code {} when asked its version",
             out.exit_code
@@ -220,11 +230,17 @@ pub fn probe_version(runner: &dyn ProcessRunner, python: &Path) -> Result<(u32, 
     }
 }
 
-fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+/// `3.11.0rc1` -> (3, 11, 0): the micro's leading digits (a pre-release suffix is kept in the release text).
+pub(crate) fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
     let mut parts = text.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
-    let micro = parts.next()?.parse().ok()?;
+    let micro_text = parts.next()?;
+    let digits = micro_text.len()
+        - micro_text
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .len();
+    let micro = micro_text[..digits].parse().ok()?;
     Some((major, minor, micro))
 }
 
@@ -836,5 +852,15 @@ pub(crate) mod tests {
             py_launcher_line("Installed Pythons found by py Launcher for Windows"),
             None
         );
+    }
+
+    #[test]
+    fn a_pre_release_keeps_its_exact_release_beside_its_numbers() {
+        let runner = FakeRunner::default().version("/usr/bin/python3.11", "3.11.0rc1");
+        let (numbers, release) = probe_version(&runner, Path::new("/usr/bin/python3.11")).unwrap();
+        assert_eq!(numbers, (3, 11, 0));
+        assert_eq!(release, "3.11.0rc1");
+        assert_eq!(parse_version("3.13.9"), Some((3, 13, 9)));
+        assert_eq!(parse_version("3.14"), None);
     }
 }
