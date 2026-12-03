@@ -18,6 +18,7 @@ function Or-Missing($Value) { if ($Value) { $Value } else { 'not reached' } }
 $installer = $env:STUDIO_INSTALLER
 $installerSha = if ($installer -and (Test-Path $installer)) { (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant() } else { $null }
 $studioEngine = Read-Match 'studio-first-run.log' '"engine"\s*:\s*"([^"]+)"'
+$studioSetupAt = Read-Match 'studio-first-run.log' 'engine setup completed at \(unix s\): (\d+)'
 $rcEngine = $null
 $info = Join-Path $OutDir 'engine-info.json'
 if (Test-Path $info) { try { $rcEngine = (Get-Content $info -Raw | ConvertFrom-Json).engine } catch { } }
@@ -35,6 +36,7 @@ $consentAnswer = Read-Match 'consent.log' 'server answer without the consent hea
 $rows = [ordered]@{
   'Studio installer' = (Or-Missing $(if ($installer) { "$(Split-Path $installer -Leaf) ($installerSha)" }))
   'Studio first-run engine (Studio installs the latest from PyPI by itself; not the RC)' = (Or-Missing $studioEngine)
+  'Studio ran the engine setup itself (neurobrix setup, unix s)' = (Or-Missing $studioSetupAt)
   'Engine under test (the RC, installed in the test venv with PIP_FIND_LINKS)' = (Or-Missing $rcEngine)
   'Update check against PyPI' = (Or-Missing $update)
   "TinyLlama CPU answer ($env:MODEL)" = (Or-Missing $answer)
@@ -44,7 +46,8 @@ $rows = [ordered]@{
   'CPU-only consent contract: server without the header (HTTP 200 expected, not 409)' = (Or-Missing $consentHttp)
   'CPU-only consent contract: server answer' = (Or-Missing $consentAnswer)
 }
-$md = @('## Windows ARM64 end to end (CPU)', '', '| Check | Result |', '| --- | --- |')
+$leg = Get-Leg
+$md = @("## Windows $($leg.Arch) end to end (CPU)", '', '| Check | Result |', '| --- | --- |')
 foreach ($key in $rows.Keys) { $md += "| $key | $($rows[$key] -replace '\|', '\|') |" }
 $md += ''
 $md += "Run: $env:RUN_URL"
@@ -52,7 +55,8 @@ $md -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding u
 
 $record = [ordered]@{
   tag = 'rc-0312'
-  machine = 'GitHub windows-11-arm runner (CPU only)'
+  machine = "GitHub $($leg.Runner) runner, $($leg.Arch) (CPU only)"
+  arch = $leg.Arch
   studio_commit = $env:STUDIO_SHA
   run = $env:RUN_URL
   model = $env:MODEL
@@ -60,6 +64,7 @@ $record = [ordered]@{
   studio_installer = $installer
   studio_installer_sha256 = $installerSha
   studio_first_run_engine = $studioEngine
+  studio_engine_setup_completed_at = $studioSetupAt
   engine_under_test = $rcEngine
   update_check = $update
   answer = $answer
@@ -68,7 +73,7 @@ $record = [ordered]@{
   cpu_only_run_without_accept_slow_exit = $consentRun
   cpu_only_serve_without_header = $consentHttp
   cpu_only_serve_answer = $consentAnswer
-  rc = $(if ($answer -and $nibuxAnswer -and $consentRun -eq '0' -and $consentHttp -eq 'HTTP 200' -and $consentAnswer) { 0 } else { 1 })
+  rc = $(if ($studioSetupAt -and $answer -and $nibuxAnswer -and $consentRun -eq '0' -and $consentHttp -eq 'HTTP 200' -and $consentAnswer) { 0 } else { 1 })
 }
 $record | ConvertTo-Json -Depth 3 | Out-File -FilePath (Join-Path $OutDir 'stat_run.json') -Encoding utf8
 Get-Content (Join-Path $OutDir 'stat_run.json') | Out-Host

@@ -1,4 +1,4 @@
-# Shared helpers for the Windows ARM64 end-to-end run. Dot-source it.
+# Shared helpers for the Windows end-to-end run (ARM64 and x64 legs). Dot-source it.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -36,11 +36,27 @@ function Set-Output([string]$Name, [string]$Value) {
   Set-Item -Path "env:$Name" -Value $Value
 }
 
-# The PE machine field of an executable: 0xAA64 is ARM64.
+# The PE machine field of an executable: 0xAA64 is ARM64, 0x8664 is x64.
 function Get-PeMachine([string]$Path) {
   $bytes = [System.IO.File]::ReadAllBytes($Path)
   $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
   return [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
+}
+
+# The leg's architecture, from the job matrix: name, PE machine and wheel platform tag. No default: a leg names it.
+function Get-Leg {
+  foreach ($name in 'NBX_E2E_ARCH', 'NBX_E2E_PE_MACHINE', 'NBX_E2E_WHEEL_TAG', 'NBX_E2E_RUNNER') {
+    if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue)) { throw "$name is not set: the job matrix names the leg." }
+  }
+  [pscustomobject]@{ Arch = $env:NBX_E2E_ARCH; Machine = [Convert]::ToUInt16($env:NBX_E2E_PE_MACHINE, 16); WheelTag = $env:NBX_E2E_WHEEL_TAG; Runner = $env:NBX_E2E_RUNNER }
+}
+
+# Fail unless the executable is built for the leg's architecture.
+function Assert-LegMachine([string]$Path, [string]$What) {
+  $leg = Get-Leg
+  $machine = Get-PeMachine $Path
+  Assert-True ($machine -eq $leg.Machine) "$What is not $($leg.Arch) (PE machine 0x$('{0:X4}' -f $machine), expected 0x$('{0:X4}' -f $leg.Machine))."
+  return $machine
 }
 
 # Start `neurobrix serve --http` in the background; returns the process.

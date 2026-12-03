@@ -12,14 +12,14 @@ $log = Join-Path $OutDir 'nibux.log'
 
 Write-Step 'Install nibux'
 $env:PIP_FIND_LINKS = "$Wheels $env:NBX_E2E_ENGINE_WHEELS"
-$wheel = Get-ChildItem -Path $Wheels -Filter 'nbx_code-*-win_arm64.whl' | Select-Object -First 1
-Assert-True ($null -ne $wheel) "No win_arm64 nbx_code wheel in $Wheels."
+$tag = (Get-Leg).WheelTag
+$wheel = Get-ChildItem -Path $Wheels -Filter "nbx_code-*-$tag.whl" | Select-Object -First 1
+Assert-True ($null -ne $wheel) "No $tag nbx_code wheel in $Wheels."
 $code = Invoke-Logged $log $env:NBX_E2E_PYTHON @('-m', 'pip', 'install', '--disable-pip-version-check', $wheel.FullName)
 Assert-True ($code -eq 0) 'pip could not install nibux.'
 $nibux = Join-Path (Split-Path $env:NBX_E2E_PYTHON) 'nibux.exe'
 Assert-True ((Invoke-Logged $log $nibux @('--version')) -eq 0) 'nibux --version failed.'
-$machine = Get-PeMachine $nibux
-Assert-True ($machine -eq 0xAA64) "nibux is not ARM64 (PE machine 0x$('{0:X4}' -f $machine))."
+Assert-LegMachine $nibux 'nibux' | Out-Null
 Set-Output 'NBX_E2E_NIBUX' $nibux
 End-Step
 
