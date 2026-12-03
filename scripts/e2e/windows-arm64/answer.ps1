@@ -1,5 +1,5 @@
 # Import TinyLlama, serve it on the CPU and get one answer: printed, and
-# asserted non-empty. The server stays up for the nibux step.
+# asserted non-empty. The server is stopped at the end.
 param(
   [Parameter(Mandatory)] [string]$Model,
   [Parameter(Mandatory)] [int]$Port,
@@ -16,6 +16,7 @@ End-Step
 Write-Step "Serve $Model on the CPU and ask one question"
 $serveLog = Join-Path $OutDir 'serve.log'
 $server = Start-Serve $neurobrix $Model $Port $serveLog
+try {
 $ready = Wait-Serve $server $Port 1800
 if (-not $ready) {
   Get-Content $serveLog, "$serveLog.err" -ErrorAction SilentlyContinue | Out-Host
@@ -30,5 +31,7 @@ $content = (($reply.Body | ConvertFrom-Json).choices[0].message.content).Trim()
 "answer ($seconds s): $content" | Tee-Object -FilePath $log -Append | Out-Host
 $content | Out-File -FilePath (Join-Path $OutDir 'answer.txt') -Encoding utf8
 Assert-True ($content.Length -gt 0) 'The model answered with an empty text.'
-Set-Output 'NBX_E2E_SERVER_PID' "$($server.Id)"
+} finally {
+  Stop-Serve $neurobrix $server $Port $serveLog
+}
 End-Step

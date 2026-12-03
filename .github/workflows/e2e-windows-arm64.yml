@@ -39,6 +39,8 @@ permissions:
 
 env:
   MODEL: TinyLlama/TinyLlama-1.1B-Chat-v1.0
+  # nibux declares tools: a small model whose chat template has a tool-call format
+  NIBUX_MODEL: ibm-granite/granite-3.1-1b-a400m-instruct
   PORT: '8765'
   OUT: ${{ github.workspace }}\e2e-out
   CARGO_TERM_COLOR: always
@@ -168,16 +170,14 @@ jobs:
         run: ./scripts/e2e/windows-arm64/answer.ps1 -Model $env:MODEL -Port $env:PORT -OutDir $env:OUT
 
       - name: nibux install and one answer
-        run: ./scripts/e2e/windows-arm64/nibux.ps1 -Wheels $env:NBX_E2E_NIBUX_WHEELS -Model $env:MODEL -Port $env:PORT -OutDir $env:OUT
-
-      - name: Stop the server
-        if: always()
-        run: |
-          if ($env:NBX_E2E_NEUROBRIX) { & $env:NBX_E2E_NEUROBRIX stop 2>&1 | Out-Host }
-          if ($env:NBX_E2E_SERVER_PID) { Stop-Process -Id $env:NBX_E2E_SERVER_PID -Force -ErrorAction SilentlyContinue }
+        run: ./scripts/e2e/windows-arm64/nibux.ps1 -Wheels $env:NBX_E2E_NIBUX_WHEELS -Model $env:NIBUX_MODEL -Port $env:PORT -OutDir $env:OUT
 
       - name: Slow-plan consent path
-        run: ./scripts/e2e/windows-arm64/consent.ps1 -Model $env:MODEL -Port $env:PORT -OutDir $env:OUT
+        run: ./scripts/e2e/windows-arm64/consent.ps1 -Model $env:NIBUX_MODEL -Port $env:PORT -OutDir $env:OUT
+
+      - name: Stop any server left running
+        if: always()
+        run: if ($env:NBX_E2E_NEUROBRIX) { & $env:NBX_E2E_NEUROBRIX stop 2>&1 | Out-Host }
 
       - name: Keep logs and outputs
         if: always()

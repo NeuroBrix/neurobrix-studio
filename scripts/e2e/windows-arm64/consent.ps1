@@ -46,7 +46,7 @@ Write-Step 'Consent: nibux exec stops with 75'
   Push-Location $project
   $code = Invoke-Logged (Join-Path $OutDir 'nibux-consent.log') $env:NBX_E2E_NIBUX @('exec', 'Say hello.',
     '--base-url', "http://127.0.0.1:$Port/v1", '--model', $Model, '--output-format', 'json',
-    '--max-tokens', '16', '--max-turns', '1', '--context-tokens', '2048')
+    '--tools', 'minimal', '--max-tokens', '16', '--max-turns', '1', '--context-tokens', '4096')
   Pop-Location
   "nibux exec without --accept-slow -> exit $code" | Tee-Object -FilePath $log -Append | Out-Host
   Assert-True ($code -eq 75) "nibux exec exited with $code, expected 75."
