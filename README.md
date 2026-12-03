@@ -21,7 +21,7 @@
 
 ## Highlights (`v0.1.0`)
 
-- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (Apple Silicon `aarch64` & Intel `x86_64`), **Linux** (`.deb`, `.AppImage`, and `.rpm`), and **Windows** (NSIS `.exe` and `.msi`, with Microsoft Store `.msix` packaging prepared for Store submission), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
+- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe`, with Microsoft Store `.msix` packaging prepared for Store submission), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
 - **NeuroBrix Hub sign-in** — secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
 - **Local `neurobrix serve --http` lifecycle** — Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
 - **Multi-family AI workspace** — cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
@@ -34,29 +34,28 @@
 
 Download the installer for your platform from the [Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) page and verify direct downloads against `SHA256SUMS.txt`:
 
-| Platform | Architecture | Installer Formats |
-| --- | --- | --- |
-| **Windows** | `x86_64` | Unsigned NSIS `.exe` (per-user install, no UAC prompt) and `.msi` *(Microsoft Store listing pending)* |
-| **Linux** | `x86_64` | `.deb`, `.AppImage`, `.rpm` |
-| **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`, Studio UI only — local engine requires Apple Silicon) | `.dmg`, `.app.tar.gz` |
+| Platform | Installer Formats |
+| --- | --- |
+| **Windows** | NSIS `.exe`, installed per user by design (no administrator prompt) *(Microsoft Store listing pending)* |
+| **Linux** | `.deb`, `.AppImage`, `.rpm` — glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+) |
+| **macOS** | `.dmg` |
 
 ### Code signing and verification
 
 Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
 - **Windows (Microsoft Store — pending):** Microsoft Store publication (`9PN7J2XD0BV1`) is pending; until the Store listing is live, use the direct NSIS `.exe` installer below. The Store link will be added once the listing is live.
-- **Windows (direct download — SmartScreen):** Direct-download NSIS `.exe` (`installMode: currentUser`, no UAC administrator prompt) and `.msi` installers are unsigned. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
-- **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`.
-- **macOS (Gatekeeper):** macOS `.dmg` Developer ID signing and notarization are in progress and will be documented once verified on a clean Mac (`spctl -a -vv`). For unsigned builds, clear quarantine after dragging **NeuroBrix Studio.app** to `/Applications`: `xattr -cr "/Applications/NeuroBrix Studio.app"`.
+- **Windows (direct download — SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
+- **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`. The packages declare their glibc 2.35 floor, and every build is installed and started on clean Ubuntu 22.04 and Debian 12 images.
+- **macOS (Gatekeeper):** The `.dmg` and the app are signed with a Developer ID, notarized and stapled; check with `spctl -a -vv --type install` on the downloaded `.dmg`.
 
 ### Engine Requirement
 
 NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine and never imports Python internals or fabricates inference results.
 
 - **Tested engine range:** `>=0.7.0,<0.8` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and container format `v0.2`).
-- **Installing the engine:** Run `pip install --upgrade "neurobrix[pytorch]>=0.7.4,<0.8"` followed by `neurobrix setup` (which picks the PyTorch build for your GPU).
-- **macOS note:** The Studio UI runs on both Apple Silicon and Intel Macs; running the local NeuroBrix engine on macOS requires Apple Silicon.
-- **Engine upgrades:** Studio checks `https://neurobrix.org/api/release/latest` from **Settings** and lets you inspect or trigger engine updates without leaving the app.
+- **Installing the engine:** When no engine is found, **Settings → Install the engine** installs the latest `neurobrix` from PyPI into an environment Studio keeps in its own data folder (Python 3.10 or newer is needed). You can also install it yourself with `pip install --upgrade neurobrix`.
+- **Engine updates:** Studio compares the installed engine with the latest version on PyPI from **Settings**, and **Update engine now** upgrades it with the tool that installed it (`pip install --upgrade --upgrade-strategy eager neurobrix`, `uv tool upgrade` or `pipx upgrade`). Your pip configuration (`PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PRE`, …) applies as it does in a terminal.
 
 ## Architecture & Working Rules
 
