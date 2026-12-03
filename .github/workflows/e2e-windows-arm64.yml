@@ -41,7 +41,7 @@ on:
         required: false
         default: 'main'
       expected_sha256:
-        description: 'Space-separated file=sha256 pairs; each named file under test must match (e.g. the RC SHA256SUMS)'
+        description: 'file=sha256 pairs separated by ;, each named file under test must match (e.g. the RC SHA256SUMS)'
         required: false
         default: ''
 
