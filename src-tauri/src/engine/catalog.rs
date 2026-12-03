@@ -616,6 +616,32 @@ pub fn install_or_upgrade_engine_blocking(
 mod tests {
     use super::*;
 
+    /// Live check against PyPI, run by the Windows ARM64 end-to-end workflow
+    /// (`cargo test -- --ignored live_release_check`). The installed engine
+    /// version comes from that run; nothing in the app reads this variable.
+    #[tokio::test]
+    #[ignore = "network: run by the end-to-end workflow"]
+    async fn live_release_check_compares_the_installed_engine_with_pypi() {
+        let installed = std::env::var("NBX_E2E_ENGINE_VERSION").ok();
+        let check = check_latest_release(installed.clone()).await;
+        println!(
+            "release check: installed={:?} latest={:?} update_available={} error={:?}",
+            check.current_version, check.latest_version, check.update_available, check.error
+        );
+        assert!(
+            check.error.is_none(),
+            "release check failed: {:?}",
+            check.error
+        );
+        let latest = check.latest_version.expect("PyPI reports a latest version");
+        if let Some(installed) = installed {
+            // The same PEP 440 comparison the app makes (0.7.11rc1, .post1).
+            let newer =
+                version::is_newer(&latest, &installed).expect("both versions are PEP 440 versions");
+            assert_eq!(check.update_available, newer);
+        }
+    }
+
     #[test]
     fn a_release_candidate_or_post_release_on_pypi_is_an_update() {
         assert_eq!(
