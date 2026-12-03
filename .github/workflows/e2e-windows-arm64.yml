@@ -102,7 +102,7 @@ jobs:
             npm install --global corepack@0.36.0
             corepack enable pnpm
             pnpm install --frozen-lockfile
-            pnpm tauri build --bundles nsis -- --locked
+            pnpm tauri build --bundles nsis '--' --locked
             if ($LASTEXITCODE -ne 0) { throw 'The Studio build failed.' }
             Copy-Item src-tauri/target/release/bundle/nsis/*.exe $dir
           }
