@@ -43,6 +43,11 @@ jobs:
             args: '--bundles nsis'
             rust_targets: ''
             target_triple: ''
+          - label: Windows (arm64 NSIS)
+            os: windows-11-arm
+            args: '--bundles nsis'
+            rust_targets: ''
+            target_triple: ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -66,6 +71,13 @@ jobs:
       - name: Remove preinstalled Yarn shims on Windows
         if: runner.os == 'Windows'
         run: npm uninstall --global yarn
+
+      - name: Install rustup on Windows ARM64 (the image has none; rust-toolchain.toml pins the toolchain)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: |
+          curl -sSfL -o "${RUNNER_TEMP}/rustup-init.exe" https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe
+          "${RUNNER_TEMP}/rustup-init.exe" -y --no-modify-path --profile minimal --default-toolchain none
+          echo "${USERPROFILE}\\.cargo\\bin" >> "${GITHUB_PATH}"
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -181,7 +193,7 @@ jobs:
           security delete-keychain "${RUNNER_TEMP}/nbx-dmg-signing.keychain-db" 2>/dev/null || true
 
       - name: Build Microsoft Store MSIX (dry-run)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         run: |
           set -euo pipefail
           pnpm tauri build --config src-tauri/tauri.store.conf.json --no-bundle -- --locked
@@ -229,6 +241,11 @@ jobs:
             args: '--bundles nsis'
             rust_targets: ''
             target_triple: ''
+          - label: Windows (arm64 NSIS)
+            os: windows-11-arm
+            args: '--bundles nsis'
+            rust_targets: ''
+            target_triple: ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -252,6 +269,13 @@ jobs:
       - name: Remove preinstalled Yarn shims on Windows
         if: runner.os == 'Windows'
         run: npm uninstall --global yarn
+
+      - name: Install rustup on Windows ARM64 (the image has none; rust-toolchain.toml pins the toolchain)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        run: |
+          curl -sSfL -o "${RUNNER_TEMP}/rustup-init.exe" https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe
+          "${RUNNER_TEMP}/rustup-init.exe" -y --no-modify-path --profile minimal --default-toolchain none
+          echo "${USERPROFILE}\\.cargo\\bin" >> "${GITHUB_PATH}"
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -372,14 +396,14 @@ jobs:
           gh release upload "$TAG" "$DMG_PATH" --clobber
 
       - name: Build Microsoft Store MSIX (tag release)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         run: |
           set -euo pipefail
           pnpm tauri build --config src-tauri/tauri.store.conf.json --no-bundle -- --locked
           pwsh -NoProfile -File scripts/package-msix.ps1
 
       - name: Upload unsigned Microsoft Store MSIX submission artifact
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: studio-store-msix-${{ github.ref_name }}

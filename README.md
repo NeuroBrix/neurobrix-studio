@@ -21,7 +21,7 @@
 
 ## Highlights (`v0.1.0`)
 
-- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe`, with Microsoft Store `.msix` packaging prepared for Store submission), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
+- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe` for x86_64 and arm64, with Microsoft Store `.msix` packaging prepared for Store submission), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
 - **NeuroBrix Hub sign-in** — secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
 - **Local `neurobrix serve --http` lifecycle** — Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
 - **Multi-family AI workspace** — cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
@@ -36,7 +36,7 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 | Platform | Installer Formats |
 | --- | --- |
-| **Windows** | NSIS `.exe`, installed per user by design (no administrator prompt) *(Microsoft Store listing pending)* |
+| **Windows** | NSIS `.exe` for `x86_64` and `arm64`, installed per user by design (no administrator prompt) *(Microsoft Store listing pending)* |
 | **Linux** | `.deb`, `.AppImage`, `.rpm` — glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+) |
 | **macOS** | `.dmg` |
 
