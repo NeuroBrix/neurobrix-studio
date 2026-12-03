@@ -602,6 +602,11 @@ pub fn install_or_upgrade_engine_blocking(
         &SystemProcessRunner,
         &|name| which::which(name).ok(),
         on_step,
+        &installer::Host {
+            machine: &super::interpreters::SystemMachine,
+            platform: super::interpreters::Platform::current(),
+            download: &super::uv_provision::HttpDownload,
+        },
     )
 }
 

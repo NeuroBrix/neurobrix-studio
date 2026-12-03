@@ -126,6 +126,8 @@ export const ar: Messages = {
     checkUpdates: "التحقق من تحديثات المحرك",
     engineInstalling: "جارٍ تثبيت محرك NeuroBrix (أحدث إصدار)…",
     engineUpdating: "جارٍ تحديث محرك NeuroBrix إلى أحدث إصدار…",
+    engineInstallingPython:
+      "لا يوجد إصدار Python على هذا الجهاز يمكنه تشغيل المحرك: يقوم Studio بتثبيت إصدار له (uv)…",
     engineSettingUp: "جارٍ إعداد المحرك لهذا الجهاز (neurobrix setup)…",
     engineDeferred:
       "يتوفر إصدار أحدث من محرك NeuroBrix. سيحدّثه Studio عندما لا يكون أي نموذج قيد التشغيل.",

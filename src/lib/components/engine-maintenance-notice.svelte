@@ -10,7 +10,10 @@
   let { notice, dismiss }: Props = $props();
 
   const busy = $derived(
-    notice.phase === "installing" || notice.phase === "updating" || notice.phase === "settingUp",
+    notice.phase === "installing" ||
+      notice.phase === "updating" ||
+      notice.phase === "installingPython" ||
+      notice.phase === "settingUp",
   );
 </script>
 
@@ -30,6 +33,8 @@
       <p>{i18n.t.settings.engineInstalling}</p>
     {:else if notice.phase === "updating"}
       <p>{i18n.t.settings.engineUpdating}</p>
+    {:else if notice.phase === "installingPython"}
+      <p>{i18n.t.settings.engineInstallingPython}</p>
     {:else if notice.phase === "settingUp"}
       <p>{i18n.t.settings.engineSettingUp}</p>
     {:else if notice.phase === "deferred"}

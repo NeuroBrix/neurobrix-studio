@@ -50,7 +50,7 @@ import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.
 
 /** The start-up engine install/update, as the notice shows it. */
 export type EngineMaintenanceNotice =
-  | { phase: "installing" | "updating" | "settingUp" | "deferred" }
+  | { phase: "installing" | "updating" | "installingPython" | "settingUp" | "deferred" }
   | { phase: "done"; message: string }
   | { phase: "failed"; message: string; diagnostics?: string; fullLog?: string };
 
@@ -812,13 +812,12 @@ export class StudioState {
     const run = (async () => {
       try {
         this.upgradeOutcome = await upgradeEngine((step) => {
-          // the engine's own `neurobrix setup` runs after every install or update: the notice says so
-          if (
-            step === "setup" &&
-            this.engineMaintenance !== null &&
-            this.engineMaintenance.phase !== "deferred"
-          ) {
-            this.engineMaintenance = { phase: "settingUp" };
+          // the notice says when Studio installs a Python for the engine, and when the
+          // engine's own `neurobrix setup` runs (after every install or update)
+          if (this.engineMaintenance !== null && this.engineMaintenance.phase !== "deferred") {
+            this.engineMaintenance = {
+              phase: step === "python" ? "installingPython" : "settingUp",
+            };
           }
         });
         if (this.upgradeOutcome?.success) {

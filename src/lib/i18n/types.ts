@@ -145,6 +145,7 @@ export interface Messages {
     checkUpdates: string;
     engineInstalling: string;
     engineUpdating: string;
+    engineInstallingPython: string;
     engineSettingUp: string;
     engineDeferred: string;
     engineNoticeDismiss: string;

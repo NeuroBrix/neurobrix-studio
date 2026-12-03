@@ -180,6 +180,38 @@ describe("StudioStore start-up engine maintenance", () => {
     expect(studio.settings.engineSetupCompletedAt).toBe(1796290000);
   });
 
+  test("the notice says when Studio installs a Python for the engine, then its setup", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    const phases: (string | undefined)[] = [];
+    const message =
+      "NeuroBrix engine installed (latest version). Its setup finished (neurobrix setup). " +
+      "It runs on Python 3.13.11 (/data/python/cpython-3.13.11/bin/python3.13). " +
+      "Studio installed this Python itself (with uv), because no Python on this machine could run the engine.";
+    native.invoke.mockImplementation(
+      async (command: string, args?: { onStep?: { onmessage: (s: string) => void } }) => {
+        if (command === "engine_discovery") return { state: "absent" };
+        if (command === "engine_check_release")
+          return { currentVersion: null, updateAvailable: false, latestVersion: null };
+        if (command === "engine_upgrade") {
+          args?.onStep?.onmessage("python"); // no Python of the machine fits: Studio installs one
+          phases.push(studio.engineMaintenance?.phase);
+          args?.onStep?.onmessage("setup");
+          phases.push(studio.engineMaintenance?.phase);
+          return { success: true, message };
+        }
+        if (command === "settings_load")
+          return { ...DEFAULT_SETTINGS, engineSetupCompletedAt: 1796290000 };
+        throw new Error(`unexpected command ${command}`);
+      },
+    );
+
+    await studio.maintainEngine();
+
+    expect(phases).toEqual(["installingPython", "settingUp"]);
+    expect(studio.engineMaintenance).toEqual({ phase: "done", message });
+  });
+
   test("a failed setup is shown as a failure with its log", async () => {
     studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
     studio.serveStatus = { state: "stopped", port: 8765 };
