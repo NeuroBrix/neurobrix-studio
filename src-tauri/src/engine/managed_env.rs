@@ -944,7 +944,9 @@ mod tests {
     /// An engine whose plan accepts every Python and whose setup fails with `failing` on the interpreters `fails_on`
     /// names (their environment is the one the last `venv` built).
     fn setup_script(fails_on: &'static [&'static str], failing: &'static str) -> Script {
-        static BUILT_WITH: Mutex<String> = Mutex::new(String::new());
+        // each test keeps its own record of which interpreter built the environment (tests run in parallel)
+        let built_with = std::sync::Arc::new(Mutex::new(String::new()));
+        let at_venv = built_with.clone();
         Script::new()
             .on(|p, a| p == PY315 && a[0] == "-c", 0, "3.15.2\n", "")
             .on(
@@ -954,9 +956,9 @@ mod tests {
                 "",
             )
             .on(
-                |p, a| {
+                move |p, a| {
                     if a.len() > 1 && a[0] == "-m" && a[1] == "venv" {
-                        *BUILT_WITH.lock().unwrap() = p.to_string();
+                        *at_venv.lock().unwrap() = p.to_string();
                         return true;
                     }
                     false
@@ -987,7 +989,7 @@ mod tests {
                 move |p, a| {
                     p == ENGINE
                         && a == ["setup", "-y"]
-                        && fails_on.contains(&BUILT_WITH.lock().unwrap().as_str())
+                        && fails_on.contains(&built_with.lock().unwrap().as_str())
                 },
                 1,
                 failing,
