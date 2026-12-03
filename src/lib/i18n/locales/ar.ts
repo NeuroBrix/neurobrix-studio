@@ -70,7 +70,7 @@ export const ar: Messages = {
     modelLabel: "النموذج",
     strategyLabel: "استراتيجية التنفيذ",
     estimateLabel: "الوقت / السرعة المقدّرة",
-    estimateUnknown: "غير معروف",
+    noEstimate: "لا يوجد تقدير",
     accept: "قبول",
     cancel: "إلغاء",
   },

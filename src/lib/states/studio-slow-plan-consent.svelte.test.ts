@@ -151,7 +151,7 @@ describe("StudioState slow-plan consent flow", () => {
       strategy: "full_cpu",
       strategy_label: "Full CPU execution",
       estimate_s: null,
-      estimate_display: "unknown",
+      estimate_display: null,
       estimate_rate: null,
     };
 

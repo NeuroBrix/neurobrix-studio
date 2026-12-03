@@ -24,15 +24,16 @@ const VALID_NUMERIC_PAYLOAD: SlowPlanConsentPayload = {
     "Loading Qwen/Qwen2.5-32B-Instruct requires CPU offload (estimated: ~2h 00m (~0.4 tok/s)). This may take a very long time.",
 };
 
-const VALID_UNKNOWN_PAYLOAD: SlowPlanConsentPayload = {
+const VALID_NO_ESTIMATE_PAYLOAD: SlowPlanConsentPayload = {
   error: "slow_plan_consent_required",
   model: "meta-llama/Llama-3.3-70B-Instruct",
   strategy: "full_cpu",
   strategy_label: "Full CPU execution",
   estimate_s: null,
-  estimate_display: "unknown",
+  estimate_display: null,
   estimate_rate: null,
-  message: "Full CPU execution is required. This may take a very long time.",
+  message:
+    "Loading meta-llama/Llama-3.3-70B-Instruct requires Full CPU execution (no estimate). This may take a very long time.",
 };
 
 describe("slow-plan consent Valibot schema", () => {
@@ -50,8 +51,10 @@ describe("slow-plan consent Valibot schema", () => {
     expect(parseSlowPlanConsentPayload(stepPayload)).toEqual(stepPayload);
   });
 
-  test("parses a valid 409 payload with null estimate_s, null estimate_rate, and unknown display", () => {
-    expect(parseSlowPlanConsentPayload(VALID_UNKNOWN_PAYLOAD)).toEqual(VALID_UNKNOWN_PAYLOAD);
+  test("parses a plan with no estimate: estimate_s, estimate_rate and estimate_display all null", () => {
+    expect(parseSlowPlanConsentPayload(VALID_NO_ESTIMATE_PAYLOAD)).toEqual(
+      VALID_NO_ESTIMATE_PAYLOAD,
+    );
   });
 
   test("returns null for unrelated payloads and throws SlowPlanConsentContractError for malformed consent payloads", () => {
@@ -120,8 +123,8 @@ describe("HTTP 409 response & error parsing", () => {
   });
 
   test("parseSlowPlanConsentFromError extracts from SlowPlanConsentRequiredError and Rust HTTP 409 strings", () => {
-    const err = new SlowPlanConsentRequiredError(VALID_UNKNOWN_PAYLOAD);
-    expect(parseSlowPlanConsentFromError(err)).toEqual(VALID_UNKNOWN_PAYLOAD);
+    const err = new SlowPlanConsentRequiredError(VALID_NO_ESTIMATE_PAYLOAD);
+    expect(parseSlowPlanConsentFromError(err)).toEqual(VALID_NO_ESTIMATE_PAYLOAD);
 
     const rustProxyErr = `Engine returned HTTP 409 Conflict: ${JSON.stringify(VALID_NUMERIC_PAYLOAD)}`;
     expect(parseSlowPlanConsentFromError(rustProxyErr)).toEqual(VALID_NUMERIC_PAYLOAD);

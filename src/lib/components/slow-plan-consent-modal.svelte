@@ -22,11 +22,8 @@
 
   const estimateText = $derived.by(() => {
     if (!payload) return "";
-    const display = payload.estimate_display.trim();
-    if (!display || display.toLowerCase() === "unknown") {
-      return i18n.t.slowPlanModal.estimateUnknown;
-    }
-    return display;
+    const display = payload.estimate_display?.trim();
+    return display || i18n.t.slowPlanModal.noEstimate;
   });
 
   $effect(() => {

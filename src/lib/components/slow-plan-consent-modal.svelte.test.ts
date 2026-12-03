@@ -59,14 +59,14 @@ describe("SlowPlanConsentModal", () => {
     expect(onaccept).not.toHaveBeenCalled();
   });
 
-  test("falls back to raw strategy and unknown estimate when labels are empty", async () => {
+  test("falls back to the raw strategy, and says no estimate when the engine has none", async () => {
     const screen = await render(SlowPlanConsentModal, {
       payload: {
         ...SAMPLE_PAYLOAD,
         strategy: "full_cpu",
         strategy_label: "   ",
         estimate_s: null,
-        estimate_display: "",
+        estimate_display: null,
         estimate_rate: null,
       },
       onaccept: vi.fn(),
@@ -74,7 +74,7 @@ describe("SlowPlanConsentModal", () => {
     });
 
     await expect.element(screen.getByText("full_cpu")).toBeVisible();
-    await expect.element(screen.getByText("unknown")).toBeVisible();
+    await expect.element(screen.getByText("no estimate")).toBeVisible();
   });
 
   test("triggers Accept callback on click and restores focus when closed", async () => {
@@ -125,36 +125,17 @@ describe("SlowPlanConsentModal", () => {
     await expect.element(screen.getByRole("button", { name: "Aceptar" })).toBeVisible();
   });
 
-  test("localizes engine 'unknown' and 'Unknown' estimate_display values across locales", async () => {
+  test("no estimate is said in the workspace language", async () => {
     i18n.setLocale("fr");
     const screen = await render(SlowPlanConsentModal, {
-      payload: {
-        ...SAMPLE_PAYLOAD,
-        estimate_s: null,
-        estimate_display: "unknown",
-        estimate_rate: null,
-      },
+      payload: { ...SAMPLE_PAYLOAD, estimate_s: null, estimate_display: null, estimate_rate: null },
       onaccept: vi.fn(),
       oncancel: vi.fn(),
     });
-
-    await expect.element(screen.getByText("inconnu")).toBeVisible();
-
-    await screen.rerender({
-      payload: {
-        ...SAMPLE_PAYLOAD,
-        estimate_s: null,
-        estimate_display: " Unknown ",
-        estimate_rate: null,
-      },
-      onaccept: vi.fn(),
-      oncancel: vi.fn(),
-    });
-
+    await expect.element(screen.getByText("pas d'estimation")).toBeVisible();
     i18n.setLocale("ar");
-    await expect.element(screen.getByText("غير معروف")).toBeVisible();
-
+    await expect.element(screen.getByText("لا يوجد تقدير")).toBeVisible();
     i18n.setLocale("es");
-    await expect.element(screen.getByText("desconocido")).toBeVisible();
+    await expect.element(screen.getByText("sin estimación")).toBeVisible();
   });
 });
