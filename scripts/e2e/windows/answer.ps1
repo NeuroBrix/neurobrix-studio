@@ -11,6 +11,7 @@ $neurobrix = $env:NBX_E2E_NEUROBRIX
 
 Write-Step "Import $Model"
 Assert-True ((Invoke-Logged $log $neurobrix @('import', $Model, '--accept-license')) -eq 0) "Could not import $Model."
+Assert-ContainerVersion $log $neurobrix $Model
 End-Step
 
 Write-Step "Serve $Model on the CPU and ask one question"

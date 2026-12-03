@@ -26,6 +26,7 @@ End-Step
 Write-Step "Import and serve $Model"
 $neurobrix = $env:NBX_E2E_NEUROBRIX
 Assert-True ((Invoke-Logged $log $neurobrix @('import', $Model, '--accept-license')) -eq 0) "Could not import $Model."
+Assert-ContainerVersion $log $neurobrix $Model
 $serveLog = Join-Path $OutDir 'serve-nibux.log'
 $server = Start-Serve $neurobrix $Model $Port $serveLog
 End-Step

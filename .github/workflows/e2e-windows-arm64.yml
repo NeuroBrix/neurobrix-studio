@@ -61,6 +61,8 @@ env:
   MODEL: TinyLlama/TinyLlama-1.1B-Chat-v1.0
   # nibux declares tools: a small model whose chat template has a tool-call format
   NIBUX_MODEL: ibm-granite/granite-3.1-1b-a400m-instruct
+  # the container version the imported models must carry, read from each one's own manifest (not the hub record)
+  CONTAINER_VERSION: '0.2'
   PORT: '8765'
   OUT: ${{ github.workspace }}\e2e-out
   CARGO_TERM_COLOR: always

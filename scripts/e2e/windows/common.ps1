@@ -31,6 +31,20 @@ function Invoke-Logged([string]$Log, [string]$Program, [string[]]$Arguments) {
   return $code
 }
 
+# The imported container's own manifest must carry the expected container version
+# (read with `neurobrix inspect --json`, never from the hub's record).
+function Assert-ContainerVersion([string]$Log, [string]$Neurobrix, [string]$Model) {
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $record = & $Neurobrix inspect $Model --json 2>$null
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $previous
+  "inspect $Model --json (exit $code): $record" | Tee-Object -FilePath $Log -Append | Out-Host
+  Assert-True ($code -eq 0) "neurobrix inspect $Model --json failed (exit $code)."
+  $found = ($record | ConvertFrom-Json).nbx_container_version
+  Assert-True ($found -eq $env:CONTAINER_VERSION) "$Model imported as container version '$found', expected '$env:CONTAINER_VERSION'."
+}
+
 function Set-Output([string]$Name, [string]$Value) {
   "$Name=$Value" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
   Set-Item -Path "env:$Name" -Value $Value
