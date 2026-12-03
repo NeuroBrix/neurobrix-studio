@@ -9,6 +9,7 @@
     Square,
     Terminal,
   } from "@lucide/svelte";
+  import CompactionNote from "#lib/components/compaction-note.svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
@@ -416,6 +417,9 @@
                 </div>
               {/if}
             </article>
+            {#if msg.compaction}
+              <CompactionNote compaction={msg.compaction} />
+            {/if}
           {/each}
         </div>
       {/if}

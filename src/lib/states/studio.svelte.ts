@@ -1,4 +1,5 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
+import { adoptCompaction, chatPayload } from "#lib/services/chat-history.js";
 import { getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
   type AuthStatus,
@@ -609,17 +610,8 @@ export class StudioState {
         };
         this.messages = [...this.messages, assistantMsg];
 
-        const payloadMessages: { role: string; content: string }[] = [];
-        if (capturedInstructions) {
-          payloadMessages.push({
-            role: "system",
-            content: capturedInstructions,
-          });
-        }
         const historySlice = capturedModel.conversational ? this.messages.slice(0, -1) : [userMsg];
-        for (const m of historySlice) {
-          payloadMessages.push({ role: m.role, content: m.content });
-        }
+        const sent = chatPayload(capturedInstructions || undefined, historySlice);
 
         const explicitMaxTokens =
           typeof this.settings.maxTokens === "number" &&
@@ -632,7 +624,7 @@ export class StudioState {
           {
             baseUrl: this.activeBaseUrl,
             model: capturedModel.slug,
-            messages: payloadMessages,
+            messages: sent.messages,
             temperature: this.settings.temperature,
             ...(explicitMaxTokens !== undefined ? { maxTokens: explicitMaxTokens } : {}),
             topP: this.settings.topP,
@@ -652,6 +644,13 @@ export class StudioState {
                     }
                   : m,
               );
+            } else if (ev.event === "compaction" && capturedModel.conversational) {
+              const { event: _event, ...compaction } = ev;
+              try {
+                this.messages = adoptCompaction(this.messages, sent, compaction);
+              } catch (err: unknown) {
+                this.inferenceError = err instanceof Error ? err.message : String(err);
+              }
             } else if (ev.event === "error") {
               this.inferenceError = ev.message;
             }
