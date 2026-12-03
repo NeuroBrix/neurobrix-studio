@@ -70,7 +70,7 @@ export const fr: Messages = {
     modelLabel: "Modèle",
     strategyLabel: "Stratégie d'exécution",
     estimateLabel: "Temps / vitesse estimé",
-    estimateUnknown: "inconnu",
+    noEstimate: "pas d'estimation",
     accept: "Accepter",
     cancel: "Annuler",
   },

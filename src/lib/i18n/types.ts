@@ -89,7 +89,7 @@ export interface Messages {
     modelLabel: string;
     strategyLabel: string;
     estimateLabel: string;
-    estimateUnknown: string;
+    noEstimate: string;
     accept: string;
     cancel: string;
   };

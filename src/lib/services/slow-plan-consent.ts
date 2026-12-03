@@ -22,7 +22,8 @@ export const slowPlanConsentPayloadSchema = v.object({
   strategy: v.pipe(v.string(), v.minLength(1)),
   strategy_label: v.string(),
   estimate_s: v.nullable(v.pipe(v.number(), v.finite(), v.minValue(0))),
-  estimate_display: v.string(),
+  /** `null` when the hardware facts support no estimate (the engine then says "no estimate"). */
+  estimate_display: v.nullable(v.string()),
   estimate_rate: v.nullable(slowPlanEstimateRateSchema),
   message: v.string(),
 });
