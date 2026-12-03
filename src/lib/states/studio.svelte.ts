@@ -712,6 +712,17 @@ export class StudioState {
     this.upgradeOutcome = null;
     try {
       this.upgradeOutcome = await upgradeEngine();
+      if (this.upgradeOutcome.success) {
+        // A fresh install stores the engine path on the native side: take it
+        // over so a later save from Settings cannot write the old value back.
+        const persisted = await loadSettings();
+        if (persisted.engineExecutablePath !== this.settings.engineExecutablePath) {
+          this.settings = {
+            ...this.settings,
+            engineExecutablePath: persisted.engineExecutablePath,
+          };
+        }
+      }
     } finally {
       this.upgrading = false;
     }

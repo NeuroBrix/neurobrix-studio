@@ -42,6 +42,9 @@ const PIP_UPGRADE_ARGS: &[&str] = &[
     ENGINE_PACKAGE,
 ];
 
+/// The same upgrade through `uv pip` (after `pip install --python <env>`).
+const UV_UPGRADE_ARGS: &[&str] = &["--upgrade", ENGINE_PACKAGE];
+
 /// How the engine will be installed or upgraded.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InstallPlan {
@@ -160,13 +163,7 @@ pub fn execute(
 ) -> Executed {
     match plan {
         InstallPlan::Unsupported => done(fail(UNSUPPORTED_MESSAGE, None)),
-        InstallPlan::PipUpgrade { python } => done(run_step(
-            runner,
-            &python,
-            PIP_UPGRADE_ARGS,
-            "NeuroBrix engine updated to the latest version.",
-            "pip could not update the engine.",
-        )),
+        InstallPlan::PipUpgrade { python } => done(upgrade_in_env(runner, find_tool, &python)),
         InstallPlan::UvToolUpgrade => match find_tool("uv") {
             Some(uv) => done(run_step(
                 runner,
@@ -197,13 +194,66 @@ pub fn execute(
     }
 }
 
+/// Upgrade the engine inside the environment of `python`: with that
+/// environment's pip when it has one, otherwise with `uv pip` aimed at the
+/// same interpreter (environments created by uv carry no pip).
+fn upgrade_in_env(
+    runner: &dyn ProcessRunner,
+    find_tool: &dyn Fn(&str) -> Option<PathBuf>,
+    python: &Path,
+) -> InstallOutcome {
+    if pip_is_usable(runner, python) {
+        return run_step(
+            runner,
+            python,
+            PIP_UPGRADE_ARGS,
+            "NeuroBrix engine updated to the latest version.",
+            "pip could not update the engine.",
+        );
+    }
+    let Some(uv) = find_tool("uv") else {
+        return fail(
+            "The engine's environment has no pip and uv is not on PATH, so Studio cannot update it.",
+            None,
+        );
+    };
+    let python_arg = python.to_string_lossy().into_owned();
+    let mut args: Vec<&str> = vec!["pip", "install", "--python", &python_arg];
+    args.extend_from_slice(UV_UPGRADE_ARGS);
+    run_step(
+        runner,
+        &uv,
+        &args,
+        "NeuroBrix engine updated to the latest version (uv pip).",
+        "uv could not update the engine.",
+    )
+}
+
+fn pip_is_usable(runner: &dyn ProcessRunner, python: &Path) -> bool {
+    matches!(
+        runner.run(
+            python,
+            &["-m", "pip", "--version", "--disable-pip-version-check"],
+            &[],
+            PROBE_TIMEOUT,
+        ),
+        Ok(ProcessOutcome {
+            exit_code: Some(0),
+            ..
+        })
+    )
+}
+
 fn managed_install(
     runner: &dyn ProcessRunner,
     find_tool: &dyn Fn(&str) -> Option<PathBuf>,
     env_dir: &Path,
 ) -> Executed {
     let python = managed_python(env_dir);
-    if !python.is_file() {
+    // An environment whose pip bootstrap failed keeps its interpreter: it is
+    // recreated, not reused. A complete environment is kept as it is.
+    let complete = python.is_file() && pip_is_usable(runner, &python);
+    if !complete {
         let Some(base) = find_base_python(runner, find_tool) else {
             return done(fail(
                 &format!(
@@ -218,7 +268,7 @@ fn managed_install(
         let created = run_step(
             runner,
             &base,
-            &["-m", "venv", &env_arg],
+            &["-m", "venv", "--clear", &env_arg],
             "",
             "Could not create the engine environment.",
         );
@@ -233,12 +283,22 @@ fn managed_install(
         "NeuroBrix engine installed (latest version).",
         "pip could not install the engine.",
     );
-    let new_engine_path = installed
-        .success
-        .then(|| managed_engine_executable(env_dir));
+    if !installed.success {
+        return done(installed);
+    }
+    let executable = managed_engine_executable(env_dir);
+    if !executable.is_file() {
+        // pip succeeded but put the engine elsewhere (PIP_TARGET, PIP_PREFIX,
+        // PIP_USER or a pip.conf that redirects installs).
+        return done(fail(
+            "pip reported success, but the engine program is not in Studio's engine environment. \
+             A pip setting (PIP_TARGET, PIP_PREFIX, PIP_USER or pip.conf) redirected the install.",
+            None,
+        ));
+    }
     Executed {
         outcome: installed,
-        new_engine_path,
+        new_engine_path: Some(executable),
     }
 }
 
@@ -424,15 +484,43 @@ mod tests {
         );
         assert!(result.outcome.success);
         let calls = runner.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, python);
-        let args = calls[0].1.join(" ");
+        // pip is probed first, then used.
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.join(" ").starts_with("-m pip --version"));
+        assert_eq!(calls[1].0, python);
+        let args = calls[1].1.join(" ");
         assert!(args.contains("pip install --upgrade --upgrade-strategy eager"));
         assert!(args.ends_with(ENGINE_PACKAGE));
     }
 
     #[test]
-    fn failures_are_reported_with_diagnostics() {
+    fn an_environment_without_pip_is_updated_with_uv_pip_on_its_interpreter() {
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 1,
+        };
+        let result = execute(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            &runner,
+            &|name| (name == "uv").then(|| PathBuf::from("/bin/uv")),
+        );
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0, PathBuf::from("/bin/uv"));
+        assert_eq!(
+            calls[1].1.join(" "),
+            format!("pip install --python /venv/bin/python3 --upgrade {ENGINE_PACKAGE}")
+        );
+        // The recorder fails every call: the uv failure is reported verbatim.
+        assert!(!result.outcome.success);
+        assert_eq!(result.outcome.diagnostics.as_deref(), Some("boom"));
+        assert!(result.new_engine_path.is_none());
+    }
+
+    #[test]
+    fn an_environment_without_pip_or_uv_is_refused_by_name() {
         let runner = Recorder {
             calls: Mutex::new(Vec::new()),
             exit: 1,
@@ -445,8 +533,10 @@ mod tests {
             &|_| None,
         );
         assert!(!result.outcome.success);
-        assert_eq!(result.outcome.diagnostics.as_deref(), Some("boom"));
-        assert!(result.new_engine_path.is_none());
+        assert!(result
+            .outcome
+            .message
+            .contains("no pip and uv is not on PATH"));
     }
 
     #[test]
@@ -476,6 +566,63 @@ mod tests {
         );
         assert!(!result.outcome.success);
         assert!(result.outcome.message.contains("Python 3.10"));
+    }
+
+    fn scratch_env(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nbx-installer-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let python = managed_python(&dir);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_redirected_install_is_not_reported_as_success() {
+        let env_dir = scratch_env("redirect");
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let result = execute(
+            InstallPlan::ManagedInstall {
+                env_dir: env_dir.clone(),
+            },
+            &runner,
+            &|_| None,
+        );
+        assert!(!result.outcome.success);
+        assert!(result.outcome.message.contains("redirected"));
+        assert!(result.new_engine_path.is_none());
+        let _ = std::fs::remove_dir_all(env_dir);
+    }
+
+    #[test]
+    fn an_environment_without_pip_is_recreated_not_reused() {
+        let env_dir = scratch_env("incomplete");
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 1,
+        };
+        let result = execute(
+            InstallPlan::ManagedInstall {
+                env_dir: env_dir.clone(),
+            },
+            &runner,
+            &|_| None,
+        );
+        // pip is probed in the existing environment, found unusable, and the
+        // installer goes looking for a base Python to recreate it.
+        assert!(!result.outcome.success);
+        assert!(result.outcome.message.contains("Python 3.10"));
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.join(" ").starts_with("-m pip --version"));
+        let _ = std::fs::remove_dir_all(env_dir);
     }
 
     #[test]

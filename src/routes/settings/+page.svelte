@@ -10,7 +10,7 @@
     Sun,
     Terminal,
   } from "@lucide/svelte";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import AppInformation from "#lib/components/app-information.svelte";
   import EngineStatus from "#lib/components/engine-status.svelte";
   import { i18n, LOCALE_LABELS, SUPPORTED_LOCALES } from "#lib/i18n/index.svelte.js";
@@ -55,8 +55,13 @@
   }
 
   async function installOrUpgradeEngine(): Promise<void> {
+    const unsaved = draft;
     await studio.runEngineUpgrade();
     if (studio.upgradeOutcome?.success) {
+      // Keep the user's unsaved edits; take only the engine path the
+      // install stored.
+      await tick();
+      draft = { ...unsaved, engineExecutablePath: studio.settings.engineExecutablePath };
       await refreshEngine();
       await studio.checkUpdates(currentEngineVersion);
     }

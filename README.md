@@ -46,8 +46,8 @@ Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
 - **Windows (Microsoft Store — pending):** Microsoft Store publication (`9PN7J2XD0BV1`) is pending; until the Store listing is live, use the direct NSIS `.exe` installer below. The Store link will be added once the listing is live.
 - **Windows (direct download — SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
-- **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`. The packages declare their glibc 2.35 floor, and every build is installed and started on clean Ubuntu 22.04 and Debian 12 images.
-- **macOS (Gatekeeper):** The `.dmg` and the app are signed with a Developer ID, notarized and stapled; check with `spctl -a -vv --type install` on the downloaded `.dmg`.
+- **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`. The packages declare their glibc 2.35 floor. Continuous integration builds the `.deb` on Ubuntu 22.04, checks the glibc symbols it needs, and installs and starts it on clean Ubuntu 22.04 and Debian 12 images; release builds run the same glibc check.
+- **macOS (Gatekeeper):** The `.dmg` and the app are signed with a Developer ID, notarized and stapled; check the downloaded disk image with `spctl -a -t open --context context:primary-signature -v NeuroBrix-Studio*.dmg`.
 
 ### Engine Requirement
 
@@ -55,7 +55,7 @@ NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/N
 
 - **Tested engine range:** `>=0.7.0,<0.8` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and container format `v0.2`).
 - **Installing the engine:** When no engine is found, **Settings → Install the engine** installs the latest `neurobrix` from PyPI into an environment Studio keeps in its own data folder (Python 3.10 or newer is needed). You can also install it yourself with `pip install --upgrade neurobrix`.
-- **Engine updates:** Studio compares the installed engine with the latest version on PyPI from **Settings**, and **Update engine now** upgrades it with the tool that installed it (`pip install --upgrade --upgrade-strategy eager neurobrix`, `uv tool upgrade` or `pipx upgrade`). Your pip configuration (`PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PRE`, …) applies as it does in a terminal.
+- **Engine updates:** Studio compares the installed engine with the latest version on PyPI from **Settings**, and **Update engine now** upgrades it with the tool that installed it (`pip install --upgrade --upgrade-strategy eager neurobrix` in its environment, `uv pip` for an environment without pip, `uv tool upgrade` or `pipx upgrade`). An engine found outside any Python environment Studio can identify is left untouched: Studio installs its own copy in its data folder and uses that one. Your pip configuration (`PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PRE`, …) applies as it does in a terminal.
 
 ## Architecture & Working Rules
 
