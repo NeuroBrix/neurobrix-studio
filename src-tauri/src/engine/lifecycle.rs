@@ -17,10 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use super::client::{self, DaemonCallError};
 use super::endpoint::{EndpointRecord, ResolveError};
+use super::process::hidden_tokio_command;
 use super::transport::{TransportError, TransportTimeouts};
 
 /// The pause between reaps and file checks in the bounded stop loop.
@@ -198,7 +199,7 @@ impl DaemonSpawner for SystemDaemonSpawner {
         args: &[String],
         env: &[(String, String)],
     ) -> Result<Box<dyn OwnedChild>, String> {
-        let mut child = Command::new(executable)
+        let mut child = hidden_tokio_command(executable)
             .args(args)
             // The parent environment is inherited, never cleared — the
             // engine resolves PATH and home the way an interactive call

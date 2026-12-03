@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
-use super::{excerpt, non_empty_excerpt};
+use super::DIAGNOSTIC_LIMIT;
 
 /// The package Studio installs and keeps current.
 pub const ENGINE_PACKAGE: &str = "neurobrix";
@@ -79,6 +79,8 @@ pub struct InstallOutcome {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_log: Option<String>,
 }
 
 /// Result of [`execute`]: the outcome and, after a managed install, the
@@ -362,6 +364,57 @@ fn parse_major_minor(text: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+/// Bound a failure diagnostic to its last `DIAGNOSTIC_LIMIT` characters
+/// (preserving UTF-8 character boundaries), since installer/setup errors
+/// appear at the end of the output, never at the head.
+fn tail_excerpt(text: &str) -> String {
+    let trimmed = text.trim();
+    let total = trimmed.chars().count();
+    if total <= DIAGNOSTIC_LIMIT {
+        return trimmed.to_owned();
+    }
+    let tail: String = trimmed.chars().skip(total - DIAGNOSTIC_LIMIT).collect();
+    format!("…{tail}")
+}
+
+fn non_empty_tail_excerpt(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(tail_excerpt(trimmed))
+    }
+}
+
+fn non_empty_trimmed(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Build the full combined log (`stdout` and `stderr`) for expansion in the UI.
+fn combine_output(stdout: &str, stderr: &str) -> Option<String> {
+    match (non_empty_trimmed(stdout), non_empty_trimmed(stderr)) {
+        (Some(out), Some(err)) => Some(format!("{out}\n\n--- stderr ---\n{err}")),
+        (None, Some(err)) => Some(err),
+        (Some(out), None) => Some(out),
+        (None, None) => None,
+    }
+}
+
+/// Format a failed subprocess's output into `(concise_diagnostics, full_log)`:
+/// - `concise_diagnostics` prioritizes non-empty `stderr` (tail), falling back
+///   to the tail of `stdout` when `stderr` is empty.
+/// - `full_log` preserves both `stdout` and `stderr` in full.
+fn failure_diagnostics(stdout: &str, stderr: &str) -> (Option<String>, Option<String>) {
+    let diagnostics = non_empty_tail_excerpt(stderr).or_else(|| non_empty_tail_excerpt(stdout));
+    let full_log = combine_output(stdout, stderr);
+    (diagnostics, full_log)
+}
+
 fn run_step(
     runner: &dyn ProcessRunner,
     program: &Path,
@@ -374,24 +427,42 @@ fn run_step(
             success: true,
             message: success_message.into(),
             diagnostics: None,
+            full_log: None,
         },
-        Ok(out) => fail(failure_message, non_empty_excerpt(&out.stderr)),
-        Err(ProcessFailure::Timeout { stderr }) => fail(
+        Ok(out) => {
+            let (diagnostics, full_log) = failure_diagnostics(&out.stdout, &out.stderr);
+            fail_with_log(failure_message, diagnostics, full_log)
+        }
+        Err(ProcessFailure::Timeout { stderr }) => fail_with_log(
             &format!(
                 "{failure_message} It did not finish within {} minutes.",
                 INSTALL_TIMEOUT.as_secs() / 60
             ),
-            non_empty_excerpt(&stderr),
+            non_empty_tail_excerpt(&stderr),
+            non_empty_trimmed(&stderr),
         ),
-        Err(ProcessFailure::Spawn(err)) => fail(failure_message, Some(excerpt(&err))),
+        Err(ProcessFailure::Spawn(err)) => fail_with_log(
+            failure_message,
+            non_empty_tail_excerpt(&err),
+            non_empty_trimmed(&err),
+        ),
     }
 }
 
 fn fail(message: &str, diagnostics: Option<String>) -> InstallOutcome {
+    fail_with_log(message, diagnostics, None)
+}
+
+fn fail_with_log(
+    message: &str,
+    diagnostics: Option<String>,
+    full_log: Option<String>,
+) -> InstallOutcome {
     InstallOutcome {
         success: false,
         message: message.into(),
         diagnostics,
+        full_log,
     }
 }
 
@@ -451,19 +522,25 @@ fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOutcome {
             success: true,
             message: "Its setup finished (neurobrix setup).".into(),
             diagnostics: None,
+            full_log: None,
         },
-        Ok(out) => fail(
-            FAILED,
-            non_empty_excerpt(&format!("{}{}", out.stdout, out.stderr)),
-        ),
-        Err(ProcessFailure::Timeout { stderr }) => fail(
+        Ok(out) => {
+            let (diagnostics, full_log) = failure_diagnostics(&out.stdout, &out.stderr);
+            fail_with_log(FAILED, diagnostics, full_log)
+        }
+        Err(ProcessFailure::Timeout { stderr }) => fail_with_log(
             &format!(
                 "{FAILED} It did not finish within {} minutes.",
                 SETUP_TIMEOUT.as_secs() / 60
             ),
-            non_empty_excerpt(&stderr),
+            non_empty_tail_excerpt(&stderr),
+            non_empty_trimmed(&stderr),
         ),
-        Err(ProcessFailure::Spawn(err)) => fail(FAILED, Some(excerpt(&err))),
+        Err(ProcessFailure::Spawn(err)) => fail_with_log(
+            FAILED,
+            non_empty_tail_excerpt(&err),
+            non_empty_trimmed(&err),
+        ),
     }
 }
 
@@ -864,9 +941,175 @@ mod tests {
         );
         let diagnostics = result.outcome.diagnostics.unwrap_or_default();
         assert!(
-            diagnostics.contains("setup exploded") && diagnostics.contains("Plan: triton"),
-            "{diagnostics}"
+            diagnostics.contains("setup exploded"),
+            "expected concise diagnostics to surface stderr: {diagnostics}"
         );
+        let full_log = result.outcome.full_log.unwrap_or_default();
+        assert!(
+            full_log.contains("setup exploded") && full_log.contains("Plan: triton"),
+            "expected full_log to preserve both stdout and stderr: {full_log}"
+        );
+    }
+
+    struct CustomOutputRunner {
+        stdout: String,
+        stderr: String,
+        exit_code: i32,
+    }
+
+    impl ProcessRunner for CustomOutputRunner {
+        fn run(
+            &self,
+            _program: &Path,
+            args: &[&str],
+            _env: &[(String, String)],
+            _timeout: Duration,
+        ) -> Result<ProcessOutcome, ProcessFailure> {
+            let is_setup = args == SETUP_ARGS;
+            if is_setup {
+                Ok(ProcessOutcome {
+                    exit_code: Some(self.exit_code),
+                    stdout: self.stdout.clone(),
+                    stderr: self.stderr.clone(),
+                })
+            } else {
+                Ok(ProcessOutcome {
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+    }
+
+    #[test]
+    fn failed_setup_surfaces_stderr_over_long_stdout_and_preserves_full_log() {
+        let mut long_stdout = String::from("Looking in indexes: https://pypi.org/simple\n");
+        while long_stdout.len() < 2200 {
+            long_stdout.push_str(
+                "Requirement already satisfied: torch==2.14.0 in c:\\env\\lib\\site-packages\n",
+            );
+        }
+        let stderr = "OSError: [WinError 126] The specified module could not be found. \
+                      Microsoft Visual C++ Redistributable is not installed (vc_redist.x64.exe).";
+        let runner = CustomOutputRunner {
+            stdout: long_stdout,
+            stderr: stderr.into(),
+            exit_code: 1,
+        };
+        let engine = PathBuf::from("/venv/bin/neurobrix");
+        let result = execute_then_setup(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            Some(&engine),
+            &runner,
+            &|_| None,
+            &|_| {},
+        );
+        assert!(!result.outcome.success);
+        let diagnostics = result.outcome.diagnostics.expect("diagnostics present");
+        assert!(
+            diagnostics.contains("WinError 126") && diagnostics.contains("vc_redist.x64.exe"),
+            "concise diagnostics must surface the stderr error: {diagnostics}"
+        );
+        assert!(
+            !diagnostics.contains("Looking in indexes"),
+            "concise diagnostics must not show the head of stdout: {diagnostics}"
+        );
+        let full_log = result.outcome.full_log.expect("full_log present");
+        assert!(
+            full_log.contains("Looking in indexes") && full_log.contains("vc_redist.x64.exe"),
+            "full_log must preserve both stdout and stderr"
+        );
+    }
+
+    #[test]
+    fn failed_setup_takes_tail_of_long_stdout_when_stderr_is_empty_with_utf8() {
+        let mut long_stdout = String::from("Looking in indexes: https://pypi.org/simple\n");
+        while long_stdout.chars().count() < 2100 {
+            long_stdout
+                .push_str("Installation en cours — dépendances vérifiées (日本語 / العربية)\n");
+        }
+        let tail_error = "FATAL: échec final — vc_redist.x64.exe manquant";
+        long_stdout.push_str(tail_error);
+        let runner = CustomOutputRunner {
+            stdout: long_stdout,
+            stderr: String::new(),
+            exit_code: 1,
+        };
+        let engine = PathBuf::from("/venv/bin/neurobrix");
+        let result = execute_then_setup(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            Some(&engine),
+            &runner,
+            &|_| None,
+            &|_| {},
+        );
+        assert!(!result.outcome.success);
+        let diagnostics = result.outcome.diagnostics.expect("diagnostics present");
+        assert!(
+            diagnostics.starts_with('…'),
+            "truncated tail must start with ellipsis: {diagnostics}"
+        );
+        assert!(
+            diagnostics.ends_with(tail_error),
+            "concise diagnostics must end with the real failure line: {diagnostics}"
+        );
+        assert!(
+            !diagnostics.contains("Looking in indexes"),
+            "concise diagnostics must not contain the head of stdout: {diagnostics}"
+        );
+        assert_eq!(diagnostics.chars().count(), DIAGNOSTIC_LIMIT + 1);
+        let full_log = result.outcome.full_log.expect("full_log present");
+        assert!(full_log.contains("Looking in indexes") && full_log.contains(tail_error));
+    }
+
+    #[test]
+    fn failed_install_step_falls_back_to_stdout_tail_when_stderr_is_empty() {
+        struct PipStdoutOnlyRunner;
+        impl ProcessRunner for PipStdoutOnlyRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                args: &[&str],
+                _env: &[(String, String)],
+                _timeout: Duration,
+            ) -> Result<ProcessOutcome, ProcessFailure> {
+                if args.contains(&"--version") {
+                    return Ok(ProcessOutcome {
+                        exit_code: Some(0),
+                        stdout: "pip 25.0".into(),
+                        stderr: String::new(),
+                    });
+                }
+                let mut out = String::from("Looking in indexes: https://pypi.org/simple\n");
+                while out.len() < 1500 {
+                    out.push_str("Collecting dependency-package\n");
+                }
+                out.push_str("ERROR: Could not find a version that satisfies neurobrix");
+                Ok(ProcessOutcome {
+                    exit_code: Some(1),
+                    stdout: out,
+                    stderr: String::new(),
+                })
+            }
+        }
+        let result = execute(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            &PipStdoutOnlyRunner,
+            &|_| None,
+        );
+        assert!(!result.outcome.success);
+        let diagnostics = result.outcome.diagnostics.expect("diagnostics present");
+        assert!(diagnostics.contains("Could not find a version that satisfies neurobrix"));
+        assert!(!diagnostics.contains("Looking in indexes"));
+        let full_log = result.outcome.full_log.expect("full_log present");
+        assert!(full_log.contains("Looking in indexes"));
     }
 
     #[test]

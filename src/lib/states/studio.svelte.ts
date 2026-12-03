@@ -52,7 +52,7 @@ import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.
 export type EngineMaintenanceNotice =
   | { phase: "installing" | "updating" | "settingUp" | "deferred" }
   | { phase: "done"; message: string }
-  | { phase: "failed"; message: string; diagnostics?: string };
+  | { phase: "failed"; message: string; diagnostics?: string; fullLog?: string };
 
 export interface NibuxLogLine {
   id: string;
@@ -254,6 +254,9 @@ export class StudioState {
     const status = await getServeStatus(this.settings.servePort);
     if (seq === this.serveStatusSeq) {
       this.serveStatus = status;
+      if (status.state === "running_owned" || status.state === "running_external") {
+        this.clearStaleMaintenanceFailure();
+      }
     }
   }
 
@@ -322,6 +325,9 @@ export class StudioState {
         });
         if (seq === this.serveStatusSeq) {
           this.serveStatus = nextStatus;
+          if (nextStatus.state === "running_owned" || nextStatus.state === "running_external") {
+            this.clearStaleMaintenanceFailure();
+          }
         }
       } finally {
         if (this.servePromise === run) {
@@ -756,6 +762,9 @@ export class StudioState {
     const action = decideMaintenance({ availability, updateAvailable, serving: this.isServing });
     if (action === "none") {
       this.maintenanceDeferred = false;
+      if (availability.state === "compatible") {
+        this.clearStaleMaintenanceFailure();
+      }
       return;
     }
     if (action === "defer") {
@@ -773,6 +782,7 @@ export class StudioState {
           phase: "failed",
           message: outcome?.message ?? "The engine could not be installed or updated.",
           diagnostics: outcome?.diagnostics,
+          ...(outcome?.fullLog ? { fullLog: outcome.fullLog } : {}),
         };
     if (outcome?.success && version !== null) {
       await this.checkUpdates(installedEngineVersion(await getEngineAvailability()));
@@ -781,6 +791,12 @@ export class StudioState {
 
   dismissEngineMaintenance(): void {
     this.engineMaintenance = null;
+  }
+
+  private clearStaleMaintenanceFailure(): void {
+    if (this.engineMaintenance?.phase === "failed") {
+      this.engineMaintenance = null;
+    }
   }
 
   async runEngineUpgrade(): Promise<void> {
@@ -799,6 +815,9 @@ export class StudioState {
             this.engineMaintenance = { phase: "settingUp" };
           }
         });
+        if (this.upgradeOutcome?.success) {
+          this.clearStaleMaintenanceFailure();
+        }
         if (isNativeRuntime()) {
           // The native side saves the engine path and the setup record whenever
           // it answers, success or not (a managed install whose setup failed

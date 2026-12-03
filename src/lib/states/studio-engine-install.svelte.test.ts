@@ -243,6 +243,53 @@ describe("StudioStore start-up engine maintenance", () => {
     await vi.waitFor(() => expect(studio.engineMaintenance?.phase).toBe("done"));
   });
 
+  test("a failed setup preserves both concise diagnostics and fullLog", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    engine({ state: "absent" }, { updateAvailable: false, latestVersion: null }, {
+      success: false,
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "OSError: [WinError 126] vc_redist.x64.exe missing",
+      fullLog:
+        "Looking in indexes: https://pypi.org/simple\n\n--- stderr ---\nOSError: [WinError 126] vc_redist.x64.exe missing",
+    } as never);
+
+    await studio.maintainEngine();
+
+    expect(studio.engineMaintenance).toEqual({
+      phase: "failed",
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "OSError: [WinError 126] vc_redist.x64.exe missing",
+      fullLog:
+        "Looking in indexes: https://pypi.org/simple\n\n--- stderr ---\nOSError: [WinError 126] vc_redist.x64.exe missing",
+    });
+  });
+
+  test("a stale setup-failed banner clears once the engine becomes ready", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    studio.engineMaintenance = {
+      phase: "failed",
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "vc_redist missing",
+    };
+
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "serve_status") {
+        return {
+          state: "running_owned",
+          port: 8765,
+          model: "TinyLlama-1.1B-Chat-v1.0",
+          baseUrl: "http://127.0.0.1:8765/v1",
+        };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.refreshServeStatus();
+    expect(studio.engineMaintenance).toBeNull();
+  });
+
   test("does nothing when the engine is current or the user turned the check off", async () => {
     studio.serveStatus = { state: "stopped", port: 8765 };
     studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };

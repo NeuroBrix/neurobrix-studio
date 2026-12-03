@@ -1,9 +1,42 @@
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Windows process creation flag (`CREATE_NO_WINDOW`) that suppresses blank
+/// console windows when Studio spawns CLI subprocesses (`neurobrix`, `nibux`,
+/// package tools, etc.) from a GUI process.
+#[allow(dead_code)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Build a [`std::process::Command`] that never opens a console window on
+/// Windows (`CREATE_NO_WINDOW`). All production subprocesses in Studio must
+/// go through this helper or [`hidden_tokio_command`].
+pub fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Build a [`tokio::process::Command`] that never opens a console window on
+/// Windows (`CREATE_NO_WINDOW`).
+pub fn hidden_tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 /// Discovery payloads and diagnostics are tiny; refuse to buffer more.
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -46,7 +79,7 @@ impl ProcessRunner for SystemProcessRunner {
         env: &[(String, String)],
         timeout: Duration,
     ) -> Result<ProcessOutcome, ProcessFailure> {
-        let mut child = Command::new(program)
+        let mut child = hidden_command(program)
             .args(args)
             // The parent environment is inherited, never cleared — the
             // engine resolves PATH and home the way an interactive call
@@ -297,6 +330,95 @@ mod common_tests {
     use super::*;
 
     #[test]
+    fn create_no_window_matches_win32_constant() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn hidden_command_preserves_program_args_and_env() {
+        let mut cmd = hidden_command("neurobrix");
+        cmd.args(["info", "--json"]).env("NBX_TEST_KEY", "42");
+        assert_eq!(cmd.get_program(), OsStr::new("neurobrix"));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(args, vec![OsStr::new("info"), OsStr::new("--json")]);
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        assert_eq!(
+            envs,
+            vec![(OsStr::new("NBX_TEST_KEY"), Some(OsStr::new("42")))]
+        );
+    }
+
+    #[test]
+    fn hidden_tokio_command_preserves_program_args_and_env() {
+        let mut cmd = hidden_tokio_command("neurobrix");
+        cmd.args(["serve", "--foreground"])
+            .env("NBX_SOCKET_PATH", "/tmp/test.sock");
+        let std_cmd = cmd.as_std();
+        assert_eq!(std_cmd.get_program(), OsStr::new("neurobrix"));
+        let args: Vec<&OsStr> = std_cmd.get_args().collect();
+        assert_eq!(args, vec![OsStr::new("serve"), OsStr::new("--foreground")]);
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = std_cmd.get_envs().collect();
+        assert_eq!(
+            envs,
+            vec![(
+                OsStr::new("NBX_SOCKET_PATH"),
+                Some(OsStr::new("/tmp/test.sock"))
+            )]
+        );
+    }
+
+    /// Source-audit guard: every production subprocess in `src-tauri/src/` must
+    /// go through `hidden_command` or `hidden_tokio_command` so Windows builds
+    /// never flash blank console windows.
+    #[test]
+    fn no_raw_command_new_in_production_code() {
+        fn visit(dir: &Path, violations: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    visit(&path, violations);
+                    continue;
+                }
+                if path.extension() != Some(OsStr::new("rs")) {
+                    continue;
+                }
+                if path.ends_with(Path::new("engine/process.rs")) {
+                    continue;
+                }
+                let content = std::fs::read_to_string(&path).expect("read rs file");
+                // Stop scanning at the first `#[cfg(test)]` / `#[cfg(all(test,`
+                // test module marker; production code lives above it.
+                let mut in_test_section = false;
+                for (idx, line) in content.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,")
+                    {
+                        in_test_section = true;
+                    }
+                    if in_test_section {
+                        continue;
+                    }
+                    if trimmed.starts_with("//") {
+                        continue;
+                    }
+                    if line.contains("Command::new(") {
+                        violations.push(format!("{}:{}: {trimmed}", path.display(), idx + 1));
+                    }
+                }
+            }
+        }
+
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut violations = Vec::new();
+        visit(&src_dir, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "Found raw Command::new(...) in production code outside engine/process.rs:\n{}",
+            violations.join("\n")
+        );
+    }
+
+    #[test]
     fn validates_engine_executable_file_names() {
         for valid in [
             "/usr/local/bin/neurobrix",
@@ -380,6 +502,17 @@ mod tests {
         assert!(is_executable_file(&exec));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_command_runs_child_with_args_and_env() {
+        let output = hidden_command("sh")
+            .args(["-c", "printf '%s:%s' \"$1\" \"$NBX_TEST_ENV\"", "--", "ok"])
+            .env("NBX_TEST_ENV", "passed")
+            .output()
+            .expect("spawn sh via hidden_command");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "ok:passed");
     }
 
     /// The shell exits immediately but its backgrounded child holds both

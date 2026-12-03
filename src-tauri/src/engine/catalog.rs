@@ -3,14 +3,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
 use super::discovery::EXECUTABLE_NAME;
 use super::installer;
-use super::process::{locate_executable, ProcessRunner, SystemProcessRunner};
+use super::process::{hidden_command, locate_executable, ProcessRunner, SystemProcessRunner};
 use super::version::{self, VersionError};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
@@ -384,7 +384,7 @@ impl ImportManager {
             slug: trimmed.to_owned(),
         });
 
-        let mut cmd = Command::new(&executable);
+        let mut cmd = hidden_command(&executable);
         cmd.args([
             "import",
             "--registry",
@@ -395,13 +395,6 @@ impl ImportManager {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
 
         let mut child = cmd
             .spawn()
@@ -615,6 +608,8 @@ pub fn install_or_upgrade_engine_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::process::Command;
 
     /// Live check against PyPI, run by the Windows ARM64 end-to-end workflow
     /// (`cargo test -- --ignored live_release_check`). The installed engine

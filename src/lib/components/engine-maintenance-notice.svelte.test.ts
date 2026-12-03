@@ -29,6 +29,48 @@ test("a failure is an alert with its diagnostics and can be dismissed", async ()
   });
   await expect.element(screen.getByRole("alert")).toBeVisible();
   await expect.element(screen.getByText("boom")).toBeVisible();
+  expect(screen.container.querySelector("details")).toBeNull();
   await screen.getByRole("button").click();
   expect(dismiss).toHaveBeenCalledOnce();
+});
+
+test("a failure with a longer fullLog shows the concise tail error first and lets the user expand the full log", async () => {
+  const fullLog =
+    "Looking in indexes: https://pypi.org/simple\nRequirement already satisfied: torch\n\n--- stderr ---\nOSError: [WinError 126] vc_redist.x64.exe missing";
+  const screen = await render(EngineMaintenanceNotice, {
+    notice: {
+      phase: "failed",
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "OSError: [WinError 126] vc_redist.x64.exe missing",
+      fullLog,
+    },
+    dismiss: () => {},
+  });
+
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  await expect
+    .element(screen.getByText("OSError: [WinError 126] vc_redist.x64.exe missing"))
+    .toBeVisible();
+
+  const details = screen.container.querySelector("details");
+  expect(details).not.toBeNull();
+  expect(details?.open).toBe(false);
+
+  await screen.getByText("Show full log").click();
+  expect(details?.open).toBe(true);
+  await expect.element(screen.getByText(/Looking in indexes/)).toBeVisible();
+});
+
+test("full-log toggle is omitted when fullLog matches diagnostics", async () => {
+  const screen = await render(EngineMaintenanceNotice, {
+    notice: {
+      phase: "failed",
+      message: "pip could not install the engine.",
+      diagnostics: "short error",
+      fullLog: "short error",
+    },
+    dismiss: () => {},
+  });
+  await expect.element(screen.getByText("short error")).toBeVisible();
+  expect(screen.container.querySelector("details")).toBeNull();
 });

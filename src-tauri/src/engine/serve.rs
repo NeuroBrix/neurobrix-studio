@@ -6,13 +6,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::discovery::EXECUTABLE_NAME;
-use super::process::locate_executable;
+use super::process::{hidden_command, locate_executable};
 
 pub const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_SERVE_PORT: u16 = 8765;
@@ -146,7 +146,7 @@ fn terminate_gracefully(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     {
         let pid = child.id().to_string();
-        let _ = Command::new("kill")
+        let _ = hidden_command("kill")
             .args(["-TERM", &pid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -600,19 +600,12 @@ impl ServeManager {
             };
         };
 
-        let mut cmd = Command::new(&executable);
+        let mut cmd = hidden_command(&executable);
         cmd.args(&args)
             .envs(envs)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
 
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -783,6 +776,8 @@ async fn probe_models(base_url: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::process::Command;
 
     #[test]
     fn builds_default_http_serve_args() {

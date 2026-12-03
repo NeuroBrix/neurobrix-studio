@@ -138,6 +138,7 @@ export interface UpgradeOutcome {
   success: boolean;
   message: string;
   diagnostics?: string;
+  fullLog?: string;
 }
 
 export interface StoredMessage {
