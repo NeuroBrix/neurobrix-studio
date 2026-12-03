@@ -11,6 +11,7 @@ use tauri::ipc::Channel;
 use super::discovery::EXECUTABLE_NAME;
 use super::installer;
 use super::process::{locate_executable, ProcessRunner, SystemProcessRunner};
+use super::version::{self, VersionError};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
 /// The engine's package index entry: its latest published version.
@@ -554,22 +555,35 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
         }
     };
 
-    let update_available = match (&current_version, &latest) {
-        (Some(cur), Some(lat)) => {
-            match (semver::Version::parse(cur), semver::Version::parse(lat)) {
-                (Ok(c), Ok(l)) => l > c,
-                _ => false,
-            }
-        }
-        (None, Some(_)) => true,
-        _ => false,
-    };
-
+    let (update_available, error) = compare_release(current_version.as_deref(), latest.as_deref());
     ReleaseCheck {
         current_version,
         latest_version: latest,
         update_available,
-        error: None,
+        error,
+    }
+}
+
+/// Whether `latest` (PyPI's) is newer than the installed engine, both read as
+/// PEP 440 versions. A version that cannot be read is said, never taken as
+/// "no update".
+fn compare_release(installed: Option<&str>, latest: Option<&str>) -> (bool, Option<String>) {
+    match (installed, latest) {
+        (_, None) => (
+            false,
+            Some("The release API gave no engine version.".to_owned()),
+        ),
+        (None, Some(_)) => (true, None),
+        (Some(installed), Some(latest)) => match version::is_newer(latest, installed) {
+            Ok(newer) => (newer, None),
+            Err(VersionError::Malformed) => (
+                false,
+                Some(format!(
+                    "Cannot compare engine versions: installed {installed:?}, latest {latest:?} \
+                     (not PEP 440 versions)."
+                )),
+            ),
+        },
     }
 }
 
@@ -593,6 +607,57 @@ pub fn install_or_upgrade_engine_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_candidate_or_post_release_on_pypi_is_an_update() {
+        assert_eq!(
+            compare_release(Some("0.7.10"), Some("0.7.11rc1")),
+            (true, None)
+        );
+        assert_eq!(
+            compare_release(Some("0.7.11rc1"), Some("0.7.11")),
+            (true, None)
+        );
+        assert_eq!(
+            compare_release(Some("0.7.11"), Some("0.7.11.post1")),
+            (true, None)
+        );
+        assert_eq!(
+            compare_release(Some("0.7.11.dev2"), Some("0.7.11")),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn the_same_or_an_older_version_on_pypi_is_no_update() {
+        assert_eq!(
+            compare_release(Some("0.7.10"), Some("0.7.10")),
+            (false, None)
+        );
+        assert_eq!(
+            compare_release(Some("0.7.10+local"), Some("0.7.10")),
+            (false, None)
+        );
+        assert_eq!(
+            compare_release(Some("0.7.11rc1"), Some("0.7.10")),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn no_installed_engine_makes_the_latest_an_update() {
+        assert_eq!(compare_release(None, Some("0.7.10")), (true, None));
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_read_is_said_not_taken_as_no_update() {
+        let (update, error) = compare_release(Some("0.7.10"), Some("latest"));
+        assert!(!update);
+        assert!(error.expect("an error is reported").contains("\"latest\""));
+        let (update, error) = compare_release(Some("0.7.10"), None);
+        assert!(!update);
+        assert!(error.is_some());
+    }
 
     #[test]
     fn parses_local_list_schema_array_and_object() {
