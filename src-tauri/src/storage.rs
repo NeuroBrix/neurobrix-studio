@@ -157,6 +157,12 @@ pub struct StoredMessage {
     /// everything before, which Studio resends in place of those messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<crate::engine::inference::Compaction>,
+    /// On an answer: the engine's informational note on its reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_note: Option<String>,
+    /// On an answer: why it ended, as the engine said (`length`: cut at its bound or the context end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -493,6 +499,8 @@ mod tests {
                         content: "[Compacted:]\nWe spoke of Paris.\n\nHi".into(),
                     }],
                 }),
+                engine_note: Some("max_tokens 9000 is past the context".into()),
+                finish_reason: Some("length".into()),
             }],
         };
         save_conversation(&dir, &conv).expect("save conv");
@@ -503,6 +511,14 @@ mod tests {
         assert_eq!(
             reloaded.messages[0].compaction, conv.messages[0].compaction,
             "a conversation keeps where the engine compacted it"
+        );
+        assert_eq!(
+            reloaded.messages[0].engine_note,
+            conv.messages[0].engine_note
+        );
+        assert_eq!(
+            reloaded.messages[0].finish_reason.as_deref(),
+            Some("length")
         );
 
         let _ = fs::remove_dir_all(&dir);

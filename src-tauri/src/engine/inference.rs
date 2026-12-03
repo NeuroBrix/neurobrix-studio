@@ -14,6 +14,8 @@ use tokio::sync::oneshot;
 
 pub const ACCEPT_SLOW_HEADER: &str = "X-NeuroBrix-Accept-Slow";
 pub const ACCEPT_SLOW_HEADER_VALUE: &str = "1";
+/// The engine's informational note on a reply (a max_tokens trimmed to the context end).
+pub const NOTE_HEADER: &str = "X-NeuroBrix-Note";
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STANDARD_IMAGE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -119,6 +121,14 @@ pub enum StreamEvent {
     /// The engine compacted the history before this turn (its last chunk says so): the
     /// conversation shows it and resends the summary instead of the compacted messages.
     Compaction(Compaction),
+    /// The engine's informational note on this reply (its `X-NeuroBrix-Note` header).
+    Note {
+        text: String,
+    },
+    /// Why the answer ended, as the engine says it (`length`: it reached its bound or the context end).
+    Finish {
+        reason: String,
+    },
     Done,
     Cancelled,
     Error {
@@ -157,6 +167,18 @@ pub struct SseChunk {
     pub compaction: Option<Compaction>,
     /// A `compaction` field that does not hold the contract, said by name.
     pub compaction_error: Option<String>,
+    /// Why the answer ended, on the chunk that ends it.
+    pub finish_reason: Option<String>,
+}
+
+/// The engine's note on a reply, when its headers carry one.
+pub fn engine_note(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get(NOTE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +276,9 @@ impl InferenceManager {
             return Err(msg);
         }
 
+        if let Some(text) = engine_note(resp.headers()) {
+            let _ = on_event.send(StreamEvent::Note { text });
+        }
         let mut stream = resp.bytes_stream();
         let mut buffer = String::new();
 
@@ -291,6 +316,9 @@ impl InferenceManager {
                                     let chunk = parse_sse_chunk(payload);
                                     if let Some((content, reasoning)) = chunk.delta {
                                         let _ = on_event.send(StreamEvent::Delta { content, reasoning });
+                                    }
+                                    if let Some(reason) = chunk.finish_reason {
+                                        let _ = on_event.send(StreamEvent::Finish { reason });
                                     }
                                     if let Some(compaction) = chunk.compaction {
                                         let _ = on_event.send(StreamEvent::Compaction(compaction));
@@ -358,10 +386,17 @@ pub fn parse_sse_chunk(payload: &str) -> SseChunk {
             ),
         },
     };
+    let finish_reason = val
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     SseChunk {
         delta,
         compaction,
         compaction_error,
+        finish_reason,
     }
 }
 
@@ -490,6 +525,45 @@ mod tests {
         assert_eq!(event["event"], "compaction");
         assert_eq!(event["compactedMessages"], 4);
         assert_eq!(event["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn the_chunk_that_ends_the_answer_says_why() {
+        let chunk = r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#;
+        assert_eq!(
+            parse_sse_chunk(chunk).finish_reason.as_deref(),
+            Some("length")
+        );
+        let mid = r#"{"choices":[{"delta":{"content":"a"},"finish_reason":null}]}"#;
+        assert!(parse_sse_chunk(mid).finish_reason.is_none());
+        let event = serde_json::to_value(StreamEvent::Finish {
+            reason: "length".into(),
+        })
+        .expect("event");
+        assert_eq!(
+            event,
+            serde_json::json!({"event": "finish", "reason": "length"})
+        );
+    }
+
+    #[test]
+    fn the_engine_note_header_is_read_and_an_empty_one_is_none() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(engine_note(&headers).is_none());
+        headers.insert(NOTE_HEADER, "  ".parse().expect("value"));
+        assert!(engine_note(&headers).is_none());
+        headers.insert(
+            NOTE_HEADER,
+            "max_tokens 9000 is past the context"
+                .parse()
+                .expect("value"),
+        );
+        assert_eq!(
+            engine_note(&headers).as_deref(),
+            Some("max_tokens 9000 is past the context")
+        );
+        let event = serde_json::to_value(StreamEvent::Note { text: "n".into() }).expect("event");
+        assert_eq!(event, serde_json::json!({"event": "note", "text": "n"}));
     }
 
     #[test]

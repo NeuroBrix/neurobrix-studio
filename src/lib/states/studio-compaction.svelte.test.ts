@@ -113,3 +113,24 @@ describe("StudioState adopts the engine's compaction", () => {
     expect(state.messages.some((m) => m.compaction)).toBe(false);
   });
 });
+
+describe("StudioState keeps what the engine says of an answer", () => {
+  beforeEach(() => {
+    mockStreamChat.mockReset();
+  });
+
+  test("a reply with the engine's note that ended at its bound is kept on the answer", async () => {
+    const state = makeRunningState(TINYLLAMA_MODEL);
+    mockStreamChat.mockImplementationOnce(async (_req, onEvent) => {
+      onEvent({ event: "note", text: "max_tokens 9000 is past the context" });
+      onEvent({ event: "delta", content: "Paris" });
+      onEvent({ event: "finish", reason: "length" });
+    });
+    await state.sendPrompt("Capital of France?");
+    const answer = state.messages[1];
+    expect(answer.content).toBe("Paris");
+    expect(answer.engineNote).toBe("max_tokens 9000 is past the context");
+    expect(answer.finishReason).toBe("length");
+    expect(state.messages[0].engineNote).toBeUndefined();
+  });
+});

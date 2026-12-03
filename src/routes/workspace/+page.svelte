@@ -9,10 +9,11 @@
     Square,
     Terminal,
   } from "@lucide/svelte";
-  import CompactionNote from "#lib/components/compaction-note.svelte";
+  import EngineNote from "#lib/components/engine-note.svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
+  import { engineLines } from "#lib/services/engine-notes.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
@@ -417,9 +418,9 @@
                 </div>
               {/if}
             </article>
-            {#if msg.compaction}
-              <CompactionNote compaction={msg.compaction} />
-            {/if}
+            {#each engineLines(msg, i18n.t.workspace) as line (line.label)}
+              <EngineNote label={line.label} detail={line.detail} />
+            {/each}
           {/each}
         </div>
       {/if}
