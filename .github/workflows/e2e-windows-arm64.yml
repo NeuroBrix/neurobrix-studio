@@ -6,6 +6,9 @@ name: E2E Windows ARM64
 # ref, the engine and nibux from their repositories' refs. For a release
 # candidate, give the RC artifacts instead.
 on:
+  # DRY-RUN ONLY, removed before hand-in: dispatch needs the file on main.
+  push:
+    branches: [ci/arm64-e2e]
   workflow_dispatch:
     inputs:
       studio_installer_url:
