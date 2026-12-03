@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 1;
+const LEGACY_DEFAULT_MAX_TOKENS: u32 = 2048;
+
 fn default_theme() -> String {
     "system".into()
 }
@@ -29,6 +32,9 @@ fn default_verbosity() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSettings {
+    /// Settings schema version used for one-time migrations on load.
+    #[serde(default, rename = "schemaVersion")]
+    pub schema_version: u32,
     /// UI language: "en", "fr", "ar", "es"
     pub locale: String,
     /// UI color theme: "system", "light", or "dark"
@@ -100,6 +106,7 @@ pub struct StudioSettings {
 impl Default for StudioSettings {
     fn default() -> Self {
         Self {
+            schema_version: CURRENT_SETTINGS_SCHEMA_VERSION,
             locale: "en".into(),
             theme: default_theme(),
             engine_executable_path: String::new(),
@@ -213,10 +220,27 @@ fn sanitize_id(id: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+pub fn migrate_settings(settings: &mut StudioSettings) -> bool {
+    if settings.schema_version < 1 {
+        if settings.max_tokens == Some(LEGACY_DEFAULT_MAX_TOKENS) {
+            settings.max_tokens = None;
+        }
+        settings.schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
+        return true;
+    }
+    false
+}
+
 pub fn load_settings(app_data_dir: &Path) -> StudioSettings {
     let path = app_data_dir.join("settings.json");
     match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Ok(text) => match serde_json::from_str::<StudioSettings>(&text) {
+            Ok(mut settings) => {
+                migrate_settings(&mut settings);
+                settings
+            }
+            Err(_) => StudioSettings::default(),
+        },
         Err(_) => StudioSettings::default(),
     }
 }
@@ -224,7 +248,9 @@ pub fn load_settings(app_data_dir: &Path) -> StudioSettings {
 pub fn save_settings(app_data_dir: &Path, settings: &StudioSettings) -> Result<(), String> {
     fs::create_dir_all(app_data_dir).map_err(|e| format!("Could not create data dir: {e}"))?;
     let path = app_data_dir.join("settings.json");
-    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let mut to_save = settings.clone();
+    to_save.schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
+    let json = serde_json::to_string_pretty(&to_save).map_err(|e| e.to_string())?;
     fs::write(&path, json).map_err(|e| format!("Could not write settings: {e}"))
 }
 
@@ -413,15 +439,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         let mut settings = load_settings(&dir);
+        assert_eq!(settings.schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
         assert_eq!(settings.locale, "en");
         assert_eq!(settings.max_tokens, None);
-        let serialized_default = serde_json::to_value(&settings).expect("serialize default settings");
+        let serialized_default =
+            serde_json::to_value(&settings).expect("serialize default settings");
         assert!(
             !serialized_default
                 .as_object()
                 .expect("object")
                 .contains_key("maxTokens"),
             "default settings must omit maxTokens"
+        );
+        assert_eq!(
+            serialized_default.get("schemaVersion"),
+            Some(&serde_json::json!(CURRENT_SETTINGS_SCHEMA_VERSION))
         );
         settings.locale = "fr".into();
         settings.serve_port = 8899;
@@ -505,6 +537,114 @@ mod tests {
         write_project_instructions(&dir, "proj_alpha", "# Custom\nRule 1").expect("write");
         let mem2 = read_project_memory(&dir, "proj_alpha").expect("read mem 2");
         assert_eq!(mem2.instructions_markdown, "# Custom\nRule 1");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn legacy_settings_json(max_tokens: u32, schema_version: Option<u32>) -> String {
+        let mut obj = serde_json::json!({
+            "locale": "en",
+            "servePort": 8765,
+            "backend": "auto",
+            "temperature": 0.7,
+            "maxTokens": max_tokens,
+            "topP": 0.95,
+            "imageSteps": 20,
+            "imageSize": "1024x1024",
+            "autoCheckUpdates": true,
+            "extraServeFlags": ""
+        });
+        if let Some(version) = schema_version {
+            obj["schemaVersion"] = serde_json::json!(version);
+        }
+        serde_json::to_string_pretty(&obj).expect("serialize test settings")
+    }
+
+    #[test]
+    fn legacy_settings_without_schema_version_clears_hardcoded_2048_max_tokens() {
+        let dir = unique_temp_dir("legacy_2048");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("settings.json"), legacy_settings_json(2048, None))
+            .expect("write legacy settings");
+
+        let loaded = load_settings(&dir);
+        assert_eq!(loaded.schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
+        assert_eq!(loaded.max_tokens, None);
+
+        let req = crate::engine::inference::ChatStreamRequest {
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            messages: vec![crate::engine::inference::ChatMessagePayload {
+                role: "user".into(),
+                content: "Hello".into(),
+            }],
+            temperature: Some(loaded.temperature),
+            max_tokens: loaded.max_tokens,
+            top_p: Some(loaded.top_p),
+            top_k: loaded.top_k,
+            repetition_penalty: loaded.repetition_penalty,
+            seed: loaded.seed,
+            accept_slow: false,
+        };
+        let body = crate::engine::inference::build_chat_completion_body(&req);
+        let wire = serde_json::to_value(&body).expect("serialize wire body");
+        assert!(
+            !wire.as_object().expect("object").contains_key("max_tokens"),
+            "migrated legacy settings must omit max_tokens on the wire, got: {wire}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrated_settings_with_schema_version_1_preserves_explicit_2048_max_tokens() {
+        let dir = unique_temp_dir("v1_2048");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(
+            dir.join("settings.json"),
+            legacy_settings_json(2048, Some(1)),
+        )
+        .expect("write v1 settings");
+
+        let loaded = load_settings(&dir);
+        assert_eq!(loaded.schema_version, 1);
+        assert_eq!(loaded.max_tokens, Some(2048));
+
+        let req = crate::engine::inference::ChatStreamRequest {
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            messages: vec![crate::engine::inference::ChatMessagePayload {
+                role: "user".into(),
+                content: "Hello".into(),
+            }],
+            temperature: Some(loaded.temperature),
+            max_tokens: loaded.max_tokens,
+            top_p: Some(loaded.top_p),
+            top_k: loaded.top_k,
+            repetition_penalty: loaded.repetition_penalty,
+            seed: loaded.seed,
+            accept_slow: false,
+        };
+        let body = crate::engine::inference::build_chat_completion_body(&req);
+        let wire = serde_json::to_value(&body).expect("serialize wire body");
+        assert_eq!(wire.get("max_tokens"), Some(&serde_json::json!(2048)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_settings_without_schema_version_preserves_non_default_max_tokens() {
+        let dir = unique_temp_dir("legacy_512");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("settings.json"), legacy_settings_json(512, None))
+            .expect("write legacy custom settings");
+
+        let loaded = load_settings(&dir);
+        assert_eq!(loaded.schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
+        assert_eq!(loaded.max_tokens, Some(512));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { CatalogModel, StreamEvent } from "#lib/services/studio.js";
-import { estimatePromptTokens } from "#lib/services/studio.js";
 
 const mockStreamChat =
   vi.fn<(request: Record<string, unknown>, onEvent: (ev: StreamEvent) => void) => Promise<void>>();
@@ -31,7 +30,6 @@ const TINYLLAMA_MODEL: CatalogModel = {
   description: "Compact 2048-context language model",
   license: "Apache-2.0",
   fileSizeBytes: 2_100_000_000,
-  contextLength: 2048,
   installed: true,
   conversational: true,
 };
@@ -66,28 +64,14 @@ describe("StudioState sendPrompt maxTokens handling", () => {
     expect("maxTokens" in req).toBe(false);
   });
 
-  test("explicit user maxTokens within model context is forwarded", async () => {
+  test("explicit user maxTokens is forwarded verbatim without client-side clamping", async () => {
     const state = makeRunningState(TINYLLAMA_MODEL);
-    state.settings = { ...state.settings, maxTokens: 256 };
+    state.settings = { ...state.settings, maxTokens: 4096 };
 
     await state.sendPrompt("What is the capital of France?");
 
     expect(mockStreamChat).toHaveBeenCalledTimes(1);
     const req = mockStreamChat.mock.calls[0][0];
-    expect(req.maxTokens).toBe(256);
-    expect(req.contextLength).toBe(2048);
-  });
-
-  test("explicit user maxTokens exceeding contextLength - prompt is clamped", async () => {
-    const state = makeRunningState(TINYLLAMA_MODEL);
-    state.settings = { ...state.settings, maxTokens: 4096 };
-    const prompt = "What is the capital of France?";
-    const estimated = estimatePromptTokens([{ role: "user", content: prompt }]);
-
-    await state.sendPrompt(prompt);
-
-    expect(mockStreamChat).toHaveBeenCalledTimes(1);
-    const req = mockStreamChat.mock.calls[0][0];
-    expect(req.maxTokens).toBe(2048 - estimated);
+    expect(req.maxTokens).toBe(4096);
   });
 });

@@ -29,8 +29,6 @@ pub struct CatalogModel {
     pub description: String,
     pub license: String,
     pub file_size_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_length: Option<u32>,
     pub installed: bool,
     pub conversational: bool,
 }
@@ -96,15 +94,6 @@ struct HubModelRaw {
 #[derive(Deserialize)]
 struct HubModelMetadata {
     family: Option<String>,
-    #[serde(
-        default,
-        alias = "contextLength",
-        alias = "max_context",
-        alias = "max_context_length",
-        alias = "context_window",
-        alias = "session_reach"
-    )]
-    context_length: Option<u32>,
 }
 
 pub fn is_conversational_category(category: &str) -> bool {
@@ -226,11 +215,6 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
         } else {
             raw.category.to_ascii_uppercase()
         };
-        let context_length = raw
-            .metadata
-            .as_ref()
-            .and_then(|m| m.context_length)
-            .filter(|&n| n > 0);
         let family = raw
             .metadata
             .and_then(|m| m.family)
@@ -247,7 +231,6 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
             description: raw.description,
             license: raw.license,
             file_size_bytes: parse_size(raw.file_size.as_ref()),
-            context_length,
             installed,
         };
         grouped.entry(category).or_default().push(model);
@@ -268,7 +251,6 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
                     description: "Locally cached container.".into(),
                     license: String::new(),
                     file_size_bytes: None,
-                    context_length: None,
                     installed: true,
                     conversational: true,
                 });
@@ -308,7 +290,6 @@ fn offline_catalog(local_slugs: HashSet<String>, warning: String) -> ModelCatalo
             description: "Locally cached container (Hub unreachable).".into(),
             license: String::new(),
             file_size_bytes: None,
-            context_length: None,
             installed: true,
             conversational: true,
         })

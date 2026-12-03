@@ -14,23 +14,26 @@ vi.mock("@tauri-apps/api/core", () => {
 });
 
 import {
+  CURRENT_SETTINGS_SCHEMA_VERSION,
   DEFAULT_SETTINGS,
-  estimatePromptTokens,
-  resolveChatMaxTokens,
+  loadSettings,
+  migrateSettings,
+  type StudioSettings,
   streamChat,
 } from "./studio.js";
 
-describe("chat max_tokens default omission and metadata-driven clamping", () => {
+describe("chat max_tokens default omission and settings migration", () => {
   beforeEach(() => {
     mockInvoke.mockReset();
     mockInvoke.mockResolvedValue(undefined);
   });
 
-  test("DEFAULT_SETTINGS leaves maxTokens unset (null) instead of hardcoding a token limit", () => {
+  test("DEFAULT_SETTINGS leaves maxTokens unset (null) and sets current schemaVersion", () => {
     expect(DEFAULT_SETTINGS.maxTokens).toBeNull();
+    expect(DEFAULT_SETTINGS.schemaVersion).toBe(CURRENT_SETTINGS_SCHEMA_VERSION);
   });
 
-  test("streamChat omits maxTokens from the IPC payload when unset or null", async () => {
+  test("streamChat omits maxTokens from the IPC payload when unset, null, or zero", async () => {
     await streamChat(
       {
         baseUrl: "http://127.0.0.1:8765/v1",
@@ -48,48 +51,54 @@ describe("chat max_tokens default omission and metadata-driven clamping", () => 
     expect("max_tokens" in serialized).toBe(false);
   });
 
-  test("streamChat forwards an explicit user maxTokens when it fits within model context", async () => {
+  test("streamChat forwards an explicit user maxTokens verbatim", async () => {
     await streamChat(
       {
         baseUrl: "http://127.0.0.1:8765/v1",
         model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
         messages: [{ role: "user", content: "What is the capital of France?" }],
-        maxTokens: 256,
-        contextLength: 2048,
-      },
-      () => {},
-    );
-
-    expect(mockInvoke).toHaveBeenCalledTimes(1);
-    const [, args] = mockInvoke.mock.calls[0] as [string, { request: Record<string, unknown> }];
-    expect(args.request.maxTokens).toBe(256);
-  });
-
-  test("streamChat clamps explicit maxTokens to model contextLength minus estimated prompt tokens", async () => {
-    const messages = [{ role: "user", content: "What is the capital of France?" }];
-    const estimatedPrompt = estimatePromptTokens(messages);
-
-    await streamChat(
-      {
-        baseUrl: "http://127.0.0.1:8765/v1",
-        model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
-        messages,
         maxTokens: 4096,
-        contextLength: 2048,
       },
       () => {},
     );
 
     expect(mockInvoke).toHaveBeenCalledTimes(1);
     const [, args] = mockInvoke.mock.calls[0] as [string, { request: Record<string, unknown> }];
-    expect(args.request.maxTokens).toBe(2048 - estimatedPrompt);
-    expect((args.request.maxTokens as number) + estimatedPrompt).toBeLessThanOrEqual(2048);
+    expect(args.request.maxTokens).toBe(4096);
   });
 
-  test("resolveChatMaxTokens never applies a hardcoded fallback when contextLength is unknown", () => {
-    expect(resolveChatMaxTokens(null, 2048, 22)).toBeUndefined();
-    expect(resolveChatMaxTokens(undefined, 2048, 22)).toBeUndefined();
-    expect(resolveChatMaxTokens(8192, null, 22)).toBe(8192);
-    expect(resolveChatMaxTokens(8192, undefined, 22)).toBe(8192);
+  test("legacy settings without schemaVersion clear the old hardcoded 2048 maxTokens", async () => {
+    const legacy: StudioSettings = { ...DEFAULT_SETTINGS, maxTokens: 2048 };
+    delete legacy.schemaVersion;
+
+    const migrated = migrateSettings(legacy);
+    expect(migrated.maxTokens).toBeNull();
+    expect(migrated.schemaVersion).toBe(CURRENT_SETTINGS_SCHEMA_VERSION);
+
+    mockInvoke.mockResolvedValueOnce(legacy);
+    const loaded = await loadSettings();
+    expect(loaded.maxTokens).toBeNull();
+    expect(loaded.schemaVersion).toBe(CURRENT_SETTINGS_SCHEMA_VERSION);
+  });
+
+  test("legacy settings without schemaVersion preserve a non-default user maxTokens", () => {
+    const legacy: StudioSettings = { ...DEFAULT_SETTINGS, maxTokens: 512 };
+    delete legacy.schemaVersion;
+
+    const migrated = migrateSettings(legacy);
+    expect(migrated.maxTokens).toBe(512);
+    expect(migrated.schemaVersion).toBe(CURRENT_SETTINGS_SCHEMA_VERSION);
+  });
+
+  test("migrated settings with schemaVersion 1 preserve an explicit 2048 maxTokens", () => {
+    const v1: StudioSettings = {
+      ...DEFAULT_SETTINGS,
+      schemaVersion: 1,
+      maxTokens: 2048,
+    };
+
+    const result = migrateSettings(v1);
+    expect(result.maxTokens).toBe(2048);
+    expect(result.schemaVersion).toBe(1);
   });
 });
