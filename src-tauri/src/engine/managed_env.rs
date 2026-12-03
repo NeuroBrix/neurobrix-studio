@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::installer::{
-    fail, managed_engine_executable, managed_python, run_setup, run_step, Executed, InstallOutcome,
-    Step, PIP_UPGRADE_ARGS,
+    fail, fail_with_log, managed_engine_executable, managed_python, run_setup, run_step, Executed,
+    InstallOutcome, Step, PIP_UPGRADE_ARGS,
 };
 use super::interpreters::{self, Interpreter, Machine, Platform, Source};
 use super::process::ProcessRunner;
@@ -70,7 +70,11 @@ enum Stop {
     },
     /// The engine refused the MACHINE (plan scope `"machine"` or none, or a
     /// failed setup): no other Python can help.
-    Machine(String),
+    Machine {
+        reason: String,
+        /// the failed setup's whole output, for the notice's expandable log
+        full_log: Option<String>,
+    },
 }
 
 /// What one try leads to.
@@ -242,9 +246,9 @@ fn attempt(
             refuse(refusals, reason);
             Next::TryAnother
         }
-        Err(Stop::Machine(reason)) => {
+        Err(Stop::Machine { reason, full_log }) => {
             refuse(refusals, reason.clone());
-            Next::Halt(machine_refused(&reason, refusals))
+            Next::Halt(machine_refused(&reason, refusals, full_log))
         }
     }
 }
@@ -295,13 +299,19 @@ fn try_interpreter(
         let reason = format!("the engine's setup plan refuses it: {}", refusal.text);
         return Err(match refusal.scope {
             Scope::Python { covered } => Stop::Python { reason, covered },
-            Scope::Machine => Stop::Machine(reason),
+            Scope::Machine => Stop::Machine {
+                reason,
+                full_log: None,
+            },
         });
     }
     (tools.on_step)(Step::Setup);
     let setup = run_setup(runner, &executable);
     if !setup.success {
-        return Err(Stop::Machine(outcome_text(&setup)));
+        return Err(Stop::Machine {
+            reason: outcome_text(&setup),
+            full_log: setup.full_log.clone(),
+        });
     }
     Ok(Executed {
         outcome: InstallOutcome {
@@ -456,11 +466,12 @@ fn finish(mut executed: Executed, used: &Interpreter, refusals: &[Refusal]) -> E
 
 /// The engine refused the machine itself: Studio stops and shows the
 /// engine's own words; trying other Pythons would change nothing.
-fn machine_refused(reason: &str, refusals: &[Refusal]) -> Executed {
+fn machine_refused(reason: &str, refusals: &[Refusal], full_log: Option<String>) -> Executed {
     Executed {
-        outcome: fail(
+        outcome: fail_with_log(
             &format!("The NeuroBrix engine cannot run on this machine as it is: {reason}"),
             Some(refusal_lines(refusals)).filter(|l| !l.is_empty()),
+            full_log,
         ),
         new_engine_path: None,
         setup_completed: false,
@@ -878,6 +889,15 @@ mod tests {
             executed.outcome.message.contains("the disk is full"),
             "{}",
             executed.outcome.message
+        );
+        assert!(
+            executed
+                .outcome
+                .full_log
+                .as_deref()
+                .is_some_and(|l| l.contains("the disk is full")),
+            "the notice keeps the whole setup log: {:?}",
+            executed.outcome.full_log
         );
         assert!(!script
             .calls()

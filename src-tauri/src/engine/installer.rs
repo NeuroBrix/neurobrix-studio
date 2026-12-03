@@ -404,7 +404,7 @@ pub(crate) fn fail(message: &str, diagnostics: Option<String>) -> InstallOutcome
     fail_with_log(message, diagnostics, None)
 }
 
-fn fail_with_log(
+pub(crate) fn fail_with_log(
     message: &str,
     diagnostics: Option<String>,
     full_log: Option<String>,
@@ -1048,6 +1048,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(!result.outcome.success);
         let diagnostics = result.outcome.diagnostics.expect("diagnostics present");
@@ -1089,6 +1094,11 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+            },
         );
         assert!(!result.outcome.success);
         let diagnostics = result.outcome.diagnostics.expect("diagnostics present");
