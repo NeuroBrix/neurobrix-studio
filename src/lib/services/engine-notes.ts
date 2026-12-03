@@ -13,6 +13,7 @@ export interface EngineLine {
 /** The texts the lines are written in (the workspace's locale). */
 export interface EngineLineTexts {
   cutAtContextEnd: string;
+  cutAtLengthLimit: string;
   engineNoteLabel: string;
   compactionNote: string;
 }
@@ -20,7 +21,13 @@ export interface EngineLineTexts {
 export function engineLines(msg: StoredMessage, t: EngineLineTexts): EngineLine[] {
   const lines: EngineLine[] = [];
   if (msg.finishReason === "length") {
-    lines.push({ label: t.cutAtContextEnd, detail: msg.engineNote });
+    // the engine's note is there only when it trimmed the bound to the context end; without it the
+    // answer reached the bound it was asked for (the user's max tokens)
+    lines.push(
+      msg.engineNote
+        ? { label: t.cutAtContextEnd, detail: msg.engineNote }
+        : { label: t.cutAtLengthLimit },
+    );
   } else if (msg.engineNote) {
     lines.push({ label: t.engineNoteLabel, detail: msg.engineNote });
   }

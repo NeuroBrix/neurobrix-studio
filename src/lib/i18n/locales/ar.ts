@@ -37,6 +37,7 @@ export const ar: Messages = {
     reasoningLabel: "التفكير",
     compactionNote: "تم تلخيص الرسائل السابقة لمواصلة المحادثة.",
     cutAtContextEnd: "توقفت هذه الإجابة عند نهاية السياق.",
+    cutAtLengthLimit: "توقفت هذه الإجابة عند حدها الأقصى للطول.",
     engineNoteLabel: "ملاحظة من المحرك",
     statelessNotice: "وضع التوليد المباشر — تبقى أوزان النموذج جاهزة في الذاكرة.",
     mediaPending: "جارٍ توليد الوسائط على جهازك المحلي…",

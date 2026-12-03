@@ -37,6 +37,7 @@ export const fr: Messages = {
     reasoningLabel: "Raisonnement",
     compactionNote: "Les messages précédents ont été résumés pour que la conversation continue.",
     cutAtContextEnd: "Cette réponse s'est arrêtée à la fin du contexte.",
+    cutAtLengthLimit: "Cette réponse s'est arrêtée à sa limite de longueur.",
     engineNoteLabel: "Une note du moteur",
     statelessNotice: "Mode génération sans contexte — les poids restent chauds en mémoire.",
     mediaPending: "Génération du média sur votre matériel local…",

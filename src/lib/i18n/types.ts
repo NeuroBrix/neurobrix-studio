@@ -58,6 +58,7 @@ export interface Messages {
     reasoningLabel: string;
     compactionNote: string;
     cutAtContextEnd: string;
+    cutAtLengthLimit: string;
     engineNoteLabel: string;
     statelessNotice: string;
     mediaPending: string;
