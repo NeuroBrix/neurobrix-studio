@@ -15,7 +15,9 @@
 //!   do) moves on to the next interpreter, skipping the uncovered ones without
 //!   building anything; `"machine"`, or no scope, STOPS at once with the
 //!   engine's own reason and remedy: no other Python can change the machine.
-//!   A failed setup stops the same way (its log says why).
+//!   A failed setup is about THIS Python (a wheel its version has not, a
+//!   download for it): the next interpreter is tried; when none passes, the
+//!   notice gives each one's reason and the last setup's whole log.
 //! - When no installed interpreter passes and every refusal was about the
 //!   Python: the CPython versions uv can install, newest first, only those the
 //!   engine covers (or not yet refused, when it named no list), each installed
@@ -68,9 +70,11 @@ enum Stop {
         reason: String,
         covered: Option<Vec<(u32, u32)>>,
     },
-    /// The engine refused the MACHINE (plan scope `"machine"` or none, or a
-    /// failed setup): no other Python can help.
-    Machine {
+    /// The engine's plan refused the MACHINE (scope `"machine"` or none): no
+    /// other Python can help.
+    Machine { reason: String },
+    /// The engine's setup failed with this Python: the next one is tried.
+    Setup {
         reason: String,
         /// the failed setup's whole output, for the notice's expandable log
         full_log: Option<String>,
@@ -92,6 +96,8 @@ struct Known {
     /// Exact releases the engine's plan refused (`3.11.0rc1`): never a whole minor,
     /// so the released patch of a refused pre-release is still tried.
     refused_releases: Vec<String>,
+    /// The last failed setup's whole output, shown when no Python passes.
+    setup_log: Option<String>,
 }
 
 impl Known {
@@ -165,7 +171,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
                 label: "uv (to install a Python)".into(),
                 reason,
             });
-            return none_fits(&found.usable, &refusals);
+            return none_fits(&found.usable, &refusals, known.setup_log.clone());
         }
     };
     let versions = match uv_provision::downloadable_versions(tools.runner, &uv, tools.data_dir) {
@@ -175,7 +181,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
                 label: "uv (to install a Python)".into(),
                 reason,
             });
-            return none_fits(&found.usable, &refusals);
+            return none_fits(&found.usable, &refusals, known.setup_log.clone());
         }
     };
     for version in versions {
@@ -207,7 +213,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
             Next::TryAnother => {}
         }
     }
-    none_fits(&found.usable, &refusals)
+    none_fits(&found.usable, &refusals, known.setup_log.clone())
 }
 
 /// Try one interpreter (skipped at once when the engine already ruled its
@@ -243,9 +249,15 @@ fn attempt(
             refuse(refusals, reason);
             Next::TryAnother
         }
-        Err(Stop::Machine { reason, full_log }) => {
+        Err(Stop::Setup { reason, full_log }) => {
+            known.refused_releases.push(interpreter.release.clone());
+            known.setup_log = full_log;
+            refuse(refusals, reason);
+            Next::TryAnother
+        }
+        Err(Stop::Machine { reason }) => {
             refuse(refusals, reason.clone());
-            Next::Halt(machine_refused(&reason, refusals, full_log))
+            Next::Halt(machine_refused(&reason, refusals))
         }
     }
 }
@@ -296,16 +308,13 @@ fn try_interpreter(
         let reason = format!("the engine's setup plan refuses it: {}", refusal.text);
         return Err(match refusal.scope {
             Scope::Python { covered } => Stop::Python { reason, covered },
-            Scope::Machine => Stop::Machine {
-                reason,
-                full_log: None,
-            },
+            Scope::Machine => Stop::Machine { reason },
         });
     }
     (tools.on_step)(Step::Setup);
     let setup = run_setup(runner, &executable);
     if !setup.success {
-        return Err(Stop::Machine {
+        return Err(Stop::Setup {
             reason: outcome_text(&setup),
             full_log: setup.full_log.clone(),
         });
@@ -454,19 +463,19 @@ fn finish(mut executed: Executed, used: &Interpreter, refusals: &[Refusal]) -> E
 
 /// The engine refused the machine itself: Studio stops and shows the
 /// engine's own words; trying other Pythons would change nothing.
-fn machine_refused(reason: &str, refusals: &[Refusal], full_log: Option<String>) -> Executed {
+fn machine_refused(reason: &str, refusals: &[Refusal]) -> Executed {
     Executed {
-        outcome: fail_with_log(
+        outcome: fail(
             &format!("The NeuroBrix engine cannot run on this machine as it is: {reason}"),
             Some(refusal_lines(refusals)).filter(|l| !l.is_empty()),
-            full_log,
         ),
         new_engine_path: None,
         setup_completed: false,
     }
 }
 
-fn none_fits(usable: &[Interpreter], refusals: &[Refusal]) -> Executed {
+/// No interpreter passed: each one's reason, and the last failed setup's whole log when one ran.
+fn none_fits(usable: &[Interpreter], refusals: &[Refusal], setup_log: Option<String>) -> Executed {
     let message = if usable.is_empty() && refusals.iter().all(|r| r.label.starts_with("uv")) {
         "No Python was found on this machine (Studio looked on the PATH, the login shell's PATH and the usual \
          install folders), and Studio could not install one."
@@ -477,9 +486,10 @@ fn none_fits(usable: &[Interpreter], refusals: &[Refusal]) -> Executed {
             .to_string()
     };
     Executed {
-        outcome: fail(
+        outcome: fail_with_log(
             &message,
             Some(refusal_lines(refusals)).filter(|l| !l.is_empty()),
+            setup_log,
         ),
         new_engine_path: None,
         setup_completed: false,
@@ -931,10 +941,13 @@ mod tests {
         assert!(!steps.lock().unwrap().contains(&Step::Python), "no uv");
     }
 
-    /// A setup that fails after an accepting plan speaks for the machine too.
-    #[test]
-    fn a_failed_setup_stops_at_once_with_its_log() {
-        let script = Script::new()
+    /// An engine whose plan accepts every Python and whose setup fails with `failing` on the interpreters `fails_on`
+    /// names (their environment is the one the last `venv` built).
+    fn setup_script(fails_on: &'static [&'static str], failing: &'static str) -> Script {
+        // each test keeps its own record of which interpreter built the environment (tests run in parallel)
+        let built_with = std::sync::Arc::new(Mutex::new(String::new()));
+        let at_venv = built_with.clone();
+        Script::new()
             .on(|p, a| p == PY315 && a[0] == "-c", 0, "3.15.2\n", "")
             .on(
                 |p, a| p == "/opt/homebrew/bin/python3.13" && a[0] == "-c",
@@ -943,7 +956,13 @@ mod tests {
                 "",
             )
             .on(
-                |_, a| a.len() > 1 && a[0] == "-m" && a[1] == "venv",
+                move |p, a| {
+                    if a.len() > 1 && a[0] == "-m" && a[1] == "venv" {
+                        *at_venv.lock().unwrap() = p.to_string();
+                        return true;
+                    }
+                    false
+                },
                 0,
                 "",
                 "",
@@ -967,22 +986,64 @@ mod tests {
                 "",
             )
             .on(
-                |p, a| p == ENGINE && a == ["setup", "-y"],
+                move |p, a| {
+                    p == ENGINE
+                        && a == ["setup", "-y"]
+                        && fails_on.contains(&built_with.lock().unwrap().as_str())
+                },
                 1,
-                "the disk is full",
+                failing,
                 "",
-            );
+            )
+            .on(
+                |p, a| p == ENGINE && a == ["setup", "-y"],
+                0,
+                "Setup complete and verified.",
+                "",
+            )
+    }
+
+    /// A setup that fails on one Python (a Metal wheel not published for 3.15: HTTP 404) leaves the next one to try.
+    #[test]
+    fn a_failed_setup_on_one_python_tries_the_next_one() {
+        let script = setup_script(
+            &[PY315],
+            "ERROR: HTTP error 404 while getting triton-3.8.0-cp315-cp315-macosx_14_0_arm64.whl",
+        );
+        let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
+            .var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &str| None;
+        let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
+        let msg = &executed.outcome.message;
+        assert!(executed.outcome.success, "{msg}");
+        assert!(executed.setup_completed);
+        assert!(msg.contains("Python 3.13.9"), "{msg}");
+        assert!(msg.contains("Not used: Python 3.15.2"), "{msg}");
+        let details = executed.outcome.diagnostics.clone().unwrap_or_default();
+        assert!(
+            details.contains("HTTP error 404"),
+            "the reason the 3.15 setup failed is in the details: {details}"
+        );
+    }
+
+    /// A setup that fails on every Python: each is tried, then Studio stops with the reason of each and the whole
+    /// log of the last setup.
+    #[test]
+    fn a_setup_that_fails_on_every_python_stops_with_each_reason_and_its_log() {
+        let script = setup_script(&[PY315, "/opt/homebrew/bin/python3.13"], "the disk is full");
         let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
             .var("PATH", "/usr/bin");
         let steps = Mutex::new(Vec::new());
         let none = |_: &str| None;
         let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
         assert!(!executed.outcome.success);
+        let details = executed.outcome.diagnostics.clone().unwrap_or_default();
         assert!(
-            executed.outcome.message.contains("the disk is full"),
-            "{}",
-            executed.outcome.message
+            details.contains("Python 3.15.2") && details.contains("Python 3.13.9"),
+            "{details}"
         );
+        assert_eq!(details.matches("the disk is full").count(), 2, "{details}");
         assert!(
             executed
                 .outcome
@@ -992,7 +1053,7 @@ mod tests {
             "the notice keeps the whole setup log: {:?}",
             executed.outcome.full_log
         );
-        assert!(!script
+        assert!(script
             .calls()
             .iter()
             .any(|c| c.starts_with("/opt/homebrew/bin/python3.13 -m venv")));
