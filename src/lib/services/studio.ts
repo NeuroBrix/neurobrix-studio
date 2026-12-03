@@ -141,6 +141,19 @@ export interface UpgradeOutcome {
   fullLog?: string;
 }
 
+/**
+ * The engine's announcement that it folded the oldest messages of a request into its own summary:
+ * `messages` is the head it built, standing for the request's first `replaces` non-system messages;
+ * the rest is for display.
+ */
+export interface Compaction {
+  compactedMessages: number;
+  summary: string;
+  header: string;
+  replaces: number;
+  messages: { role: "user" | "assistant" | "system"; content: string }[];
+}
+
 export interface StoredMessage {
   id: string;
   role: "user" | "assistant" | "system";
@@ -150,6 +163,8 @@ export interface StoredMessage {
   mediaPath?: string;
   mediaMime?: string;
   createdAt: number;
+  /** On the first message the engine kept when it compacted: see `chat-history.ts`. */
+  compaction?: Compaction;
 }
 
 export interface ConversationRecord {
@@ -203,6 +218,16 @@ export const streamEventSchema = v.variant("event", [
     event: v.literal("delta"),
     content: v.string(),
     reasoning: v.optional(v.string()),
+  }),
+  v.object({
+    event: v.literal("compaction"),
+    compactedMessages: v.number(),
+    summary: v.string(),
+    header: v.string(),
+    replaces: v.number(),
+    messages: v.array(
+      v.object({ role: v.picklist(["user", "assistant", "system"]), content: v.string() }),
+    ),
   }),
   v.object({
     event: v.literal("done"),

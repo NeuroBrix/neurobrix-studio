@@ -56,6 +56,7 @@ export interface Messages {
     newConversation: string;
     downloadAsset: string;
     reasoningLabel: string;
+    compactionNote: string;
     statelessNotice: string;
     mediaPending: string;
     codeAgentBanner: string;

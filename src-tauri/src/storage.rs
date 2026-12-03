@@ -153,6 +153,10 @@ pub struct StoredMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_mime: Option<String>,
     pub created_at: u64,
+    /// On the first message the engine kept when it compacted the history: its summary of
+    /// everything before, which Studio resends in place of those messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<crate::engine::inference::Compaction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,12 +483,27 @@ mod tests {
                 media_path: None,
                 media_mime: None,
                 created_at: 12345,
+                compaction: Some(crate::engine::inference::Compaction {
+                    compacted_messages: 4,
+                    summary: "We spoke of Paris.".into(),
+                    header: "[Compacted:]".into(),
+                    replaces: 1,
+                    messages: vec![crate::engine::inference::HeadMessage {
+                        role: "user".into(),
+                        content: "[Compacted:]\nWe spoke of Paris.\n\nHi".into(),
+                    }],
+                }),
             }],
         };
         save_conversation(&dir, &conv).expect("save conv");
         let list = list_conversations(&dir).expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "conv_1");
+        let reloaded = load_conversation(&dir, "conv_1").expect("load conv");
+        assert_eq!(
+            reloaded.messages[0].compaction, conv.messages[0].compaction,
+            "a conversation keeps where the engine compacted it"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

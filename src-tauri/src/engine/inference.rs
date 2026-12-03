@@ -116,11 +116,47 @@ pub enum StreamEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
     },
+    /// The engine compacted the history before this turn (its last chunk says so): the
+    /// conversation shows it and resends the summary instead of the compacted messages.
+    Compaction(Compaction),
     Done,
     Cancelled,
     Error {
         message: String,
     },
+}
+
+/// The engine's announcement that it replaced the oldest messages of the history it was
+/// sent by its own summary. `messages` is the head it built, ready to send: it stands for
+/// the request's first `replaces` non-system messages. `compacted_messages`, `summary` and
+/// `header` are for display; Studio composes nothing from them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compaction {
+    #[serde(alias = "compacted_messages")]
+    pub compacted_messages: u32,
+    pub summary: String,
+    pub header: String,
+    pub replaces: u32,
+    pub messages: Vec<HeadMessage>,
+}
+
+/// One message of a compaction's head, sent as the engine wrote it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeadMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// What one streamed chunk carries.
+#[derive(Debug, Default)]
+pub struct SseChunk {
+    /// Generated text and reasoning, when the chunk carries any.
+    pub delta: Option<(String, Option<String>)>,
+    /// The engine's compaction, on the last chunk of a compacted turn.
+    pub compaction: Option<Compaction>,
+    /// A `compaction` field that does not hold the contract, said by name.
+    pub compaction_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,8 +288,15 @@ impl InferenceManager {
                                         let _ = on_event.send(StreamEvent::Done);
                                         return Ok(());
                                     }
-                                    if let Some((content, reasoning)) = parse_sse_delta(payload) {
+                                    let chunk = parse_sse_chunk(payload);
+                                    if let Some((content, reasoning)) = chunk.delta {
                                         let _ = on_event.send(StreamEvent::Delta { content, reasoning });
+                                    }
+                                    if let Some(compaction) = chunk.compaction {
+                                        let _ = on_event.send(StreamEvent::Compaction(compaction));
+                                    }
+                                    if let Some(message) = chunk.compaction_error {
+                                        let _ = on_event.send(StreamEvent::Error { message });
                                     }
                                 }
                             }
@@ -280,23 +323,45 @@ impl InferenceManager {
     }
 }
 
-pub fn parse_sse_delta(payload: &str) -> Option<(String, Option<String>)> {
-    let val: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let delta = val.get("choices")?.get(0)?.get("delta")?;
-    let content = delta
-        .get("content")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let reasoning = delta
-        .get("reasoning_content")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if content.is_empty() && reasoning.is_none() {
-        None
-    } else {
-        Some((content, reasoning))
+pub fn parse_sse_chunk(payload: &str) -> SseChunk {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return SseChunk::default();
+    };
+    let delta = val
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("delta"))
+        .and_then(|delta| {
+            let content = delta
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let reasoning = delta
+                .get("reasoning_content")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            (!content.is_empty() || reasoning.is_some()).then_some((content, reasoning))
+        });
+    let (compaction, compaction_error) = match val.get("compaction") {
+        None | Some(serde_json::Value::Null) => (None, None),
+        Some(raw) => match serde_json::from_value::<Compaction>(raw.clone()) {
+            Ok(c) => (Some(c), None),
+            Err(err) => (
+                None,
+                Some(format!(
+                    "The engine compacted this conversation, but its announcement does not hold \
+                     compacted_messages, summary, header, replaces and messages ({err}); Studio cannot \
+                     resend its summary."
+                )),
+            ),
+        },
+    };
+    SseChunk {
+        delta,
+        compaction,
+        compaction_error,
     }
 }
 
@@ -391,15 +456,50 @@ mod tests {
     #[test]
     fn parses_openai_sse_content_and_reasoning() {
         let chunk = r#"{"choices":[{"delta":{"content":"Hello","reasoning_content":"Thinking"}}]}"#;
-        let parsed = parse_sse_delta(chunk).expect("valid delta");
-        assert_eq!(parsed.0, "Hello");
-        assert_eq!(parsed.1.as_deref(), Some("Thinking"));
+        let parsed = parse_sse_chunk(chunk);
+        let (content, reasoning) = parsed.delta.expect("valid delta");
+        assert_eq!(content, "Hello");
+        assert_eq!(reasoning.as_deref(), Some("Thinking"));
+        assert!(parsed.compaction.is_none());
     }
 
     #[test]
     fn ignores_empty_deltas() {
         let chunk = r#"{"choices":[{"delta":{}}]}"#;
-        assert!(parse_sse_delta(chunk).is_none());
+        let parsed = parse_sse_chunk(chunk);
+        assert!(parsed.delta.is_none());
+        assert!(parsed.compaction.is_none());
+    }
+
+    #[test]
+    fn the_last_chunk_announces_a_compaction_the_engine_made() {
+        let chunk = r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"compaction":{"compacted_messages":4,"summary":"We spoke of Paris.","header":"[Compacted:]","replaces":5,"messages":[{"role":"user","content":"[Compacted:]\nWe spoke of Paris.\n\nAnd Rome?"}]}}"#;
+        let parsed = parse_sse_chunk(chunk);
+        assert!(parsed.delta.is_none());
+        let c = parsed.compaction.expect("the compaction is read");
+        assert_eq!(c.compacted_messages, 4);
+        assert_eq!(c.replaces, 5);
+        assert_eq!(
+            c.messages,
+            vec![HeadMessage {
+                role: "user".into(),
+                content: "[Compacted:]\nWe spoke of Paris.\n\nAnd Rome?".into()
+            }]
+        );
+        let event = serde_json::to_value(StreamEvent::Compaction(c)).expect("event");
+        assert_eq!(event["event"], "compaction");
+        assert_eq!(event["compactedMessages"], 4);
+        assert_eq!(event["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn a_compaction_without_its_head_is_a_named_contract_error() {
+        let chunk =
+            r#"{"choices":[],"compaction":{"compacted_messages":4,"summary":"s","header":"h"}}"#;
+        let err = parse_sse_chunk(chunk)
+            .compaction_error
+            .expect("refused by name");
+        assert!(err.contains("replaces and messages"), "{err}");
     }
 
     #[test]
