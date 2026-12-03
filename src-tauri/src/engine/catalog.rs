@@ -626,10 +626,11 @@ mod tests {
             check.error
         );
         let latest = check.latest_version.expect("PyPI reports a latest version");
-        let latest = semver::Version::parse(&latest).expect("PyPI's latest is a version");
         if let Some(installed) = installed {
-            let installed = semver::Version::parse(&installed).expect("installed engine version");
-            assert_eq!(check.update_available, latest > installed);
+            // The same PEP 440 comparison the app makes (0.7.11rc1, .post1).
+            let newer =
+                version::is_newer(&latest, &installed).expect("both versions are PEP 440 versions");
+            assert_eq!(check.update_available, newer);
         }
     }
 
