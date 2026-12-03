@@ -590,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_version_that_is_not_semver_is_refused() {
+    fn an_engine_version_that_is_not_a_version_is_refused() {
         let error = validate_envelope(json!({
             "protocol": 1,
             "engine": "not.a.version",
