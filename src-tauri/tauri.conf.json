@@ -31,6 +31,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "linux": {
+      "deb": {
+        "depends": ["libc6 (>= 2.35)"]
+      },
+      "rpm": {
+        "depends": ["glibc >= 2.35"]
+      }
+    },
     "macOS": {
       "hardenedRuntime": true
     },
