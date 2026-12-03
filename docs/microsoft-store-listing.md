@@ -48,7 +48,7 @@ NeuroBrix Studio is the official desktop client for the NeuroBrix inference engi
 
 - Windows 10 (version 2004 / build 19041) or Windows 11 (`x64`).
 - Local inference requires the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine (`>=0.7.0,<0.8`), installed via:
-  `pip install --upgrade "neurobrix[pytorch]>=0.7.4,<0.8"` followed by `neurobrix setup`.
+  `pip install neurobrix` followed by `neurobrix setup`.
 
 ## Release Notes Template
 
