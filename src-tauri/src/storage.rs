@@ -37,6 +37,10 @@ pub struct StudioSettings {
     /// Optional explicit path to the `neurobrix` executable (empty = auto-detect)
     #[serde(default)]
     pub engine_executable_path: String,
+    /// When the engine's own `neurobrix setup` last finished after a Studio install or update (unix seconds);
+    /// none when it has not run or failed.
+    #[serde(default)]
+    pub engine_setup_completed_at: Option<u64>,
     /// Bind host for `neurobrix serve --http` (`--http-host`)
     #[serde(default = "default_serve_host")]
     pub serve_host: String,
@@ -98,6 +102,7 @@ impl Default for StudioSettings {
             locale: "en".into(),
             theme: default_theme(),
             engine_executable_path: String::new(),
+            engine_setup_completed_at: None,
             serve_host: default_serve_host(),
             serve_port: 8765,
             backend: "auto".into(),

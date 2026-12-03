@@ -126,6 +126,7 @@ export const es: Messages = {
     checkUpdates: "Buscar actualizaciones del motor",
     engineInstalling: "Instalando el motor NeuroBrix (última versión)…",
     engineUpdating: "Actualizando el motor NeuroBrix a la última versión…",
+    engineSettingUp: "Configurando el motor para este equipo (neurobrix setup)…",
     engineDeferred:
       "Hay una versión más reciente del motor NeuroBrix. Studio la actualizará cuando no haya ningún modelo en ejecución.",
     engineNoticeDismiss: "Cerrar",

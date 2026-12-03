@@ -87,7 +87,10 @@ describe("StudioStore start-up engine maintenance", () => {
 
     await studio.maintainEngine();
 
-    expect(native.invoke).toHaveBeenCalledWith("engine_upgrade");
+    expect(native.invoke).toHaveBeenCalledWith(
+      "engine_upgrade",
+      expect.objectContaining({ onStep: expect.anything() }),
+    );
     expect(studio.engineMaintenance).toEqual({
       phase: "done",
       message: "NeuroBrix engine installed (latest version).",
@@ -104,8 +107,63 @@ describe("StudioStore start-up engine maintenance", () => {
 
     await studio.maintainEngine();
 
-    expect(native.invoke).toHaveBeenCalledWith("engine_upgrade");
+    expect(native.invoke).toHaveBeenCalledWith(
+      "engine_upgrade",
+      expect.objectContaining({ onStep: expect.anything() }),
+    );
     expect(studio.engineMaintenance?.phase).toBe("done");
+  });
+
+  test("the notice says when the engine's own setup runs after the install", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    let phaseDuringSetup: string | undefined;
+    native.invoke.mockImplementation(
+      async (command: string, args?: { onStep?: { onmessage: (s: string) => void } }) => {
+        if (command === "engine_discovery") return { state: "absent" };
+        if (command === "engine_check_release")
+          return { currentVersion: null, updateAvailable: false, latestVersion: null };
+        if (command === "engine_upgrade") {
+          args?.onStep?.onmessage("setup"); // the native side tells the step as setup starts
+          phaseDuringSetup = studio.engineMaintenance?.phase;
+          return {
+            success: true,
+            message:
+              "NeuroBrix engine installed (latest version). Its setup finished (neurobrix setup).",
+          };
+        }
+        if (command === "settings_load")
+          return { ...DEFAULT_SETTINGS, engineSetupCompletedAt: 1796290000 };
+        throw new Error(`unexpected command ${command}`);
+      },
+    );
+
+    await studio.maintainEngine();
+
+    expect(phaseDuringSetup).toBe("settingUp");
+    expect(studio.engineMaintenance).toEqual({
+      phase: "done",
+      message: "NeuroBrix engine installed (latest version). Its setup finished (neurobrix setup).",
+    });
+    expect(studio.settings.engineSetupCompletedAt).toBe(1796290000);
+  });
+
+  test("a failed setup is shown as a failure with its log", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    engine({ state: "absent" }, { updateAvailable: false, latestVersion: null }, {
+      success: false,
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "Plan: triton -> install\nverification failed",
+    } as never);
+
+    await studio.maintainEngine();
+
+    expect(studio.engineMaintenance).toEqual({
+      phase: "failed",
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "Plan: triton -> install\nverification failed",
+    });
   });
 
   test("a failure is shown with its diagnostics", async () => {
@@ -141,10 +199,18 @@ describe("StudioStore start-up engine maintenance", () => {
 
     await studio.maintainEngine();
     expect(studio.engineMaintenance).toEqual({ phase: "deferred" });
-    expect(native.invoke).not.toHaveBeenCalledWith("engine_upgrade");
+    expect(native.invoke).not.toHaveBeenCalledWith(
+      "engine_upgrade",
+      expect.objectContaining({ onStep: expect.anything() }),
+    );
 
     await studio.stopDaemon();
-    await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith("engine_upgrade"));
+    await vi.waitFor(() =>
+      expect(native.invoke).toHaveBeenCalledWith(
+        "engine_upgrade",
+        expect.objectContaining({ onStep: expect.anything() }),
+      ),
+    );
     await vi.waitFor(() => expect(studio.engineMaintenance?.phase).toBe("done"));
   });
 
@@ -156,7 +222,10 @@ describe("StudioStore start-up engine maintenance", () => {
       { updateAvailable: false, latestVersion: "0.7.10" },
     );
     await studio.maintainEngine();
-    expect(native.invoke).not.toHaveBeenCalledWith("engine_upgrade");
+    expect(native.invoke).not.toHaveBeenCalledWith(
+      "engine_upgrade",
+      expect.objectContaining({ onStep: expect.anything() }),
+    );
     expect(studio.engineMaintenance).toBeNull();
 
     native.invoke.mockReset();

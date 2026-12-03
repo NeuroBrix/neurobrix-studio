@@ -145,6 +145,7 @@ export interface Messages {
     checkUpdates: string;
     engineInstalling: string;
     engineUpdating: string;
+    engineSettingUp: string;
     engineDeferred: string;
     engineNoticeDismiss: string;
     installEngine: string;
