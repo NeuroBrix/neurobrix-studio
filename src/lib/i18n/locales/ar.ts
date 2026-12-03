@@ -130,6 +130,7 @@ export const ar: Messages = {
     engineDeferred:
       "يتوفر إصدار أحدث من محرك NeuroBrix. سيحدّثه Studio عندما لا يكون أي نموذج قيد التشغيل.",
     engineNoticeDismiss: "إغلاق",
+    engineShowFullLog: "عرض السجل الكامل",
     installEngine: "تثبيت المحرك",
     upgradeNow: "تحديث المحرك الآن",
     upToDate: "المحرك محدث إلى آخر إصدار.",

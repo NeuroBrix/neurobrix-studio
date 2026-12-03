@@ -43,6 +43,16 @@
           class="max-w-full overflow-x-auto whitespace-pre-wrap text-xs"
         >{notice.diagnostics}</pre>
       {/if}
+      {#if notice.fullLog && notice.fullLog !== notice.diagnostics}
+        <details class="pt-1 text-xs">
+          <summary class="cursor-pointer select-none font-medium underline underline-offset-2">
+            {i18n.t.settings.engineShowFullLog}
+          </summary>
+          <pre
+            class="mt-1.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded border border-destructive/30 bg-background/60 p-2 text-xs text-foreground"
+          >{notice.fullLog}</pre>
+        </details>
+      {/if}
     {/if}
   </div>
   {#if !busy}

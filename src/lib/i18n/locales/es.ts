@@ -130,6 +130,7 @@ export const es: Messages = {
     engineDeferred:
       "Hay una versión más reciente del motor NeuroBrix. Studio la actualizará cuando no haya ningún modelo en ejecución.",
     engineNoticeDismiss: "Cerrar",
+    engineShowFullLog: "Mostrar registro completo",
     installEngine: "Instalar el motor",
     upgradeNow: "Actualizar motor ahora",
     upToDate: "El motor está actualizado.",

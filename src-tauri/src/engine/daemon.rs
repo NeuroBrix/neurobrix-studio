@@ -2267,7 +2267,7 @@ mod tests {
         // command a user runs, with its own hardware choice. Wrapped in a
         // Drop guard so a panic or timeout terminates and reaps the child.
         let mut terminal = NativeChildGuard::new(
-            std::process::Command::new("neurobrix")
+            crate::engine::process::hidden_command("neurobrix")
                 .args([
                     "serve",
                     "--model",
@@ -2337,7 +2337,7 @@ mod tests {
         ));
 
         // Cleanup: the terminal actor stops its own daemon, then it exits.
-        let _ = std::process::Command::new("neurobrix")
+        let _ = crate::engine::process::hidden_command("neurobrix")
             .arg("stop")
             .env("NBX_SOCKET_PATH", socket.to_string_lossy().as_ref())
             .stdin(std::process::Stdio::null())

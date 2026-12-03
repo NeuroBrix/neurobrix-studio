@@ -148,6 +148,7 @@ export interface Messages {
     engineSettingUp: string;
     engineDeferred: string;
     engineNoticeDismiss: string;
+    engineShowFullLog: string;
     installEngine: string;
     upgradeNow: string;
     upToDate: string;

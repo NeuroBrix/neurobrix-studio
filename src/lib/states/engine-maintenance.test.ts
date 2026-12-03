@@ -5,14 +5,17 @@ const compatible = { state: "compatible", engine_version: "0.7.9" } as const;
 
 describe("decideMaintenance", () => {
   test.each([
-    ["absent engine, idle", { state: "absent" } as const, false, false, "install"],
-    ["absent engine, serving", { state: "absent" } as const, false, true, "defer"],
-    ["older engine, idle", compatible, true, false, "update"],
-    ["older engine, serving", compatible, true, true, "defer"],
-    ["current engine", compatible, false, false, "none"],
+    ["absent engine, idle", { state: "absent" } as const, false, false, false, "install"],
+    ["absent engine, serving", { state: "absent" } as const, false, false, true, "defer"],
+    ["older engine, idle", compatible, true, true, false, "update"],
+    ["older engine, serving", compatible, true, true, true, "defer"],
+    ["current engine with completed setup", compatible, false, true, false, "none"],
+    ["current engine with incomplete setup, idle", compatible, false, false, false, "setup"],
+    ["current engine with incomplete setup, serving", compatible, false, false, true, "defer"],
     [
       "incompatible older engine",
       { state: "incompatible", engine_version: "0.6.0", supported_range: ">=0.7.0,<0.8" } as const,
+      true,
       true,
       false,
       "update",
@@ -22,6 +25,7 @@ describe("decideMaintenance", () => {
       { state: "unsupported", reason: "This application does not run on this machine." } as const,
       true,
       false,
+      false,
       "none",
     ],
     [
@@ -29,10 +33,13 @@ describe("decideMaintenance", () => {
       { state: "unavailable", reason: "timed out" } as const,
       true,
       false,
+      false,
       "none",
     ],
-  ])("%s", (_name, availability, updateAvailable, serving, expected) => {
-    expect(decideMaintenance({ availability, updateAvailable, serving })).toBe(expected);
+  ])("%s", (_name, availability, updateAvailable, setupCompleted, serving, expected) => {
+    expect(decideMaintenance({ availability, updateAvailable, setupCompleted, serving })).toBe(
+      expected,
+    );
   });
 });
 

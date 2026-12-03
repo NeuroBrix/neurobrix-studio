@@ -130,6 +130,7 @@ export const en: Messages = {
     engineDeferred:
       "A newer NeuroBrix engine is available. Studio will update it once no model is running.",
     engineNoticeDismiss: "Dismiss",
+    engineShowFullLog: "Show full log",
     installEngine: "Install the engine",
     upgradeNow: "Update engine now",
     upToDate: "Engine is up to date.",

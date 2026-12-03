@@ -260,14 +260,29 @@
   {/if}
 
   {#if studio.upgradeOutcome}
-    <p
-      role="status"
-      class="rounded-md border p-2.5 text-xs {studio.upgradeOutcome.success
+    <div
+      role={studio.upgradeOutcome.success ? "status" : "alert"}
+      class="space-y-1.5 rounded-md border p-2.5 text-xs {studio.upgradeOutcome.success
         ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
         : 'border-destructive/50 bg-destructive/10 text-destructive'}"
     >
-      {studio.upgradeOutcome.message}
-    </p>
+      <p>{studio.upgradeOutcome.message}</p>
+      {#if !studio.upgradeOutcome.success && studio.upgradeOutcome.diagnostics}
+        <pre
+          class="max-w-full overflow-x-auto whitespace-pre-wrap text-xs"
+        >{studio.upgradeOutcome.diagnostics}</pre>
+      {/if}
+      {#if !studio.upgradeOutcome.success && studio.upgradeOutcome.fullLog && studio.upgradeOutcome.fullLog !== studio.upgradeOutcome.diagnostics}
+        <details class="pt-0.5 text-xs">
+          <summary class="cursor-pointer select-none font-medium underline underline-offset-2">
+            {i18n.t.settings.engineShowFullLog}
+          </summary>
+          <pre
+            class="mt-1.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded border border-destructive/30 bg-background/60 p-2 text-xs text-foreground"
+          >{studio.upgradeOutcome.fullLog}</pre>
+        </details>
+      {/if}
+    </div>
   {/if}
 </section>
 

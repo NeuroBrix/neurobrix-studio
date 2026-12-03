@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
+
+use super::process::hidden_command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,7 +156,7 @@ impl NibuxManager {
             "The nibux binary was not found in PATH. Install NBX Code (nibux) to run background coding agents.".to_owned()
         })?;
 
-        let mut cmd = Command::new(&executable);
+        let mut cmd = hidden_command(&executable);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -162,13 +164,6 @@ impl NibuxManager {
 
         let dir = Self::resolve_working_dir(req.working_dir.as_deref())?;
         cmd.current_dir(dir);
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
 
         {
             let guard = self.state.lock().expect("nibux manager lock");
@@ -281,6 +276,8 @@ impl Drop for NibuxManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::process::Command;
 
     #[test]
     fn builds_headless_nibux_exec_arguments() {

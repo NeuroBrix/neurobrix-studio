@@ -104,6 +104,7 @@ async fn engine_upgrade(
             success: false,
             message: "Studio could not find its data folder.".into(),
             diagnostics: None,
+            full_log: None,
         };
     };
     let executed = {
@@ -139,6 +140,7 @@ async fn engine_upgrade(
                     message: "The engine was installed, but Studio could not save its settings."
                         .into(),
                     diagnostics: Some(err),
+                    full_log: None,
                 };
             }
             executed.outcome
@@ -147,6 +149,7 @@ async fn engine_upgrade(
             success: false,
             message: "Upgrade task failed to complete.".into(),
             diagnostics: Some(e.to_string()),
+            full_log: None,
         },
     }
 }
