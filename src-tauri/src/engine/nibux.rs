@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use tauri::ipc::Channel;
 
 use super::process::hidden_command;
-use super::terminal::stream_terminal_chunks;
+use super::terminal::{stream_terminal_chunks, TerminalLogBuffer};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,10 +43,12 @@ pub enum NibuxStreamEvent {
     Stdout {
         task_id: String,
         line: String,
+        replace: bool,
     },
     Stderr {
         task_id: String,
         line: String,
+        replace: bool,
     },
     Exited {
         task_id: String,
@@ -198,12 +200,16 @@ impl NibuxManager {
         let out_event = on_event.clone();
         let out_id = task_id.clone();
         let stdout_handle = std::thread::spawn(move || {
+            let mut out_buf = TerminalLogBuffer::with_max_lines(1);
             if let Some(pipe) = stdout {
                 stream_terminal_chunks(pipe, |chunk| {
-                    let _ = out_event.send(NibuxStreamEvent::Stdout {
-                        task_id: out_id.clone(),
-                        line: chunk,
-                    });
+                    for update in out_buf.push_chunk_events(&chunk) {
+                        let _ = out_event.send(NibuxStreamEvent::Stdout {
+                            task_id: out_id.clone(),
+                            line: update.text,
+                            replace: update.replace,
+                        });
+                    }
                 });
             }
         });
@@ -211,12 +217,16 @@ impl NibuxManager {
         let err_event = on_event.clone();
         let err_id = task_id.clone();
         let stderr_handle = std::thread::spawn(move || {
+            let mut err_buf = TerminalLogBuffer::with_max_lines(1);
             if let Some(pipe) = stderr {
                 stream_terminal_chunks(pipe, |chunk| {
-                    let _ = err_event.send(NibuxStreamEvent::Stderr {
-                        task_id: err_id.clone(),
-                        line: chunk,
-                    });
+                    for update in err_buf.push_chunk_events(&chunk) {
+                        let _ = err_event.send(NibuxStreamEvent::Stderr {
+                            task_id: err_id.clone(),
+                            line: update.text,
+                            replace: update.replace,
+                        });
+                    }
                 });
             }
         });

@@ -1,7 +1,7 @@
-//! Terminal line-buffer semantics and UTF-8 chunk streaming shared across
-//! engine subprocesses (`catalog`, `installer`, `serve`, `daemon`, `nibux`).
+//! Single shared terminal line-buffer semantics and UTF-8 chunk streaming
+//! across all engine subprocesses (`catalog`, `installer`, `serve`, `daemon`,
+//! `nibux`).
 //!
-//! Mirrors `src/lib/utils/terminal-output.ts`:
 //! - `\r\n` commits the current line and starts a new one.
 //! - Bare `\r` (not followed by `\n`) returns to column 0 of the active line so
 //!   subsequent non-empty text replaces it in place (e.g. `tqdm` progress bars).
@@ -10,9 +10,17 @@
 
 use std::io::Read;
 
+/// One incremental UI line update produced by [`TerminalLogBuffer::push_chunk_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalLineUpdate {
+    pub text: String,
+    pub replace: bool,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TerminalLogBuffer {
     lines: Vec<String>,
+    max_lines: Option<usize>,
     line_open: bool,
     replace_on_next_write: bool,
 }
@@ -22,10 +30,34 @@ impl TerminalLogBuffer {
         Self::default()
     }
 
+    /// Create a buffer that retains at most `max_lines` most-recent lines.
+    pub fn with_max_lines(max_lines: usize) -> Self {
+        Self {
+            max_lines: Some(max_lines),
+            ..Self::default()
+        }
+    }
+
     pub fn push_chunk(&mut self, chunk: &str) {
+        self.push_chunk_inner(chunk, None);
+    }
+
+    /// Feed a raw UTF-8 chunk and return the exact UI line updates needed to
+    /// reflect this chunk (with `replace: true` when updating the open line in
+    /// place and `replace: false` when appending a new line).
+    pub fn push_chunk_events(&mut self, chunk: &str) -> Vec<TerminalLineUpdate> {
+        let mut updates = Vec::new();
+        self.push_chunk_inner(chunk, Some(&mut updates));
+        updates
+    }
+
+    fn push_chunk_inner(&mut self, chunk: &str, mut updates: Option<&mut Vec<TerminalLineUpdate>>) {
         if chunk.is_empty() {
             return;
         }
+
+        let mut open_line_already_emitted = self.line_open;
+        let mut active_update_idx: Option<usize> = None;
 
         let bytes = chunk.as_bytes();
         let mut start = 0usize;
@@ -35,40 +67,98 @@ impl TerminalLogBuffer {
                 continue;
             }
             if i > start {
-                self.write_segment(&chunk[start..i]);
+                self.write_segment(
+                    &chunk[start..i],
+                    &mut updates,
+                    &mut open_line_already_emitted,
+                    &mut active_update_idx,
+                );
             }
             if b == b'\r' {
                 self.replace_on_next_write = true;
             } else {
                 if !self.line_open {
-                    self.lines.push(String::new());
+                    self.push_stored_line(String::new());
+                    if let Some(list) = updates.as_deref_mut() {
+                        list.push(TerminalLineUpdate {
+                            text: String::new(),
+                            replace: false,
+                        });
+                    }
                 }
                 self.line_open = false;
                 self.replace_on_next_write = false;
+                open_line_already_emitted = false;
+                active_update_idx = None;
             }
             start = i + 1;
         }
 
         if start < chunk.len() {
-            self.write_segment(&chunk[start..]);
+            self.write_segment(
+                &chunk[start..],
+                &mut updates,
+                &mut open_line_already_emitted,
+                &mut active_update_idx,
+            );
         }
     }
 
-    fn write_segment(&mut self, segment: &str) {
+    fn push_stored_line(&mut self, line: String) {
+        if self.max_lines == Some(0) {
+            return;
+        }
+        self.lines.push(line);
+        if let Some(max) = self.max_lines {
+            if self.lines.len() > max {
+                let overflow = self.lines.len() - max;
+                self.lines.drain(..overflow);
+            }
+        }
+    }
+
+    fn write_segment(
+        &mut self,
+        segment: &str,
+        updates: &mut Option<&mut Vec<TerminalLineUpdate>>,
+        open_line_already_emitted: &mut bool,
+        active_update_idx: &mut Option<usize>,
+    ) {
         if self.line_open {
-            if let Some(last) = self.lines.last_mut() {
+            let current_text = if let Some(last) = self.lines.last_mut() {
                 if self.replace_on_next_write {
                     last.clear();
                     last.push_str(segment);
                 } else {
                     last.push_str(segment);
                 }
+                last.clone()
             } else {
-                self.lines.push(segment.to_owned());
+                self.push_stored_line(segment.to_owned());
+                segment.to_owned()
+            };
+            if let Some(list) = updates.as_deref_mut() {
+                if let Some(idx) = *active_update_idx {
+                    list[idx].text = current_text;
+                } else {
+                    *active_update_idx = Some(list.len());
+                    list.push(TerminalLineUpdate {
+                        text: current_text,
+                        replace: *open_line_already_emitted,
+                    });
+                }
             }
         } else {
-            self.lines.push(segment.to_owned());
+            self.push_stored_line(segment.to_owned());
             self.line_open = true;
+            *open_line_already_emitted = false;
+            if let Some(list) = updates.as_deref_mut() {
+                *active_update_idx = Some(list.len());
+                list.push(TerminalLineUpdate {
+                    text: segment.to_owned(),
+                    replace: false,
+                });
+            }
         }
         self.replace_on_next_write = false;
     }
@@ -235,5 +325,87 @@ mod tests {
             buf.push_chunk(chunk);
         }
         assert_eq!(buf.lines(), &["100%|█"]);
+    }
+
+    #[test]
+    fn emits_exact_line_updates_for_single_and_streaming_cr_chunks() {
+        let mut single = TerminalLogBuffer::new();
+        let updates = single.push_chunk_events(
+            "0%| | 0.00/14.8G\r50%|█████ | 7.4G/14.8G\r100%|██████████| 14.8G/14.8G\n",
+        );
+        assert_eq!(
+            updates,
+            vec![TerminalLineUpdate {
+                text: "100%|██████████| 14.8G/14.8G".into(),
+                replace: false,
+            }]
+        );
+        assert_eq!(single.lines(), &["100%|██████████| 14.8G/14.8G"]);
+
+        let mut streaming = TerminalLogBuffer::with_max_lines(1);
+        assert_eq!(
+            streaming.push_chunk_events("0%\r"),
+            vec![TerminalLineUpdate {
+                text: "0%".into(),
+                replace: false,
+            }]
+        );
+        assert_eq!(
+            streaming.push_chunk_events("50%\r"),
+            vec![TerminalLineUpdate {
+                text: "50%".into(),
+                replace: true,
+            }]
+        );
+        assert_eq!(
+            streaming.push_chunk_events("100%\nDone.\n"),
+            vec![
+                TerminalLineUpdate {
+                    text: "100%".into(),
+                    replace: true,
+                },
+                TerminalLineUpdate {
+                    text: "Done.".into(),
+                    replace: false,
+                },
+            ]
+        );
+        assert_eq!(streaming.lines(), &["Done."]);
+    }
+
+    #[test]
+    fn emits_replace_update_when_partial_line_continues_across_chunks() {
+        let mut buf = TerminalLogBuffer::with_max_lines(1);
+        assert_eq!(
+            buf.push_chunk_events("Loading mod"),
+            vec![TerminalLineUpdate {
+                text: "Loading mod".into(),
+                replace: false,
+            }]
+        );
+        assert_eq!(
+            buf.push_chunk_events("el weights...\n"),
+            vec![TerminalLineUpdate {
+                text: "Loading model weights...".into(),
+                replace: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn bounded_buffer_retains_only_latest_max_lines() {
+        let mut buf = TerminalLogBuffer::with_max_lines(10);
+        for i in 1..=25 {
+            buf.push_chunk(&format!("line {i}\n"));
+        }
+        assert_eq!(buf.lines().len(), 10);
+        assert_eq!(buf.lines().first().map(String::as_str), Some("line 16"));
+        assert_eq!(buf.lines().last().map(String::as_str), Some("line 25"));
+
+        // Bare CR updates overwrite the latest line without growing past cap.
+        buf.push_chunk("0%\r50%\r100%\n");
+        assert_eq!(buf.lines().len(), 10);
+        assert_eq!(buf.lines().first().map(String::as_str), Some("line 17"));
+        assert_eq!(buf.lines().last().map(String::as_str), Some("100%"));
     }
 }

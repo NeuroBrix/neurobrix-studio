@@ -54,10 +54,21 @@ pub struct ModelCatalog {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ImportProgressEvent {
-    Started { slug: String },
-    Log { line: String },
-    Completed { slug: String },
-    Failed { slug: String, reason: String },
+    Started {
+        slug: String,
+    },
+    Log {
+        line: String,
+        replace: bool,
+        stream: &'static str,
+    },
+    Completed {
+        slug: String,
+    },
+    Failed {
+        slug: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -419,25 +430,35 @@ impl ImportManager {
 
         let out_ch = on_event.clone();
         let out_handle = std::thread::spawn(move || {
+            let mut out_buf = TerminalLogBuffer::with_max_lines(1);
             if let Some(pipe) = stdout_pipe {
                 stream_terminal_chunks(pipe, |chunk| {
-                    let _ = out_ch.send(ImportProgressEvent::Log { line: chunk });
+                    for update in out_buf.push_chunk_events(&chunk) {
+                        let _ = out_ch.send(ImportProgressEvent::Log {
+                            line: update.text,
+                            replace: update.replace,
+                            stream: "stdout",
+                        });
+                    }
                 });
             }
         });
 
         let err_ch = on_event.clone();
         let err_handle = std::thread::spawn(move || {
-            let mut err_buf = TerminalLogBuffer::new();
+            let mut err_buf = TerminalLogBuffer::with_max_lines(10);
             if let Some(pipe) = stderr_pipe {
                 stream_terminal_chunks(pipe, |chunk| {
-                    err_buf.push_chunk(&chunk);
-                    let _ = err_ch.send(ImportProgressEvent::Log { line: chunk });
+                    for update in err_buf.push_chunk_events(&chunk) {
+                        let _ = err_ch.send(ImportProgressEvent::Log {
+                            line: update.text,
+                            replace: update.replace,
+                            stream: "stderr",
+                        });
+                    }
                 });
             }
-            let lines = err_buf.lines();
-            let start = lines.len().saturating_sub(10);
-            lines[start..].to_vec()
+            err_buf.lines().to_vec()
         });
 
         let _ = out_handle.join();
