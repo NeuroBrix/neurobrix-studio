@@ -227,14 +227,14 @@ export class StreamEventContractError extends Error {
 
 export type ImportProgressEvent =
   | { event: "started"; slug: string }
-  | { event: "log"; line: string }
+  | { event: "log"; line: string; replace?: boolean; stream?: "stdout" | "stderr" }
   | { event: "completed"; slug: string }
   | { event: "failed"; slug: string; reason: string };
 
 export type NibuxStreamEvent =
   | { event: "started"; task_id: string }
-  | { event: "stdout"; task_id: string; line: string }
-  | { event: "stderr"; task_id: string; line: string }
+  | { event: "stdout"; task_id: string; line: string; replace?: boolean }
+  | { event: "stderr"; task_id: string; line: string; replace?: boolean }
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
 

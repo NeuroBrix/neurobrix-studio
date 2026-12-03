@@ -67,6 +67,8 @@ export interface PendingSlowPlanConsent {
 }
 
 const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
+const MAX_DOWNLOAD_LOGS = 80;
+const MAX_NIBUX_LOGS = 500;
 
 export function isWorkspaceSupportedCategory(category: string): boolean {
   return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
@@ -128,6 +130,7 @@ export class StudioState {
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloading = $state(false);
   downloadLogs = $state<string[]>([]);
+  private downloadStreamLastIdx: Partial<Record<"stdout" | "stderr", number>> = {};
   downloadError = $state<string | null>(null);
   downloadSuccess = $state(false);
 
@@ -156,6 +159,7 @@ export class StudioState {
   nibuxTaskId = $state<string | null>(null);
   nibuxRunning = $state(false);
   nibuxLogs = $state<NibuxLogLine[]>([]);
+  private nibuxStreamLastId: Partial<Record<"stdout" | "stderr", string>> = {};
 
   activeBaseUrl = $derived.by(() => {
     if (
@@ -358,6 +362,7 @@ export class StudioState {
 
   openDownloadModal(model: CatalogModel): void {
     this.pendingDownloadModel = model;
+    this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
     this.downloadError = null;
     this.downloadSuccess = false;
@@ -366,9 +371,32 @@ export class StudioState {
   closeDownloadModal(): void {
     if (this.downloading) return;
     this.pendingDownloadModel = null;
+    this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
     this.downloadError = null;
     this.downloadSuccess = false;
+  }
+
+  private applyDownloadLog(line: string, replace: boolean, stream: "stdout" | "stderr"): void {
+    const prevIdx = this.downloadStreamLastIdx[stream];
+    if (replace && prevIdx !== undefined && prevIdx >= 0 && prevIdx < this.downloadLogs.length) {
+      const next = [...this.downloadLogs];
+      next[prevIdx] = line;
+      this.downloadLogs = next;
+      return;
+    }
+    const combined = [...this.downloadLogs, line];
+    const overflow = combined.length > MAX_DOWNLOAD_LOGS ? combined.length - MAX_DOWNLOAD_LOGS : 0;
+    this.downloadLogs = overflow > 0 ? combined.slice(overflow) : combined;
+    if (overflow > 0) {
+      for (const key of ["stdout", "stderr"] as const) {
+        const idx = this.downloadStreamLastIdx[key];
+        if (idx !== undefined) {
+          this.downloadStreamLastIdx[key] = idx >= overflow ? idx - overflow : undefined;
+        }
+      }
+    }
+    this.downloadStreamLastIdx[stream] = this.downloadLogs.length - 1;
   }
 
   async confirmHubDownload(): Promise<void> {
@@ -377,12 +405,13 @@ export class StudioState {
     this.downloading = true;
     this.downloadError = null;
     this.downloadSuccess = false;
+    this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
 
     try {
       await importHubModel(target.slug, true, (ev) => {
         if (ev.event === "log") {
-          this.downloadLogs = [...this.downloadLogs.slice(-80), ev.line];
+          this.applyDownloadLog(ev.line, ev.replace === true, ev.stream ?? "stdout");
         } else if (ev.event === "failed") {
           this.downloadError = ev.reason;
         } else if (ev.event === "completed") {
@@ -849,6 +878,23 @@ export class StudioState {
     return run;
   }
 
+  private applyNibuxOutput(stream: "stdout" | "stderr", line: string, replace: boolean): void {
+    const prevId = this.nibuxStreamLastId[stream];
+    if (replace && prevId !== undefined) {
+      const idx = this.nibuxLogs.findIndex((entry) => entry.id === prevId);
+      if (idx !== -1) {
+        const next = [...this.nibuxLogs];
+        next[idx] = { ...next[idx], text: line };
+        this.nibuxLogs = next;
+        return;
+      }
+    }
+    const id = makeId("log");
+    const combined = [...this.nibuxLogs, { id, stream, text: line }];
+    this.nibuxLogs = combined.length > MAX_NIBUX_LOGS ? combined.slice(-MAX_NIBUX_LOGS) : combined;
+    this.nibuxStreamLastId[stream] = id;
+  }
+
   async launchNibux(prompt: string): Promise<void> {
     const capturedModel = this.selectedModel;
     if (!capturedModel) return;
@@ -874,6 +920,7 @@ export class StudioState {
       }
       const taskId = makeId("nibux");
       this.nibuxTaskId = taskId;
+      this.nibuxStreamLastId = {};
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -894,16 +941,11 @@ export class StudioState {
         },
         (ev) => {
           if (ev.event === "stdout") {
-            this.nibuxLogs = [
-              ...this.nibuxLogs.slice(-500),
-              { id: makeId("log"), stream: "stdout", text: ev.line },
-            ];
+            this.applyNibuxOutput("stdout", ev.line, ev.replace === true);
           } else if (ev.event === "stderr") {
-            this.nibuxLogs = [
-              ...this.nibuxLogs.slice(-500),
-              { id: makeId("log"), stream: "stderr", text: ev.line },
-            ];
+            this.applyNibuxOutput("stderr", ev.line, ev.replace === true);
           } else if (ev.event === "exited") {
+            this.nibuxStreamLastId = {};
             this.nibuxLogs = [
               ...this.nibuxLogs,
               {
@@ -914,6 +956,7 @@ export class StudioState {
             ];
             this.nibuxRunning = false;
           } else if (ev.event === "error") {
+            this.nibuxStreamLastId = {};
             this.nibuxLogs = [
               ...this.nibuxLogs,
               { id: makeId("log"), stream: "stderr", text: ev.message },

@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -11,6 +10,7 @@ use tauri::ipc::Channel;
 use super::discovery::EXECUTABLE_NAME;
 use super::installer;
 use super::process::{hidden_command, locate_executable, ProcessRunner, SystemProcessRunner};
+use super::terminal::{stream_terminal_chunks, TerminalLogBuffer};
 use super::version::{self, VersionError};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
@@ -54,10 +54,21 @@ pub struct ModelCatalog {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ImportProgressEvent {
-    Started { slug: String },
-    Log { line: String },
-    Completed { slug: String },
-    Failed { slug: String, reason: String },
+    Started {
+        slug: String,
+    },
+    Log {
+        line: String,
+        replace: bool,
+        stream: &'static str,
+    },
+    Completed {
+        slug: String,
+    },
+    Failed {
+        slug: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -419,28 +430,35 @@ impl ImportManager {
 
         let out_ch = on_event.clone();
         let out_handle = std::thread::spawn(move || {
+            let mut out_buf = TerminalLogBuffer::with_max_lines(1);
             if let Some(pipe) = stdout_pipe {
-                let reader = BufReader::new(pipe);
-                for line in reader.lines().map_while(Result::ok) {
-                    let _ = out_ch.send(ImportProgressEvent::Log { line });
-                }
+                stream_terminal_chunks(pipe, |chunk| {
+                    for update in out_buf.push_chunk_events(&chunk) {
+                        let _ = out_ch.send(ImportProgressEvent::Log {
+                            line: update.text,
+                            replace: update.replace,
+                            stream: "stdout",
+                        });
+                    }
+                });
             }
         });
 
         let err_ch = on_event.clone();
         let err_handle = std::thread::spawn(move || {
-            let mut last_lines: Vec<String> = Vec::new();
+            let mut err_buf = TerminalLogBuffer::with_max_lines(10);
             if let Some(pipe) = stderr_pipe {
-                let reader = BufReader::new(pipe);
-                for line in reader.lines().map_while(Result::ok) {
-                    let _ = err_ch.send(ImportProgressEvent::Log { line: line.clone() });
-                    if last_lines.len() >= 10 {
-                        last_lines.remove(0);
+                stream_terminal_chunks(pipe, |chunk| {
+                    for update in err_buf.push_chunk_events(&chunk) {
+                        let _ = err_ch.send(ImportProgressEvent::Log {
+                            line: update.text,
+                            replace: update.replace,
+                            stream: "stderr",
+                        });
                     }
-                    last_lines.push(line);
-                }
+                });
             }
-            last_lines
+            err_buf.lines().to_vec()
         });
 
         let _ = out_handle.join();

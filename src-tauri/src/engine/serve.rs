@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::discovery::EXECUTABLE_NAME;
 use super::process::{hidden_command, locate_executable};
+use super::terminal::normalize_terminal_output;
 
 pub const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_SERVE_PORT: u16 = 8765;
@@ -675,7 +676,7 @@ impl ServeManager {
                 let diag = stderr_buf
                     .lock()
                     .ok()
-                    .map(|s| s.trim().to_owned())
+                    .map(|s| normalize_terminal_output(&s).trim().to_owned())
                     .filter(|s| !s.is_empty());
                 return ServeStatus::Failed {
                     reason: format!(
@@ -701,7 +702,7 @@ impl ServeManager {
         let diag = stderr_buf
             .lock()
             .ok()
-            .map(|s| s.trim().to_owned())
+            .map(|s| normalize_terminal_output(&s).trim().to_owned())
             .filter(|s| !s.is_empty());
         ServeStatus::Failed {
             reason: format!(

@@ -12,6 +12,7 @@ pub mod managed_env;
 pub mod nibux;
 pub mod process;
 pub mod serve;
+pub mod terminal;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod transport;
@@ -99,18 +100,21 @@ pub const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// never an unbounded dump.
 pub(crate) const DIAGNOSTIC_LIMIT: usize = 400;
 
-/// Bound a diagnostic to `DIAGNOSTIC_LIMIT` characters.
+/// Bound a diagnostic to `DIAGNOSTIC_LIMIT` characters, collapsing terminal `\r`
+/// progress redraws first so carriage-return frames never crowd out the message.
 pub(crate) fn excerpt(text: &str) -> String {
-    if text.chars().count() <= DIAGNOSTIC_LIMIT {
-        return text.to_owned();
+    let normalized = terminal::normalize_terminal_output(text);
+    if normalized.chars().count() <= DIAGNOSTIC_LIMIT {
+        return normalized;
     }
-    let cut: String = text.chars().take(DIAGNOSTIC_LIMIT).collect();
+    let cut: String = normalized.chars().take(DIAGNOSTIC_LIMIT).collect();
     format!("{cut}…")
 }
 
 /// `None` when there is nothing worth excerpting.
 pub(crate) fn non_empty_excerpt(text: &str) -> Option<String> {
-    let trimmed = text.trim();
+    let normalized = terminal::normalize_terminal_output(text);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         None
     } else {

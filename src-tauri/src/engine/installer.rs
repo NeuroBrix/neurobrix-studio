@@ -25,6 +25,7 @@ use std::time::Duration;
 use super::interpreters::{Machine, Platform};
 use super::managed_env;
 use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
+use super::terminal::normalize_terminal_output;
 use super::uv_provision::Download;
 use super::DIAGNOSTIC_LIMIT;
 
@@ -329,7 +330,8 @@ fn tail_excerpt(text: &str) -> String {
 }
 
 fn non_empty_tail_excerpt(text: &str) -> Option<String> {
-    let trimmed = text.trim();
+    let normalized = normalize_terminal_output(text);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         None
     } else {
@@ -338,7 +340,8 @@ fn non_empty_tail_excerpt(text: &str) -> Option<String> {
 }
 
 fn non_empty_trimmed(text: &str) -> Option<String> {
-    let trimmed = text.trim();
+    let normalized = normalize_terminal_output(text);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         None
     } else {
@@ -1253,6 +1256,18 @@ mod tests {
         assert_eq!(
             calls.last().unwrap().1,
             vec!["setup".to_owned(), "-y".to_owned()]
+        );
+    }
+
+    #[test]
+    fn failure_diagnostics_collapses_carriage_return_progress_bars() {
+        let stdout = "Step 1\r\n0%| | 0/10\r50%|█████| 5/10\r100%|██████████| 10/10\r\n";
+        let stderr = "Downloading wheel 10%\rDownloading wheel 90%\rERROR: checksum mismatch\r\n";
+        let (diagnostics, full_log) = failure_diagnostics(stdout, stderr);
+        assert_eq!(diagnostics.as_deref(), Some("ERROR: checksum mismatch"));
+        assert_eq!(
+            full_log.as_deref(),
+            Some("Step 1\n100%|██████████| 10/10\n\n--- stderr ---\nERROR: checksum mismatch")
         );
     }
 }
