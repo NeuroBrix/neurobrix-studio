@@ -759,21 +759,27 @@ export class StudioState {
       await this.checkUpdates(version);
       updateAvailable = this.releaseCheck?.updateAvailable === true;
     }
-    const action = decideMaintenance({ availability, updateAvailable, serving: this.isServing });
+    const action = decideMaintenance({
+      availability,
+      updateAvailable,
+      setupCompleted: this.settings.engineSetupCompletedAt != null,
+      serving: this.isServing,
+    });
     if (action === "none") {
       this.maintenanceDeferred = false;
-      if (availability.state === "compatible") {
-        this.clearStaleMaintenanceFailure();
-      }
       return;
     }
     if (action === "defer") {
       this.maintenanceDeferred = true;
-      this.engineMaintenance = { phase: "deferred" };
+      if (this.engineMaintenance?.phase !== "failed") {
+        this.engineMaintenance = { phase: "deferred" };
+      }
       return;
     }
     this.maintenanceDeferred = false;
-    this.engineMaintenance = { phase: action === "install" ? "installing" : "updating" };
+    this.engineMaintenance = {
+      phase: action === "install" ? "installing" : action === "setup" ? "settingUp" : "updating",
+    };
     await this.runEngineUpgrade();
     const outcome = this.upgradeOutcome;
     this.engineMaintenance = outcome?.success

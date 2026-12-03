@@ -290,9 +290,145 @@ describe("StudioStore start-up engine maintenance", () => {
     expect(studio.engineMaintenance).toBeNull();
   });
 
+  test("compatible engine with incomplete setup re-runs setup instead of silently succeeding", async () => {
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    studio.settings = {
+      ...DEFAULT_SETTINGS,
+      autoCheckUpdates: true,
+      engineExecutablePath: MANAGED,
+      engineSetupCompletedAt: null,
+    };
+    studio.engineMaintenance = {
+      phase: "failed",
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "OSError: [WinError 126] vc_redist.x64.exe missing",
+    };
+
+    let phaseDuringUpgrade: string | undefined;
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_discovery") {
+        return { state: "compatible", engine_version: "0.7.10" };
+      }
+      if (command === "engine_check_release") {
+        return { currentVersion: "0.7.10", updateAvailable: false, latestVersion: "0.7.10" };
+      }
+      if (command === "engine_upgrade") {
+        phaseDuringUpgrade = studio.engineMaintenance?.phase;
+        return {
+          success: true,
+          message: "NeuroBrix engine updated. Its setup finished (neurobrix setup).",
+        };
+      }
+      if (command === "settings_load") {
+        return {
+          ...DEFAULT_SETTINGS,
+          engineExecutablePath: MANAGED,
+          engineSetupCompletedAt: 1796290100,
+        };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.maintainEngine();
+
+    expect(native.invoke).toHaveBeenCalledWith(
+      "engine_upgrade",
+      expect.objectContaining({ onStep: expect.anything() }),
+    );
+    expect(phaseDuringUpgrade).toBe("settingUp");
+    expect(studio.engineMaintenance).toEqual({
+      phase: "done",
+      message: "NeuroBrix engine updated. Its setup finished (neurobrix setup).",
+    });
+    expect(studio.settings.engineSetupCompletedAt).toBe(1796290100);
+  });
+
+  test("compatible alone keeps an existing failure banner until setup succeeds or serve is running", async () => {
+    const failedNotice = {
+      phase: "failed" as const,
+      message: "The engine was installed, but its setup (neurobrix setup) failed.",
+      diagnostics: "OSError: [WinError 126] vc_redist.x64.exe missing",
+    };
+
+    // 1. Compatible + no-op maintenance (setupCompletedAt set): banner must NOT be cleared.
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    studio.settings = {
+      ...DEFAULT_SETTINGS,
+      autoCheckUpdates: true,
+      engineSetupCompletedAt: 1796290000,
+    };
+    studio.engineMaintenance = { ...failedNotice };
+    engine(
+      { state: "compatible", engine_version: "0.7.10" },
+      { updateAvailable: false, latestVersion: "0.7.10" },
+    );
+
+    await studio.maintainEngine();
+    expect(native.invoke.mock.calls.map((call) => call[0])).not.toContain("engine_upgrade");
+    expect(studio.engineMaintenance).toEqual(failedNotice);
+
+    // 2. Compatible + deferred maintenance (serving): failure banner must still be kept.
+    native.invoke.mockReset();
+    studio.serveStatus = {
+      state: "running_owned",
+      port: 8765,
+      model: "TinyLlama-1.1B-Chat-v1.0",
+      baseUrl: "http://127.0.0.1:8765/v1",
+    } as never;
+    studio.settings = {
+      ...DEFAULT_SETTINGS,
+      autoCheckUpdates: true,
+      engineSetupCompletedAt: null,
+    };
+    studio.engineMaintenance = { ...failedNotice };
+    engine(
+      { state: "compatible", engine_version: "0.7.10" },
+      { updateAvailable: false, latestVersion: "0.7.10" },
+    );
+
+    await studio.maintainEngine();
+    expect(native.invoke.mock.calls.map((call) => call[0])).not.toContain("engine_upgrade");
+    expect(studio.engineMaintenance).toEqual(failedNotice);
+
+    // 3. Clearing via a real running serve clears the failure banner.
+    native.invoke.mockReset();
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "serve_status") {
+        return {
+          state: "running_owned",
+          port: 8765,
+          model: "TinyLlama-1.1B-Chat-v1.0",
+          baseUrl: "http://127.0.0.1:8765/v1",
+        };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.refreshServeStatus();
+    expect(studio.engineMaintenance).toBeNull();
+
+    // 4. Clearing via a successful upgrade/setup also clears the failure banner.
+    native.invoke.mockReset();
+    studio.engineMaintenance = { ...failedNotice };
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_upgrade") return { success: true, message: "setup ok" };
+      if (command === "settings_load") {
+        return { ...DEFAULT_SETTINGS, engineSetupCompletedAt: 1796290200 };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.runEngineUpgrade();
+    expect(studio.engineMaintenance).toBeNull();
+  });
+
   test("does nothing when the engine is current or the user turned the check off", async () => {
     studio.serveStatus = { state: "stopped", port: 8765 };
-    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.settings = {
+      ...DEFAULT_SETTINGS,
+      autoCheckUpdates: true,
+      engineSetupCompletedAt: 1796290000,
+    };
     engine(
       { state: "compatible", engine_version: "0.7.10" },
       { updateAvailable: false, latestVersion: "0.7.10" },
