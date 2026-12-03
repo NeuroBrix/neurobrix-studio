@@ -34,6 +34,10 @@ describe("engineAvailabilitySchema", () => {
     ["absent", valid("absent")],
     ["unavailable", valid("unavailable", { reason: "timed out" })],
     ["contract_failure", valid("contract_failure", { reason: "bad json" })],
+    [
+      "unsupported",
+      valid("unsupported", { reason: "This application does not run on this machine." }),
+    ],
   ])("accepts the documented %s response", (_name, input) => {
     expect(v.parse(engineAvailabilitySchema, input)).toBeTruthy();
   });

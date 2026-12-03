@@ -124,6 +124,12 @@ export const es: Messages = {
     enginePathLabel: "Ruta del ejecutable neurobrix (opcional)",
     enginePathPlaceholder: "Detección automática (o pega la ruta completa de neurobrix)",
     checkUpdates: "Buscar actualizaciones del motor",
+    engineInstalling: "Instalando el motor NeuroBrix (última versión)…",
+    engineUpdating: "Actualizando el motor NeuroBrix a la última versión…",
+    engineDeferred:
+      "Hay una versión más reciente del motor NeuroBrix. Studio la actualizará cuando no haya ningún modelo en ejecución.",
+    engineNoticeDismiss: "Cerrar",
+    installEngine: "Instalar el motor",
     upgradeNow: "Actualizar motor ahora",
     upToDate: "El motor está actualizado.",
     updateAvailable: "Nueva versión del motor disponible:",

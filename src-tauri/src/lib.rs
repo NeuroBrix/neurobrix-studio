@@ -96,15 +96,42 @@ async fn engine_check_release(current_version: Option<String>) -> ReleaseCheck {
 #[tauri::command]
 async fn engine_upgrade(app: AppHandle) -> UpgradeOutcome {
     let configured = configured_engine_path(&app);
-    tauri::async_runtime::spawn_blocking(move || {
-        engine::catalog::upgrade_engine_blocking(configured.as_deref())
-    })
-    .await
-    .unwrap_or_else(|e| UpgradeOutcome {
-        success: false,
-        message: "Upgrade task failed to complete.".into(),
-        diagnostics: Some(e.to_string()),
-    })
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return UpgradeOutcome {
+            success: false,
+            message: "Studio could not find its data folder.".into(),
+            diagnostics: None,
+        };
+    };
+    let executed = {
+        let data_dir = data_dir.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            engine::catalog::install_or_upgrade_engine_blocking(configured.as_deref(), &data_dir)
+        })
+        .await
+    };
+    match executed {
+        Ok(executed) => {
+            if let Some(path) = executed.new_engine_path {
+                let mut settings = storage::load_settings(&data_dir);
+                settings.engine_executable_path = path.to_string_lossy().into_owned();
+                if let Err(err) = storage::save_settings(&data_dir, &settings) {
+                    return UpgradeOutcome {
+                        success: false,
+                        message: "The engine was installed, but Studio could not save its path."
+                            .into(),
+                        diagnostics: Some(err),
+                    };
+                }
+            }
+            executed.outcome
+        }
+        Err(e) => UpgradeOutcome {
+            success: false,
+            message: "Upgrade task failed to complete.".into(),
+            diagnostics: Some(e.to_string()),
+        },
+    }
 }
 
 #[tauri::command]

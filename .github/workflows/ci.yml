@@ -177,3 +177,79 @@ jobs:
             echo '::error::Desktop automation plugins are enabled in the normal build.'
             exit 1
           fi
+
+  linux-package:
+    name: Linux package (ubuntu-22.04, glibc 2.35 floor)
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential pkg-config curl wget file patchelf libwebkit2gtk-4.1-dev \
+            libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Enable Corepack-managed pnpm
+        run: |
+          npm install --global corepack@0.36.0
+          corepack enable pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the .deb package
+        run: pnpm tauri build --bundles deb -- --locked
+
+      - name: Check the glibc floor
+        run: bash scripts/ci/check-glibc-floor.sh "$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)" 2.35
+
+      - name: Keep the package for the distribution smoke tests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-linux-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 3
+
+  linux-package-smoke:
+    name: Linux package smoke (${{ matrix.image }})
+    needs: linux-package
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'debian:12']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the package
+        uses: actions/download-artifact@v4
+        with:
+          name: studio-linux-deb
+          path: deb
+
+      - name: Install and start Studio on a clean image
+        run: bash scripts/ci/linux-package-smoke.sh "$(find deb -name '*.deb' -print -quit)"

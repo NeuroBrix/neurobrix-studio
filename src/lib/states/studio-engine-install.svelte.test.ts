@@ -1,0 +1,167 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    onmessage = null;
+  },
+  invoke: (...args: unknown[]) => native.invoke(...args),
+  isTauri: () => true,
+}));
+
+import { DEFAULT_SETTINGS } from "#lib/services/studio.js";
+import { studio } from "./studio.svelte.js";
+
+const MANAGED = "/data/studio/engine-env/bin/neurobrix";
+
+describe("StudioStore engine install", () => {
+  afterEach(() => {
+    native.invoke.mockReset();
+  });
+
+  test("a successful install takes over the engine path the native side stored", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, engineExecutablePath: "", servePort: 9001 };
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_upgrade") return { success: true, message: "installed" };
+      if (command === "settings_load") {
+        return { ...DEFAULT_SETTINGS, engineExecutablePath: MANAGED };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.runEngineUpgrade();
+
+    expect(studio.settings.engineExecutablePath).toBe(MANAGED);
+    // Only the engine path is taken over; the rest of the in-memory settings stay.
+    expect(studio.settings.servePort).toBe(9001);
+  });
+
+  test("a failed install leaves the settings untouched", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, engineExecutablePath: "" };
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_upgrade") return { success: false, message: "no python" };
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.runEngineUpgrade();
+
+    expect(studio.settings.engineExecutablePath).toBe("");
+    expect(native.invoke).not.toHaveBeenCalledWith("settings_load");
+  });
+});
+
+describe("StudioStore start-up engine maintenance", () => {
+  afterEach(() => {
+    native.invoke.mockReset();
+    studio.dismissEngineMaintenance();
+  });
+
+  function engine(
+    availability: Record<string, unknown>,
+    release: { updateAvailable: boolean; latestVersion: string | null },
+    upgrade = { success: true, message: "updated" },
+  ) {
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_discovery") return availability;
+      if (command === "engine_check_release") {
+        return { currentVersion: null, ...release };
+      }
+      if (command === "engine_upgrade") return upgrade;
+      if (command === "settings_load") return { ...DEFAULT_SETTINGS };
+      if (command === "serve_stop") return { state: "stopped", port: 8765 };
+      throw new Error(`unexpected command ${command}`);
+    });
+  }
+
+  test("installs a missing engine automatically and reports the outcome", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    engine(
+      { state: "absent" },
+      { updateAvailable: false, latestVersion: null },
+      {
+        success: true,
+        message: "NeuroBrix engine installed (latest version).",
+      },
+    );
+
+    await studio.maintainEngine();
+
+    expect(native.invoke).toHaveBeenCalledWith("engine_upgrade");
+    expect(studio.engineMaintenance).toEqual({
+      phase: "done",
+      message: "NeuroBrix engine installed (latest version).",
+    });
+  });
+
+  test("updates an older engine automatically", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    engine(
+      { state: "compatible", engine_version: "0.7.1" },
+      { updateAvailable: true, latestVersion: "0.7.10" },
+    );
+
+    await studio.maintainEngine();
+
+    expect(native.invoke).toHaveBeenCalledWith("engine_upgrade");
+    expect(studio.engineMaintenance?.phase).toBe("done");
+  });
+
+  test("a failure is shown with its diagnostics", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    engine({ state: "absent" }, { updateAvailable: false, latestVersion: null }, {
+      success: false,
+      message: "pip could not install the engine.",
+      diagnostics: "no matching distribution",
+    } as never);
+
+    await studio.maintainEngine();
+
+    expect(studio.engineMaintenance).toEqual({
+      phase: "failed",
+      message: "pip could not install the engine.",
+      diagnostics: "no matching distribution",
+    });
+  });
+
+  test("waits while a model is serving and updates once it stops", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    studio.serveStatus = {
+      state: "running_owned",
+      port: 8765,
+      model: "TinyLlama-1.1B-Chat-v1.0",
+      baseUrl: "http://127.0.0.1:8765/v1",
+    } as never;
+    engine(
+      { state: "compatible", engine_version: "0.7.1" },
+      { updateAvailable: true, latestVersion: "0.7.10" },
+    );
+
+    await studio.maintainEngine();
+    expect(studio.engineMaintenance).toEqual({ phase: "deferred" });
+    expect(native.invoke).not.toHaveBeenCalledWith("engine_upgrade");
+
+    await studio.stopDaemon();
+    await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith("engine_upgrade"));
+    await vi.waitFor(() => expect(studio.engineMaintenance?.phase).toBe("done"));
+  });
+
+  test("does nothing when the engine is current or the user turned the check off", async () => {
+    studio.serveStatus = { state: "stopped", port: 8765 };
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: true };
+    engine(
+      { state: "compatible", engine_version: "0.7.10" },
+      { updateAvailable: false, latestVersion: "0.7.10" },
+    );
+    await studio.maintainEngine();
+    expect(native.invoke).not.toHaveBeenCalledWith("engine_upgrade");
+    expect(studio.engineMaintenance).toBeNull();
+
+    native.invoke.mockReset();
+    studio.settings = { ...DEFAULT_SETTINGS, autoCheckUpdates: false };
+    await studio.maintainEngine();
+    expect(native.invoke).not.toHaveBeenCalled();
+  });
+});

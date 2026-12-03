@@ -9,10 +9,12 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 
 use super::discovery::EXECUTABLE_NAME;
-use super::process::{locate_executable, ProcessFailure, ProcessRunner, SystemProcessRunner};
+use super::installer;
+use super::process::{locate_executable, ProcessRunner, SystemProcessRunner};
 
 pub const HUB_MODELS_URL: &str = "https://neurobrix.org/api/models";
-pub const HUB_RELEASE_URL: &str = "https://neurobrix.org/api/release/latest";
+/// The engine's package index entry: its latest published version.
+pub const PYPI_ENGINE_URL: &str = "https://pypi.org/pypi/neurobrix/json";
 pub const HUB_REGISTRY_URL: &str = "https://neurobrix.org";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,14 +69,8 @@ pub struct ReleaseCheck {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpgradeOutcome {
-    pub success: bool,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diagnostics: Option<String>,
-}
+/// What an install or upgrade did, as the Settings page shows it.
+pub type UpgradeOutcome = installer::InstallOutcome;
 
 #[derive(Deserialize)]
 struct HubModelRaw {
@@ -506,7 +502,7 @@ impl Drop for ImportManager {
     }
 }
 
-/// Compare the locally installed engine version against `https://neurobrix.org/api/release/latest`.
+/// Compare the locally installed engine version against the latest version on PyPI.
 pub async fn check_latest_release(current_version: Option<String>) -> ReleaseCheck {
     let client = match reqwest::Client::builder()
         .user_agent("neurobrix-studio/0.1")
@@ -524,11 +520,11 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
         }
     };
 
-    let latest = match client.get(HUB_RELEASE_URL).send().await {
+    let latest = match client.get(PYPI_ENGINE_URL).send().await {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(val) => val
-                .get("version")
-                .or_else(|| val.get("latest"))
+                .get("info")
+                .and_then(|info| info.get("version"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
             Err(err) => {
@@ -577,67 +573,21 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
     }
 }
 
-/// Trigger an engine upgrade strictly through public CLI surfaces (`neurobrix` or `uv tool`).
-/// Studio never addresses the underlying runtime directly from `src/engine/`.
-pub fn upgrade_engine_blocking(configured_path: Option<&std::path::Path>) -> UpgradeOutcome {
-    let runner = SystemProcessRunner;
-
-    if let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) {
-        if let Ok(out) = runner.run(&executable, &["upgrade"], &[], Duration::from_secs(180)) {
-            if out.exit_code == Some(0) {
-                return UpgradeOutcome {
-                    success: true,
-                    message: "NeuroBrix engine upgraded via public CLI.".into(),
-                    diagnostics: None,
-                };
-            }
-        }
-    }
-
-    if let Ok(uv_path) = which::which("uv") {
-        match runner.run(
-            &uv_path,
-            &["tool", "upgrade", "neurobrix"],
-            &[],
-            Duration::from_secs(180),
-        ) {
-            Ok(out) if out.exit_code == Some(0) => {
-                return UpgradeOutcome {
-                    success: true,
-                    message: "NeuroBrix engine upgraded via uv tool.".into(),
-                    diagnostics: None,
-                };
-            }
-            Ok(out) => {
-                return UpgradeOutcome {
-                    success: false,
-                    message: "Engine self-upgrade is not supported by this installation yet. Upgrade neurobrix from your package environment and refresh Settings.".into(),
-                    diagnostics: Some(out.stderr),
-                };
-            }
-            Err(ProcessFailure::Timeout { stderr }) => {
-                return UpgradeOutcome {
-                    success: false,
-                    message: "Timed out while running `uv tool upgrade neurobrix`.".into(),
-                    diagnostics: (!stderr.trim().is_empty()).then_some(stderr),
-                };
-            }
-            Err(ProcessFailure::Spawn(err)) => {
-                return UpgradeOutcome {
-                    success: false,
-                    message: "Failed to run `uv tool upgrade neurobrix`.".into(),
-                    diagnostics: Some(err),
-                };
-            }
-        }
-    }
-
-    UpgradeOutcome {
-        success: false,
-        message: "No supported automated updater (neurobrix upgrade or uv tool) was found in PATH."
-            .into(),
-        diagnostics: None,
-    }
+/// Install the latest engine when none is found, or upgrade the installed
+/// one, through the standard Python package tools (see `installer`).
+pub fn install_or_upgrade_engine_blocking(
+    configured_path: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+) -> installer::Executed {
+    let located = locate_executable(EXECUTABLE_NAME, configured_path)
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+    let plan = installer::plan(
+        located.as_deref(),
+        data_dir,
+        installer::local_engine_unsupported(),
+        &|path| path.is_file(),
+    );
+    installer::execute(plan, &SystemProcessRunner, &|name| which::which(name).ok())
 }
 
 #[cfg(test)]

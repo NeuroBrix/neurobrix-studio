@@ -143,6 +143,11 @@ export interface Messages {
     enginePathLabel: string;
     enginePathPlaceholder: string;
     checkUpdates: string;
+    engineInstalling: string;
+    engineUpdating: string;
+    engineDeferred: string;
+    engineNoticeDismiss: string;
+    installEngine: string;
     upgradeNow: string;
     upToDate: string;
     updateAvailable: string;

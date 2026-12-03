@@ -89,11 +89,32 @@ mod guard {
             "engine sources must be reachable from cargo test"
         );
         for path in files {
+            // The installer is the one named exception: it drives the standard
+            // package tools to install or upgrade the engine package, and is
+            // held to its own guard below (it never runs engine code).
+            if path.ends_with("installer.rs") {
+                continue;
+            }
             let source = fs::read_to_string(&path).expect("readable source");
             assert!(
                 !source.contains(concat!("py", "thon")) && !source.contains(concat!("p", "ip ")),
                 "{} addresses the Python runtime directly; only the public CLI is allowed",
                 path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_installer_only_manages_the_package_and_never_runs_engine_code() {
+        let source = fs::read_to_string("src/engine/installer.rs").expect("installer source");
+        for banned in [
+            concat!("\"-m\", \"neuro", "brix"),
+            concat!("import neuro", "brix"),
+            concat!("-c\", \"import neuro", "brix"),
+        ] {
+            assert!(
+                !source.contains(banned),
+                "the installer reaches engine code ({banned}); it may only manage the package"
             );
         }
     }

@@ -43,6 +43,10 @@ export const engineAvailabilitySchema = v.union([
     diagnostics: v.optional(v.string()),
   }),
   v.object({
+    state: v.literal("unsupported"),
+    reason: v.string(),
+  }),
+  v.object({
     state: v.literal("contract_failure"),
     reason: v.string(),
     diagnostics: v.optional(v.string()),

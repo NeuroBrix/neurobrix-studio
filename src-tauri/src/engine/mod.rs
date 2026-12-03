@@ -5,6 +5,7 @@ pub mod discovery;
 pub mod endpoint;
 pub mod inference;
 pub mod info;
+pub mod installer;
 pub mod lifecycle;
 pub mod nibux;
 pub mod process;
@@ -67,6 +68,10 @@ pub enum EngineAvailability {
         #[serde(skip_serializing_if = "Option::is_none")]
         diagnostics: Option<String>,
     },
+    /// This build of Studio cannot run the local engine on this machine.
+    Unsupported {
+        reason: String,
+    },
     /// Engine answered, but the payload failed validation.
     ContractFailure {
         reason: String,
@@ -112,6 +117,11 @@ pub(crate) fn non_empty_excerpt(text: &str) -> Option<String> {
 
 /// Real wiring for the Tauri command; tests call `discovery::discover` with fakes.
 pub fn discover(configured_path: Option<std::path::PathBuf>) -> EngineAvailability {
+    if installer::local_engine_unsupported() {
+        return EngineAvailability::Unsupported {
+            reason: installer::UNSUPPORTED_MESSAGE.into(),
+        };
+    }
     let locator = process::ConfiguredEngineLocator { configured_path };
     let runner = process::SystemProcessRunner;
     discovery::discover(&locator, &runner)

@@ -9,7 +9,7 @@
   let { availability, refresh }: Props = $props();
 </script>
 
-<!-- Placeholder until the workspace design is defined; the five states must stay distinguishable. -->
+<!-- Placeholder until the workspace design is defined; the six states must stay distinguishable. -->
 {#if availability.state === "compatible"}
   <p>NeuroBrix engine ready — version {availability.engine_version}.</p>
 {:else if availability.state === "incompatible"}
@@ -18,6 +18,8 @@
   </p>
 {:else if availability.state === "absent"}
   <p>No NeuroBrix engine found on this computer.</p>
+{:else if availability.state === "unsupported"}
+  <p>{availability.reason}</p>
 {:else if availability.state === "unavailable"}
   <p>Engine status unavailable: {availability.reason}</p>
   <button type="button" onclick={refresh}>Check again</button>
