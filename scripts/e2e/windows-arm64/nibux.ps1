@@ -44,9 +44,11 @@ Pop-Location
 $line = Get-Content $result | Where-Object { $_ -match '^\{' } | Select-Object -Last 1
 Assert-True ($null -ne $line) "nibux exec wrote no JSON result (exit code $code)."
 $outcome = $line | ConvertFrom-Json
-"nibux outcome: $($outcome.outcome), answer: $($outcome.answer)" | Tee-Object -FilePath $log -Append | Out-Host
-Assert-True ($code -eq 0) "nibux exec exited with code $code ($($outcome.outcome))."
-Assert-True (([string]$outcome.answer).Trim().Length -gt 0) 'nibux exec answered with an empty text.'
+"nibux result: $line" | Tee-Object -FilePath $log -Append | Out-Host
+$why = if ($outcome.PSObject.Properties['why']) { $outcome.why } else { '' }
+Assert-True ($code -eq 0) "nibux exec exited with code $code ($($outcome.outcome)): $why"
+$answer = if ($outcome.PSObject.Properties['answer']) { [string]$outcome.answer } else { '' }
+Assert-True ($answer.Trim().Length -gt 0) 'nibux exec answered with an empty text.'
 End-Step
 } finally {
   Stop-Serve $neurobrix $server $Port $serveLog

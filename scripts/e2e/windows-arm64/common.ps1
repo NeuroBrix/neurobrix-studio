@@ -52,6 +52,9 @@ function Start-Serve([string]$Neurobrix, [string]$Model, [int]$Port, [string]$Lo
 }
 
 function Stop-Serve([string]$Neurobrix, $Process, [int]$Port, [string]$Log) {
+  # The daemon writes its own log in the engine home; keep it beside this step's.
+  $daemonLog = Join-Path $env:USERPROFILE '.neurobrix\daemon.log'
+  if (Test-Path $daemonLog) { Copy-Item $daemonLog "$Log.daemon.log" -Force }
   Invoke-Logged $Log $Neurobrix @('stop') | Out-Null
   if ($Process -and -not $Process.HasExited) {
     Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
