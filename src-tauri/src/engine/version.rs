@@ -349,6 +349,18 @@ pub fn in_range(version: &EngineVersion, range: &str) -> bool {
     })
 }
 
+/// Whether `version` falls inside the specifier set `range` read from outside
+/// (a package's interpreter requirement): `None` when a clause is not one this parser
+/// reads (such as `~=`), so the caller lets the package tool decide.
+pub fn try_in_range(version: &EngineVersion, range: &str) -> Option<bool> {
+    let mut inside = true;
+    for clause in range.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        let (operator, bound) = parse_clause(clause)?;
+        inside &= clause_matches(version, operator, &bound);
+    }
+    Some(inside)
+}
+
 pub fn check_supported(engine_version: &str) -> Result<VersionCheck, VersionError> {
     let version: EngineVersion = engine_version.parse()?;
     if in_range(&version, SUPPORTED_ENGINE_RANGE) {

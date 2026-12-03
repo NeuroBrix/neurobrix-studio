@@ -602,6 +602,8 @@ pub fn install_or_upgrade_engine_blocking(
         &SystemProcessRunner,
         &|name| which::which(name).ok(),
         on_step,
+        &super::interpreters::SystemMachine,
+        super::interpreters::Platform::current(),
     )
 }
 

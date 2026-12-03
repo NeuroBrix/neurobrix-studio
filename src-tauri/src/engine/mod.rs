@@ -6,13 +6,16 @@ pub mod endpoint;
 pub mod inference;
 pub mod info;
 pub mod installer;
+pub mod interpreters;
 pub mod lifecycle;
+pub mod managed_env;
 pub mod nibux;
 pub mod process;
 pub mod serve;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod transport;
+pub mod uv_provision;
 pub mod version;
 
 use serde::{Deserialize, Serialize};

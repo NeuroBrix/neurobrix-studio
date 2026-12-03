@@ -376,7 +376,8 @@ export async function checkEngineRelease(currentVersion: string | null): Promise
 }
 
 /** A step of an engine install or update, told by the native side as it starts. */
-export type EngineMaintenanceStep = "setup";
+/** "python": no Python of the machine can run the engine, Studio installs one (uv); "setup": `neurobrix setup`. */
+export type EngineMaintenanceStep = "python" | "setup";
 
 export async function upgradeEngine(
   onStep: (step: EngineMaintenanceStep) => void = () => {},

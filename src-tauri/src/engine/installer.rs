@@ -5,8 +5,10 @@
 //! - Input: the located engine executable (if any) and Studio's data directory.
 //! - Output: an [`InstallOutcome`] (what happened, in words) and, after a fresh
 //!   install, the engine path Studio must remember.
-//! - Refusals, by name: no supported platform, no Python 3.10+ to create the
-//!   engine environment, a package tool that failed or timed out.
+//! - Refusals, by name: no supported platform, no Python the engine can run on
+//!   (each one found and why: see [`super::managed_env`], which also installs
+//!   one through uv when the machine has none), a package tool that failed or
+//!   timed out.
 //!
 //! - After every successful install or update, whatever the tool, the engine's
 //!   own `neurobrix setup -y` runs ([`execute_then_setup`]): it installs the
@@ -20,6 +22,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::interpreters::{Machine, Platform};
+use super::managed_env;
 use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
 use super::DIAGNOSTIC_LIMIT;
 
@@ -27,8 +31,6 @@ use super::DIAGNOSTIC_LIMIT;
 pub const ENGINE_PACKAGE: &str = "neurobrix";
 /// Studio's own engine environment, under the app data directory.
 pub const MANAGED_ENV_DIR: &str = "engine-env";
-/// Lowest Python the engine supports (its `requires-python`).
-const MIN_PYTHON: (u32, u32) = (3, 10);
 /// A full engine install downloads several packages on a slow link.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -40,7 +42,7 @@ pub const SETUP_ARGS: &[&str] = &["setup", "-y"];
 
 /// `pip install` arguments that bring the engine and its dependencies to
 /// the newest versions the configured index allows.
-const PIP_UPGRADE_ARGS: &[&str] = &[
+pub(crate) const PIP_UPGRADE_ARGS: &[&str] = &[
     "-m",
     "pip",
     "install",
@@ -96,6 +98,8 @@ pub struct Executed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Step {
+    /// No Python of the machine can run the engine: Studio is installing one (uv).
+    Python,
     /// `neurobrix setup -y` is running.
     Setup,
 }
@@ -171,7 +175,7 @@ pub fn managed_engine_executable(env_dir: &Path) -> PathBuf {
     }
 }
 
-fn managed_python(env_dir: &Path) -> PathBuf {
+pub(crate) fn managed_python(env_dir: &Path) -> PathBuf {
     if cfg!(windows) {
         env_dir.join("Scripts").join("python.exe")
     } else {
@@ -218,7 +222,12 @@ pub fn execute(
                 None,
             )),
         },
-        InstallPlan::ManagedInstall { env_dir } => managed_install(runner, find_tool, &env_dir),
+        InstallPlan::ManagedInstall { env_dir } => upgrade_managed_env(runner, &env_dir).unwrap_or_else(|| {
+            done(fail(
+                "Studio's engine environment is missing or incomplete; it is built with the engine's setup.",
+                None,
+            ))
+        }),
     }
 }
 
@@ -257,7 +266,7 @@ fn upgrade_in_env(
     )
 }
 
-fn pip_is_usable(runner: &dyn ProcessRunner, python: &Path) -> bool {
+pub(crate) fn pip_is_usable(runner: &dyn ProcessRunner, python: &Path) -> bool {
     matches!(
         runner.run(
             python,
@@ -272,37 +281,14 @@ fn pip_is_usable(runner: &dyn ProcessRunner, python: &Path) -> bool {
     )
 }
 
-fn managed_install(
-    runner: &dyn ProcessRunner,
-    find_tool: &dyn Fn(&str) -> Option<PathBuf>,
-    env_dir: &Path,
-) -> Executed {
+/// Bring the engine up to date inside Studio's environment when that
+/// environment is complete (an interpreter with a usable pip); `None` when it
+/// must be built (missing, or its pip bootstrap failed: it is recreated, not
+/// reused).
+fn upgrade_managed_env(runner: &dyn ProcessRunner, env_dir: &Path) -> Option<Executed> {
     let python = managed_python(env_dir);
-    // An environment whose pip bootstrap failed keeps its interpreter: it is
-    // recreated, not reused. A complete environment is kept as it is.
-    let complete = python.is_file() && pip_is_usable(runner, &python);
-    if !complete {
-        let Some(base) = find_base_python(runner, find_tool) else {
-            return done(fail(
-                &format!(
-                    "Python {}.{} or newer is needed to install the NeuroBrix engine. \
-                     Install Python, then try again.",
-                    MIN_PYTHON.0, MIN_PYTHON.1
-                ),
-                None,
-            ));
-        };
-        let env_arg = env_dir.to_string_lossy().into_owned();
-        let created = run_step(
-            runner,
-            &base,
-            &["-m", "venv", "--clear", &env_arg],
-            "",
-            "Could not create the engine environment.",
-        );
-        if !created.success {
-            return done(created);
-        }
+    if !(python.is_file() && pip_is_usable(runner, &python)) {
+        return None;
     }
     let installed = run_step(
         runner,
@@ -312,56 +298,23 @@ fn managed_install(
         "pip could not install the engine.",
     );
     if !installed.success {
-        return done(installed);
+        return Some(done(installed));
     }
     let executable = managed_engine_executable(env_dir);
     if !executable.is_file() {
         // pip succeeded but put the engine elsewhere (PIP_TARGET, PIP_PREFIX,
         // PIP_USER or a pip.conf that redirects installs).
-        return done(fail(
+        return Some(done(fail(
             "pip reported success, but the engine program is not in Studio's engine environment. \
              A pip setting (PIP_TARGET, PIP_PREFIX, PIP_USER or pip.conf) redirected the install.",
             None,
-        ));
+        )));
     }
-    Executed {
+    Some(Executed {
         outcome: installed,
         new_engine_path: Some(executable),
         setup_completed: false,
-    }
-}
-
-/// The first `python3` / `python` / `py -3` on PATH that is new enough.
-fn find_base_python(
-    runner: &dyn ProcessRunner,
-    find_tool: &dyn Fn(&str) -> Option<PathBuf>,
-) -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["python", "python3"]
-    } else {
-        &["python3", "python"]
-    };
-    names
-        .iter()
-        .filter_map(|name| find_tool(name))
-        .find(|path| python_is_new_enough(runner, path))
-}
-
-fn python_is_new_enough(runner: &dyn ProcessRunner, python: &Path) -> bool {
-    let probe = "import sys; print('%d.%d' % sys.version_info[:2])";
-    match runner.run(python, &["-c", probe], &[], PROBE_TIMEOUT) {
-        Ok(ProcessOutcome {
-            exit_code: Some(0),
-            stdout,
-            ..
-        }) => parse_major_minor(stdout.trim()).is_some_and(|v| v >= MIN_PYTHON),
-        _ => false,
-    }
-}
-
-fn parse_major_minor(text: &str) -> Option<(u32, u32)> {
-    let (major, minor) = text.split_once('.')?;
-    Some((major.parse().ok()?, minor.parse().ok()?))
+    })
 }
 
 /// Bound a failure diagnostic to its last `DIAGNOSTIC_LIMIT` characters
@@ -415,7 +368,7 @@ fn failure_diagnostics(stdout: &str, stderr: &str) -> (Option<String>, Option<St
     (diagnostics, full_log)
 }
 
-fn run_step(
+pub(crate) fn run_step(
     runner: &dyn ProcessRunner,
     program: &Path,
     args: &[&str],
@@ -449,7 +402,7 @@ fn run_step(
     }
 }
 
-fn fail(message: &str, diagnostics: Option<String>) -> InstallOutcome {
+pub(crate) fn fail(message: &str, diagnostics: Option<String>) -> InstallOutcome {
     fail_with_log(message, diagnostics, None)
 }
 
@@ -487,7 +440,48 @@ pub fn execute_then_setup(
     runner: &dyn ProcessRunner,
     find_tool: &dyn Fn(&str) -> Option<PathBuf>,
     on_step: &dyn Fn(Step),
+    machine: &dyn Machine,
+    platform: Platform,
 ) -> Executed {
+    if let InstallPlan::ManagedInstall { env_dir } = &plan {
+        // a complete environment is updated and set up in place; one that is
+        // missing, incomplete or whose setup fails is (re)built from the newest
+        // Python the engine accepts
+        if let Some(updated) = upgrade_managed_env(runner, env_dir) {
+            if !updated.outcome.success {
+                return updated;
+            }
+            on_step(Step::Setup);
+            let setup = run_setup(
+                runner,
+                updated.new_engine_path.as_deref().unwrap_or(env_dir),
+            );
+            if setup.success {
+                return Executed {
+                    outcome: InstallOutcome {
+                        success: true,
+                        message: format!("{} {}", updated.outcome.message, setup.message),
+                        diagnostics: None,
+                        full_log: None,
+                    },
+                    new_engine_path: updated.new_engine_path,
+                    setup_completed: true,
+                };
+            }
+        }
+        let data_dir = env_dir.parent().unwrap_or(env_dir);
+        return managed_env::build(
+            env_dir,
+            &managed_env::Tools {
+                platform,
+                machine,
+                runner,
+                find_tool,
+                data_dir,
+                on_step,
+            },
+        );
+    }
     let mut executed = execute(plan, runner, find_tool);
     if !executed.outcome.success {
         return executed;
@@ -515,7 +509,7 @@ pub fn execute_then_setup(
     executed
 }
 
-fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOutcome {
+pub(crate) fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOutcome {
     const FAILED: &str = "The engine was installed, but its setup (neurobrix setup) failed.";
     match runner.run(program, SETUP_ARGS, &[], SETUP_TIMEOUT) {
         Ok(out) if out.exit_code == Some(0) => InstallOutcome {
@@ -547,6 +541,7 @@ fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::interpreters::tests::FakeMachine;
     use std::sync::Mutex;
 
     fn data() -> PathBuf {
@@ -746,15 +741,23 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             exit: 0,
         };
-        let result = execute(
+        let result = execute_then_setup(
             InstallPlan::ManagedInstall {
                 env_dir: PathBuf::from("/nonexistent/engine-env"),
             },
+            None,
             &runner,
             &|_| None,
+            &|_| {},
+            &FakeMachine::default(),
+            Platform::Linux,
         );
         assert!(!result.outcome.success);
-        assert!(result.outcome.message.contains("Python 3.10"));
+        assert!(
+            result.outcome.message.starts_with("No Python was found"),
+            "{}",
+            result.outcome.message
+        );
     }
 
     fn scratch_env(tag: &str) -> PathBuf {
@@ -797,27 +800,29 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             exit: 1,
         };
-        let result = execute(
+        let result = execute_then_setup(
             InstallPlan::ManagedInstall {
                 env_dir: env_dir.clone(),
             },
+            None,
             &runner,
             &|_| None,
+            &|_| {},
+            &FakeMachine::default(),
+            Platform::Linux,
         );
         // pip is probed in the existing environment, found unusable, and the
-        // installer goes looking for a base Python to recreate it.
+        // installer goes looking for a Python to rebuild it from.
         assert!(!result.outcome.success);
-        assert!(result.outcome.message.contains("Python 3.10"));
+        assert!(
+            result.outcome.message.starts_with("No Python was found"),
+            "{}",
+            result.outcome.message
+        );
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].1.join(" ").starts_with("-m pip --version"));
         let _ = std::fs::remove_dir_all(env_dir);
-    }
-
-    #[test]
-    fn parses_python_versions() {
-        assert_eq!(parse_major_minor("3.12"), Some((3, 12)));
-        assert_eq!(parse_major_minor("garbage"), None);
     }
 
     /// Answers each call by its arguments: `setup_exit` for the engine's setup, 0 for everything else; records calls.
@@ -881,6 +886,8 @@ mod tests {
             &runner,
             &|_| None,
             &|s| seen.lock().unwrap().push(s),
+            &FakeMachine::default(),
+            Platform::Linux,
         );
         assert!(result.outcome.success, "{}", result.outcome.message);
         assert!(result.setup_completed);
@@ -906,6 +913,8 @@ mod tests {
                 &runner,
                 &|name| Some(PathBuf::from(format!("/usr/bin/{name}"))),
                 &|_| {},
+                &FakeMachine::default(),
+                Platform::Linux,
             );
             assert!(
                 result.outcome.success && result.setup_completed,
@@ -928,6 +937,8 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
+            &FakeMachine::default(),
+            Platform::Linux,
         );
         assert!(!result.outcome.success);
         assert!(!result.setup_completed);
@@ -1125,6 +1136,8 @@ mod tests {
             &runner,
             &|_| None,
             &|s| seen.lock().unwrap().push(s),
+            &FakeMachine::default(),
+            Platform::Linux,
         );
         assert!(!result.outcome.success && !result.setup_completed);
         assert!(runner
@@ -1139,8 +1152,15 @@ mod tests {
     #[test]
     fn an_unsupported_machine_runs_no_setup() {
         let runner = setup_runner(0, 0);
-        let result =
-            execute_then_setup(InstallPlan::Unsupported, None, &runner, &|_| None, &|_| {});
+        let result = execute_then_setup(
+            InstallPlan::Unsupported,
+            None,
+            &runner,
+            &|_| None,
+            &|_| {},
+            &FakeMachine::default(),
+            Platform::Linux,
+        );
         assert!(!result.outcome.success && !result.setup_completed);
         assert!(runner.calls.lock().unwrap().is_empty());
     }
@@ -1162,6 +1182,8 @@ mod tests {
             &runner,
             &|_| None,
             &|_| {},
+            &FakeMachine::default(),
+            Platform::Linux,
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
