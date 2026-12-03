@@ -532,9 +532,16 @@
         <span class="font-medium">{i18n.t.settings.maxTokensLabel}</span>
         <input
           type="number"
-          min="16"
-          max="65536"
-          bind:value={draft.maxTokens}
+          min="1"
+          step="1"
+          value={draft.maxTokens ?? ""}
+          oninput={(e) => {
+            draft = {
+              ...draft,
+              maxTokens: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+            };
+          }}
+          placeholder={i18n.t.settings.maxTokensPlaceholder}
           class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
         >
       </label>

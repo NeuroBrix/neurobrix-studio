@@ -46,7 +46,7 @@ export interface StudioSettings {
   serveTimeout: number | null;
   apiKeyFile: string;
   temperature: number;
-  maxTokens: number;
+  maxTokens: number | null;
   topP: number;
   topK: number | null;
   repetitionPenalty: number | null;
@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   serveTimeout: null,
   apiKeyFile: "",
   temperature: 0.7,
-  maxTokens: 2048,
+  maxTokens: null,
   topP: 0.95,
   topK: null,
   repetitionPenalty: null,
@@ -99,6 +99,7 @@ export interface CatalogModel {
   description: string;
   license: string;
   fileSizeBytes: number | null;
+  contextLength?: number | null;
   installed: boolean;
   conversational: boolean;
 }
@@ -362,13 +363,82 @@ export async function upgradeEngine(
   return invoke<UpgradeOutcome>("engine_upgrade", { onStep: channel });
 }
 
+/** Conservatively estimate prompt token count for context-budget clamping. */
+export function estimatePromptTokens(
+  messages: readonly { role: string; content: string }[],
+): number {
+  if (messages.length === 0) return 0;
+  let total = 0;
+  for (const msg of messages) {
+    total += Math.ceil(msg.content.length / 4) + 4;
+  }
+  return total + 2;
+}
+
+/**
+ * Return the tighter positive context budget from model metadata and the user's
+ * `--max-context` setting, or `null` when neither is known. Never invents a
+ * hardcoded fallback.
+ */
+export function effectiveContextLength(
+  modelContextLength?: number | null,
+  maxContextSetting?: number | null,
+): number | null {
+  const modelCtx =
+    typeof modelContextLength === "number" &&
+    Number.isFinite(modelContextLength) &&
+    modelContextLength >= 1
+      ? Math.floor(modelContextLength)
+      : null;
+  const settingCtx =
+    typeof maxContextSetting === "number" &&
+    Number.isFinite(maxContextSetting) &&
+    maxContextSetting >= 1
+      ? Math.floor(maxContextSetting)
+      : null;
+  if (modelCtx !== null && settingCtx !== null) {
+    return Math.min(modelCtx, settingCtx);
+  }
+  return modelCtx ?? settingCtx;
+}
+
+/**
+ * Resolve `max_tokens` for `/v1/chat/completions`:
+ * - Returns `undefined` (omit field) when the user has not set a positive limit.
+ * - Clamps to `contextLength - estimatedPromptTokens` when `contextLength` is known.
+ * - Forwards the explicit limit verbatim when `contextLength` is unknown (no hardcoded fallback).
+ */
+export function resolveChatMaxTokens(
+  requestedMaxTokens: number | null | undefined,
+  contextLength: number | null | undefined,
+  estimatedPromptTokens: number,
+): number | undefined {
+  if (
+    typeof requestedMaxTokens !== "number" ||
+    !Number.isFinite(requestedMaxTokens) ||
+    requestedMaxTokens < 1
+  ) {
+    return undefined;
+  }
+  const requested = Math.floor(requestedMaxTokens);
+  if (typeof contextLength !== "number" || !Number.isFinite(contextLength) || contextLength < 1) {
+    return requested;
+  }
+  const budget = Math.floor(contextLength) - Math.max(0, Math.floor(estimatedPromptTokens));
+  if (budget < 1) {
+    return undefined;
+  }
+  return Math.min(requested, budget);
+}
+
 export async function streamChat(
   request: {
     baseUrl: string;
     model: string;
     messages: { role: string; content: string }[];
     temperature?: number;
-    maxTokens?: number;
+    maxTokens?: number | null;
+    contextLength?: number | null;
     topP?: number;
     topK?: number | null;
     repetitionPenalty?: number | null;
@@ -378,6 +448,19 @@ export async function streamChat(
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native Tauri runtime required for inference.");
+  const resolvedMaxTokens = resolveChatMaxTokens(
+    request.maxTokens,
+    request.contextLength,
+    estimatePromptTokens(request.messages),
+  );
+  const { maxTokens: _ignoredMaxTokens, contextLength, ...rest } = request;
+  const payload = {
+    ...rest,
+    ...(resolvedMaxTokens !== undefined ? { maxTokens: resolvedMaxTokens } : {}),
+    ...(typeof contextLength === "number" && Number.isFinite(contextLength) && contextLength >= 1
+      ? { contextLength: Math.floor(contextLength) }
+      : {}),
+  };
   const channel = new Channel<unknown>();
   let consentPayload: SlowPlanConsentPayload | null = null;
   let contractError: Error | null = null;
@@ -406,7 +489,7 @@ export async function streamChat(
     onEvent(ev);
   };
   try {
-    await invoke("inference_chat_stream", { request, onEvent: channel });
+    await invoke("inference_chat_stream", { request: payload, onEvent: channel });
   } catch (err: unknown) {
     if (consentPayload) {
       throw new SlowPlanConsentRequiredError(consentPayload);

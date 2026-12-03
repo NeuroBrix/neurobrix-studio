@@ -71,7 +71,8 @@ pub struct StudioSettings {
     pub api_key_file: String,
     /// Default text sampling / generation flags mapped to `/v1/chat/completions`
     pub temperature: f32,
-    pub max_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
     pub top_p: f32,
     #[serde(default)]
     pub top_k: Option<u32>,
@@ -114,7 +115,7 @@ impl Default for StudioSettings {
             serve_timeout: None,
             api_key_file: String::new(),
             temperature: 0.7,
-            max_tokens: 2048,
+            max_tokens: None,
             top_p: 0.95,
             top_k: None,
             repetition_penalty: None,
@@ -413,6 +414,15 @@ mod tests {
 
         let mut settings = load_settings(&dir);
         assert_eq!(settings.locale, "en");
+        assert_eq!(settings.max_tokens, None);
+        let serialized_default = serde_json::to_value(&settings).expect("serialize default settings");
+        assert!(
+            !serialized_default
+                .as_object()
+                .expect("object")
+                .contains_key("maxTokens"),
+            "default settings must omit maxTokens"
+        );
         settings.locale = "fr".into();
         settings.serve_port = 8899;
         save_settings(&dir, &settings).expect("save settings");

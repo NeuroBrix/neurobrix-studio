@@ -10,6 +10,8 @@ import {
   checkEngineRelease,
   DEFAULT_SETTINGS,
   deleteHistoryItem,
+  effectiveContextLength,
+  estimatePromptTokens,
   fetchCatalog,
   generateImage,
   getAuthStatus,
@@ -27,6 +29,7 @@ import {
   type ProjectRecord,
   type ReleaseCheck,
   readProjectMemory,
+  resolveChatMaxTokens,
   runNibuxTask,
   type ServeStatus,
   type SlowPlanConsentPayload,
@@ -615,13 +618,24 @@ export class StudioState {
           payloadMessages.push({ role: m.role, content: m.content });
         }
 
+        const contextLength = effectiveContextLength(
+          capturedModel.contextLength,
+          this.settings.maxContext,
+        );
+        const resolvedMaxTokens = resolveChatMaxTokens(
+          this.settings.maxTokens,
+          contextLength,
+          estimatePromptTokens(payloadMessages),
+        );
+
         await streamChat(
           {
             baseUrl: this.activeBaseUrl,
             model: capturedModel.slug,
             messages: payloadMessages,
             temperature: this.settings.temperature,
-            maxTokens: this.settings.maxTokens,
+            ...(resolvedMaxTokens !== undefined ? { maxTokens: resolvedMaxTokens } : {}),
+            ...(contextLength !== null ? { contextLength } : {}),
             topP: this.settings.topP,
             topK: this.settings.topK,
             repetitionPenalty: this.settings.repetitionPenalty,
