@@ -58,7 +58,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Pure-Python wheels are rebuilt on Linux, where a build from the same commit
+  # gives the same bytes as the release candidate's (a Windows checkout changes
+  # line endings and file modes); the end-to-end job checks their SHA-256.
+  engine-wheels:
+    name: Engine wheels (from engine_ref / nbxtensor_ref)
+    if: inputs.engine_find_links == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Build the wheels
+        env:
+          REF: ${{ inputs.engine_ref }}
+          NBXTENSOR_REF: ${{ inputs.nbxtensor_ref }}
+        run: |
+          set -euo pipefail
+          sources=("git+https://github.com/NeuroBrix/neurobrix@${REF}")
+          if [ -n "${NBXTENSOR_REF}" ]; then sources+=("git+https://github.com/NeuroBrix/nbxtensor@${NBXTENSOR_REF}"); fi
+          python -m pip wheel --disable-pip-version-check --no-deps -w engine-wheels "${sources[@]}"
+          sha256sum engine-wheels/*
+
+      - name: Keep the wheels for the end-to-end job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-wheels
+          path: engine-wheels/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
   e2e:
+    needs: engine-wheels
+    if: ${{ !cancelled() && (needs.engine-wheels.result == 'success' || needs.engine-wheels.result == 'skipped') }}
     name: Windows ARM64 end to end (CPU)
     runs-on: windows-11-arm
     timeout-minutes: 240
@@ -123,22 +158,24 @@ jobs:
           "installer: $($exe.FullName)" | Tee-Object -FilePath "$env:OUT\inputs.txt" -Append
           "STUDIO_INSTALLER=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Engine wheels built on Linux (from engine_ref / nbxtensor_ref)
+        if: inputs.engine_find_links == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-wheels
+          path: ${{ runner.temp }}/engine-wheels
+
       - name: Engine wheels under test
         env:
           FIND_LINKS: ${{ inputs.engine_find_links }}
-          REF: ${{ inputs.engine_ref }}
-          NBXTENSOR_REF: ${{ inputs.nbxtensor_ref }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'engine-wheels'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           if ($env:FIND_LINKS) {
             python -m pip download --disable-pip-version-check --no-deps --pre --only-binary ':all:' --no-index --find-links $env:FIND_LINKS neurobrix nbxtensor -d $dir
-          } else {
-            $sources = @("git+https://github.com/NeuroBrix/neurobrix@$env:REF")
-            if ($env:NBXTENSOR_REF) { $sources += "git+https://github.com/NeuroBrix/nbxtensor@$env:NBXTENSOR_REF" }
-            python -m pip wheel --disable-pip-version-check --no-deps -w $dir @sources
+            if ($LASTEXITCODE -ne 0) { throw 'Could not obtain the engine wheels.' }
           }
-          if ($LASTEXITCODE -ne 0) { throw 'Could not obtain the engine wheels.' }
+          if (-not (Get-ChildItem $dir -Filter '*.whl')) { throw "No engine wheel in $dir." }
           Get-ChildItem $dir | ForEach-Object { "engine wheel: $($_.Name)" } | Tee-Object -FilePath "$env:OUT\inputs.txt" -Append
           "NBX_E2E_ENGINE_WHEELS=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
