@@ -800,9 +800,9 @@ pub(crate) mod tests {
             eprintln!("no py launcher on this Windows machine: nothing to prove");
             return;
         };
-        let listed = SystemProcessRunner
-            .run(&py, &["-0p"], &[], PROBE_TIMEOUT)
-            .expect("py -0p runs");
+        let Ok(listed) = SystemProcessRunner.run(&py, &["-0p"], &[], PROBE_TIMEOUT) else {
+            panic!("{} -0p could not run", py.display());
+        };
         let paths = py_launcher_paths(&SystemMachine, &SystemProcessRunner);
         assert!(
             !paths.is_empty(),
