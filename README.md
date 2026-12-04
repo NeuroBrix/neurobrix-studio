@@ -23,9 +23,9 @@
 
 ---
 
-## Highlights (`v0.1.0`)
+## Highlights (`v0.1.3`)
 
-- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe` for x86_64 and arm64, with Microsoft Store `.msix` packaging prepared for Store submission), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
+- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe` for x86_64 and arm64), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
 - **NeuroBrix Hub sign-in** — secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
 - **Local `neurobrix serve --http` lifecycle** — Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
 - **Multi-family AI workspace** — cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
@@ -40,7 +40,7 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 | Platform | Installer Formats |
 | --- | --- |
-| **Windows** | NSIS `.exe` for `x86_64` and `arm64`, installed per user by design (no administrator prompt) *(Microsoft Store listing pending)* |
+| **Windows** | NSIS `.exe` for `x86_64` and `arm64`, installed per user by design (no administrator prompt) |
 | **Linux** | `.deb`, `.AppImage`, `.rpm` — glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+) |
 | **macOS** | `.dmg` |
 
@@ -48,7 +48,6 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
-- **Windows (Microsoft Store — pending):** Microsoft Store publication (`9PN7J2XD0BV1`) is pending; until the Store listing is live, use the direct NSIS `.exe` installer below. The Store link will be added once the listing is live.
 - **Windows (direct download — SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. When Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
 - **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`. The packages declare their glibc 2.35 floor. Continuous integration builds the `.deb` on Ubuntu 22.04, checks the glibc symbols it needs, and installs and starts it on clean Ubuntu 22.04 and Debian 12 images; release builds run the same glibc check.
 - **macOS (Gatekeeper):** The `.dmg` and the app are signed with a Developer ID, notarized and stapled; check the downloaded disk image with `spctl -a -t open --context context:primary-signature -v NeuroBrix-Studio*.dmg`.
