@@ -169,3 +169,82 @@ test("an engine without the setting shows the box disabled with the reason, neve
     .poll(() => screen.getByTestId("storage-keep-archive-error").element().textContent ?? "")
     .toContain("update the engine");
 });
+
+test("a successful engine upgrade reads the storage and the setting again", async () => {
+  clearMocks();
+  let upgraded = false;
+  mockIPC((command, args) => {
+    const part = (args as { part?: "store" | "cache" })?.part;
+    if (!upgraded) throw "This engine cannot report its storage; update the engine.";
+    if (command === "keep_archive_get")
+      return { key: "keep_archive", value: false, default: false };
+    if (command === "storage_report" && part) return report(part, true);
+    throw new Error(`Unexpected native command: ${command}`);
+  });
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByRole("button", { name: "Clear store" })).toBeDisabled();
+  upgraded = true;
+  studio.upgradeOutcome = { success: true, message: "updated" };
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+  await expect.element(screen.getByRole("button", { name: "Clear store" })).toBeEnabled();
+  await expect
+    .element(screen.getByRole("checkbox", { name: "Keep downloaded model archives (.nbx)" }))
+    .toBeEnabled();
+  studio.upgradeOutcome = null;
+});
+
+test("the dialog takes the focus, keeps Tab inside, closes on Escape and gives the focus back", async () => {
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+  const opener = screen.getByRole("button", { name: "Clear store" });
+  await userEvent.click(opener);
+  const dialog = screen.getByRole("dialog");
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  const confirm = dialog.getByRole("button", { name: "Clear store" });
+  await expect.poll(() => document.activeElement).toBe(cancel.element());
+  await userEvent.keyboard("{Tab}");
+  expect(document.activeElement).toBe(confirm.element());
+  await userEvent.keyboard("{Tab}");
+  expect(document.activeElement).toBe(cancel.element());
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+  expect(document.activeElement).toBe(confirm.element());
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector("[role=dialog]")).toBeNull();
+  await expect.poll(() => document.activeElement).toBe(opener.element());
+  expect(calls.some((c) => c.command === "storage_clear")).toBe(false);
+});
+
+test("a download that starts while the dialog is open disables the confirmation and names why", async () => {
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+  await userEvent.click(screen.getByRole("button", { name: "Clear store" }));
+  const dialog = screen.getByRole("dialog");
+  studio.downloading = true;
+  await expect.element(dialog.getByRole("button", { name: "Clear store" })).toBeDisabled();
+  await expect.poll(() => dialog.element().textContent ?? "").toContain("download");
+  await expect.element(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  expect(calls.some((c) => c.command === "storage_clear")).toBe(false);
+});
+
+test("a failed clear keeps its error after the sizes are read again", async () => {
+  clearMocks();
+  mockIPC((command, args) => {
+    const part = (args as { part?: "store" | "cache" })?.part;
+    calls.push({ command, part });
+    if (command === "keep_archive_get")
+      return { key: "keep_archive", value: false, default: false };
+    if (command === "storage_report" && part) return report(part, true);
+    if (command === "storage_clear") throw "An import is extracting; try again when it ends.";
+    throw new Error(`Unexpected native command: ${command}`);
+  });
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+  await userEvent.click(screen.getByRole("button", { name: "Clear store" }));
+  await userEvent.click(screen.getByRole("dialog").getByRole("button", { name: "Clear store" }));
+  await expect
+    .poll(() => calls.filter((c) => c.command === "storage_report" && c.part === "store").length)
+    .toBe(2);
+  await expect
+    .element(screen.getByRole("alert").first())
+    .toHaveTextContent("An import is extracting; try again when it ends.");
+});

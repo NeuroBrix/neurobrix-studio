@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import {
     formatBytes,
@@ -17,6 +17,8 @@
 
   let reports = $state<Record<StoragePart, StorageReport | null>>({ store: null, cache: null });
   let errors = $state<Record<StoragePart, string | null>>({ store: null, cache: null });
+  /** A failed clear, kept apart from the size reads so a later read never hides it. */
+  let clearErrors = $state<Record<StoragePart, string | null>>({ store: null, cache: null });
   let reading = $state(false);
   let clearing = $state(false);
   let confirming = $state<StoragePart | null>(null);
@@ -78,14 +80,17 @@
   }
 
   async function clear(part: StoragePart): Promise<void> {
-    confirming = null;
+    // checked again at the click: a download or a load may have started since the dialog opened
+    if (blocked !== null) return;
+    closeDialog();
     clearing = true;
     freedNote = null;
+    clearErrors[part] = null;
     try {
       const done = await storageClear(part);
       freedNote = fill(i18n.t.storage.freed, { size: formatBytes(done.freedBytes) });
     } catch (err: unknown) {
-      errors[part] = err instanceof Error ? err.message : String(err);
+      clearErrors[part] = message(err);
     } finally {
       clearing = false;
       await read(part);
@@ -118,13 +123,68 @@
     }
   }
 
-  onMount(() => {
-    void readAll();
-    void readKeepArchive();
+  // Read at mount, and again when the engine changes: a successful upgrade or another
+  // configured engine may now report what the previous one could not.
+  let seenEngine: { path: string; outcome: object | null } | null = null;
+  $effect(() => {
+    const path = studio.settings.engineExecutablePath;
+    const outcome = studio.upgradeOutcome?.success ? studio.upgradeOutcome : null;
+    const fresh =
+      seenEngine === null ||
+      path !== seenEngine.path ||
+      (outcome !== null && outcome !== seenEngine.outcome);
+    seenEngine = { path, outcome };
+    if (fresh) {
+      untrack(() => {
+        void readAll();
+        void readKeepArchive();
+      });
+    }
   });
+
+  // The confirm dialog: focus moves in, Tab stays inside, Escape closes, focus goes back.
+  let opener: HTMLElement | null = null;
+  let cancelBtn = $state<HTMLButtonElement | null>(null);
+  let confirmBtn = $state<HTMLButtonElement | null>(null);
+
+  function openDialog(part: StoragePart, from: HTMLElement): void {
+    opener = from;
+    confirming = part;
+  }
+
+  function closeDialog(): void {
+    confirming = null;
+    const back = opener;
+    opener = null;
+    // the opener may be disabled while clearing; it is focused again once the dialog is gone
+    queueMicrotask(() => back?.focus());
+  }
+
+  $effect(() => {
+    if (confirming && cancelBtn) cancelBtn.focus();
+  });
+
+  function dialogKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeDialog();
+      return;
+    }
+    if (event.key !== "Tab" || !cancelBtn) return;
+    const stops = [cancelBtn, confirmBtn].filter(
+      (b): b is HTMLButtonElement => b !== null && !b.disabled,
+    );
+    const at = stops.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.shiftKey ? at - 1 : at + 1;
+    event.preventDefault();
+    stops[(next + stops.length) % stops.length].focus();
+  }
 </script>
 
-<section class="max-w-3xl space-y-4 rounded-xl border bg-background p-5">
+<section
+  class="max-w-3xl space-y-4 rounded-xl border bg-background p-5"
+  inert={confirming !== null}
+>
   <div>
     <h2 class="text-lg font-semibold">{i18n.t.storage.title}</h2>
     <p class="mt-1 text-sm text-muted-foreground">{i18n.t.storage.description}</p>
@@ -149,6 +209,9 @@
             {fill(i18n.t.storage.cacheDetail, r.cache)}
           </p>
         {/if}
+        {#if clearErrors[part]}
+          <p role="alert" class="mt-1 text-xs text-destructive">{clearErrors[part]}</p>
+        {/if}
         {#if errors[part]}
           <p role="alert" class="mt-1 text-xs text-destructive">{errors[part]}</p>
         {/if}
@@ -157,9 +220,7 @@
         type="button"
         class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted disabled:opacity-40"
         disabled={blocked !== null || reading || clearing || !r || countOf(part) === 0}
-        onclick={() => {
-          confirming = part;
-        }}
+        onclick={(e) => openDialog(part, e.currentTarget)}
       >
         {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}
       </button>
@@ -202,6 +263,8 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="storage-confirm-title"
+    tabindex="-1"
+    onkeydown={dialogKeydown}
   >
     <div class="w-full max-w-md rounded-xl border bg-background p-6 text-foreground shadow-xl">
       <h3 id="storage-confirm-title" class="text-lg font-semibold">
@@ -213,19 +276,23 @@
           size: formatBytes(bytesOf(part)),
         })}
       </p>
+      {#if blocked}
+        <p class="mt-3 text-sm text-destructive" data-testid="storage-confirm-blocked">{blocked}</p>
+      {/if}
       <div class="mt-5 flex justify-end gap-2">
         <button
           type="button"
           class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted"
-          onclick={() => {
-            confirming = null;
-          }}
+          bind:this={cancelBtn}
+          onclick={closeDialog}
         >
           {i18n.t.storage.cancel}
         </button>
         <button
           type="button"
-          class="rounded-md bg-destructive px-4 py-2 text-sm font-medium text-white hover:opacity-90"
+          class="rounded-md bg-destructive px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-40"
+          bind:this={confirmBtn}
+          disabled={blocked !== null}
           onclick={() => clear(part)}
         >
           {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}
