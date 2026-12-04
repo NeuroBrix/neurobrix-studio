@@ -1,7 +1,7 @@
 //! Background runner for `nibux` (NBX Code) invoked from Studio's `Code` tab.
 //!
 //! Studio never reimplements coding-agent logic. It launches the standalone `nibux`
-//! binary in headless mode (`nibux exec "<task>" --base-url ... --model ...`) and
+//! binary in headless mode (`nibux exec --base-url ... --model ... -- <task>`) and
 //! streams its stdout/stderr lines (NDJSON events or raw terminal output) to the UI.
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,23 @@ pub fn locate(
         .map(|bin| platform.join(bin, &[&platform.program("nibux")]))
         .filter(|path| exists(path))
         .or_else(on_path)
+}
+
+/// The sandbox levels `nibux exec --sandbox` accepts (`--sandbox` is nibux's other name for `--level`).
+pub const NIBUX_SANDBOX_LEVELS: [&str; 2] = ["project", "read-only"];
+/// The approval modes `nibux exec --approve` accepts.
+pub const NIBUX_APPROVE_MODES: [&str; 4] = ["all", "default", "edits", "free"];
+
+/// A value outside `allowed` is refused here, naming what nibux takes, before nibux is launched.
+fn checked<'a>(what: &str, value: &'a str, allowed: &[&str]) -> Result<&'a str, String> {
+    if allowed.contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "Unsupported {what} '{value}'. nibux accepts: {}.",
+            allowed.join(", ")
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,11 +149,7 @@ impl NibuxManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if !matches!(sandbox, "project" | "read-only" | "workspace-write" | "off") {
-                return Err(format!(
-                    "Unsupported sandbox mode '{sandbox}'. Expected 'project', 'read-only', 'workspace-write', or 'off'."
-                ));
-            }
+            let sandbox = checked("sandbox level", sandbox, &NIBUX_SANDBOX_LEVELS)?;
             args.push("--sandbox".to_owned());
             args.push(sandbox.to_owned());
         }
@@ -146,11 +159,7 @@ impl NibuxManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if !matches!(approve, "default" | "never" | "always" | "auto") {
-                return Err(format!(
-                    "Unsupported approval policy '{approve}'. Expected 'default', 'never', 'always', or 'auto'."
-                ));
-            }
+            let approve = checked("approval mode", approve, &NIBUX_APPROVE_MODES)?;
             args.push("--approve".to_owned());
             args.push(approve.to_owned());
         }
@@ -391,7 +400,7 @@ mod tests {
             model: "Qwen/Qwen2.5-Coder-7B".into(),
             working_dir: None,
             sandbox: Some("read-only".into()),
-            approve: Some("never".into()),
+            approve: Some("free".into()),
         };
         let args = NibuxManager::build_args(&req).expect("valid args with dash prompt");
         let sep_idx = args
@@ -404,8 +413,8 @@ mod tests {
 
     #[test]
     fn allow_lists_sandbox_and_approve_values() {
-        for sandbox in ["project", "read-only", "workspace-write", "off"] {
-            for approve in ["default", "never", "always", "auto"] {
+        for sandbox in ["project", "read-only"] {
+            for approve in ["all", "default", "edits", "free"] {
                 let req = NibuxRunRequest {
                     task_id: "t-ok".into(),
                     prompt: "Inspect repo".into(),
@@ -422,7 +431,14 @@ mod tests {
             }
         }
 
-        for bad_sandbox in ["unrestricted", "full", "--approve", "project;rm"] {
+        for bad_sandbox in [
+            "workspace-write",
+            "off",
+            "unrestricted",
+            "full",
+            "--approve",
+            "project;rm",
+        ] {
             let req = NibuxRunRequest {
                 task_id: "t-bad-sb".into(),
                 prompt: "Inspect repo".into(),
@@ -438,7 +454,15 @@ mod tests {
             );
         }
 
-        for bad_approve in ["yolo", "yes", "--sandbox", "never;rm"] {
+        for bad_approve in [
+            "never",
+            "always",
+            "auto",
+            "yolo",
+            "yes",
+            "--sandbox",
+            "never;rm",
+        ] {
             let req = NibuxRunRequest {
                 task_id: "t-bad-ap".into(),
                 prompt: "Inspect repo".into(),
