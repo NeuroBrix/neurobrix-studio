@@ -32,6 +32,10 @@
   - **Chat** (LLM, Reasoning, Vision/Multimodal, Audio-LLM) with streaming responses and collapsible reasoning blocks.
   - **Code** tab integrating the local `nibux` coding agent with live streaming output and shared project memory (`nibux.md`).
   - **Image, Video, Speech (TTS), Transcription (STT), and Upscaler** families with adaptive workspace views and asset download.
+- **Model control** — **Load** and **Unload** beside the model selector with the model's state; a message loads its model in the conversation, and a model download can be stopped and later continued where it stopped.
+- **Models kept current** — a model in an older container format is offered **Update this model**, and one newer than the engine runs is offered the engine update.
+- **Settings > Storage** — the space taken by downloaded `.nbx` archives and by installed models, **Clear store** and **Clear cache** with a confirmation, and the **Keep downloaded model archives (.nbx)** setting.
+- **NBX Code installed from Studio** — one click in the Code panel installs or updates NBX Code in an environment of its own.
 - **Multilingual interface (i18n)** — **English (`en`)**, **French (`fr`)**, **Arabic (`ar` with automatic RTL layout)**, and **Spanish (`es`)**.
 
 ## Installation
