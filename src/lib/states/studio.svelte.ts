@@ -92,6 +92,21 @@ function applyThemeToDocument(theme: string): void {
   document.documentElement.classList.toggle("dark", isDark);
 }
 
+/** The selected model's state beside the selector. */
+export type ModelState =
+  | { state: "unloaded"; loaded?: string }
+  | { state: "loading" }
+  | { state: "ready" }
+  | { state: "error"; reason: string };
+
+/** The conversation's line while a send loads its model. */
+export interface ModelLoadLine {
+  model: string;
+  replaced?: string;
+  phase: "loading" | "ready" | "error";
+  reason?: string;
+}
+
 export class StudioState {
   initialized = $state(false);
   settings = $state<StudioSettings>({ ...DEFAULT_SETTINGS });
@@ -124,8 +139,10 @@ export class StudioState {
   selectedModel = $state.raw<CatalogModel | null>(null);
   workspaceMode = $state<"chat" | "code">("chat");
 
-  // Start-on-send confirmation modal state (prevents silent multi-GB start when idle)
-  pendingStartConfirm = $state.raw<{ model: CatalogModel; prompt: string } | null>(null);
+  /** The one line the conversation shows while a send loads (or switches to) its model. */
+  modelLoadLine = $state.raw<ModelLoadLine | null>(null);
+  /** When the current load started (the Loading state shows the seconds since). */
+  modelLoadStartedAt = $state<number | null>(null);
 
   // Slow-plan consent modal state (HTTP 409 slow_plan_consent_required)
   pendingSlowPlanConsent = $state.raw<PendingSlowPlanConsent | null>(null);
@@ -133,6 +150,8 @@ export class StudioState {
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloading = $state(false);
+  /** A send is loading its model inline: Send stays disabled (never Stop) until it is ready. */
+  sendLoading = $state(false);
   /** The person stopped the last download; what was downloaded is kept for the next one. */
   downloadCancelled = $state(false);
   /** The dialog was closed while downloading: it closes once the download has stopped. */
@@ -631,18 +650,65 @@ export class StudioState {
     );
   }
 
-  cancelPendingStart(): string | null {
-    const prompt = this.pendingStartConfirm?.prompt ?? null;
-    this.pendingStartConfirm = null;
-    return prompt;
+  /** The selected model's state, always shown beside the selector. */
+  get modelState(): ModelState {
+    if (this.serveStarting || this.servePromise !== null) return { state: "loading" };
+    const status = this.serveStatus;
+    if (status.state === "failed") return { state: "error", reason: status.reason };
+    if (status.state === "running_external") return { state: "ready" };
+    if (status.state === "running_owned") {
+      if (!this.selectedModel || status.model === this.selectedModel.slug) {
+        return { state: "ready" };
+      }
+      return { state: "unloaded", loaded: status.model };
+    }
+    return { state: "unloaded" };
   }
 
-  async confirmPendingStart(): Promise<void> {
-    const pending = this.pendingStartConfirm;
-    if (!pending) return;
-    this.pendingStartConfirm = null;
-    this.selectedModel = pending.model;
-    await this.sendPrompt(pending.prompt, { confirmedStart: true });
+  /** The Load button: load the selected model (a loaded other model is unloaded first). */
+  async loadSelectedModel(): Promise<void> {
+    const model = this.selectedModel;
+    if (!model?.installed) return;
+    await this.loadModel(model);
+  }
+
+  /** The Unload button: stop the model Studio serves. */
+  async unloadModel(): Promise<void> {
+    this.modelLoadLine = null;
+    await this.stopDaemon();
+  }
+
+  private async loadModel(model: CatalogModel): Promise<boolean> {
+    this.modelLoadStartedAt = Date.now();
+    try {
+      await this.ensureServing(model);
+    } finally {
+      this.modelLoadStartedAt = null;
+    }
+    return this.isModelCurrentlyServing(model);
+  }
+
+  /** A send with its model not loaded loads it in the conversation: one line, no question. */
+  private async loadInline(model: CatalogModel): Promise<boolean> {
+    const replaced =
+      this.serveStatus.state === "running_owned" && this.serveStatus.model !== model.slug
+        ? this.serveStatus.model
+        : undefined;
+    this.modelLoadLine = { model: model.name, replaced, phase: "loading" };
+    this.inferenceError = null;
+    const ready = await this.loadModel(model);
+    if (ready) {
+      this.modelLoadLine = { model: model.name, replaced, phase: "ready" };
+      return true;
+    }
+    // The serve's own note first: an engine refusal (with the model update for an outdated
+    // container), or the update a container outside the engine's range was already offered.
+    if (this.inferenceError === null) this.noteServeFailure(model);
+    this.inferenceError ??= "Engine is not ready to serve the selected model.";
+    const reason =
+      this.serveStatus.state === "failed" ? this.serveStatus.reason : this.inferenceError;
+    this.modelLoadLine = { model: model.name, replaced, phase: "error", reason };
+    return false;
   }
 
   cancelSlowPlanConsent(): string | null {
@@ -658,10 +724,7 @@ export class StudioState {
     await pending.retry();
   }
 
-  async sendPrompt(
-    prompt: string,
-    options?: { confirmedStart?: boolean; acceptSlow?: boolean },
-  ): Promise<void> {
+  async sendPrompt(prompt: string, options?: { acceptSlow?: boolean }): Promise<void> {
     const trimmed = prompt.trim();
     if (!trimmed || this.generating || this.nibuxRunning) return;
     if (!this.selectedModel) {
@@ -676,12 +739,22 @@ export class StudioState {
       this.openDownloadModal(this.selectedModel);
       return;
     }
-    if (!options?.confirmedStart && !this.isModelCurrentlyServing(this.selectedModel)) {
-      this.pendingStartConfirm = { model: this.selectedModel, prompt: trimmed };
-      return;
+    // One send, one stream: from here a second send is refused, through the model's load too.
+    this.inferenceError = null;
+    this.generating = true;
+    if (!this.isModelCurrentlyServing(this.selectedModel)) {
+      this.sendLoading = true;
+      const ready = await this.loadInline(this.selectedModel).finally(() => {
+        this.sendLoading = false;
+      });
+      if (!ready) {
+        this.generating = false;
+        return;
+      }
     }
 
     if (this.workspaceMode === "code") {
+      this.generating = false;
       await this.launchNibux(trimmed);
       return;
     }
@@ -692,9 +765,6 @@ export class StudioState {
     const capturedProjectId = this.activeProjectId;
     const capturedInstructions = this.activeProjectMemory?.instructionsMarkdown.trim() ?? "";
     const messagesBeforeSend = this.messages;
-
-    this.inferenceError = null;
-    this.generating = true;
 
     try {
       const ready = await this.ensureModelReady(capturedModel);
@@ -812,7 +882,7 @@ export class StudioState {
           prompt: trimmed,
           retry: async () => {
             this.selectedModel = capturedModel;
-            await this.sendPrompt(trimmed, { confirmedStart: true, acceptSlow: true });
+            await this.sendPrompt(trimmed, { acceptSlow: true });
           },
         };
       } else {
