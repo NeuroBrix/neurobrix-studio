@@ -176,6 +176,24 @@ mod tests {
         assert_eq!(report.cache.map(|c| c.models), Some(3));
     }
 
+    /// The records as the engine writes them (neurobrix.clean/1): its schema and version keys
+    /// beside the contract's, on a reading and on a refusal.
+    #[test]
+    fn the_engines_own_records_are_read_with_their_schema_and_version_keys() {
+        let json = r#"{"schema": "neurobrix.clean/1", "engine": "0.7.11", "dry_run": true, "store": {"dir": "/h/.neurobrix/store", "archives": 1, "partials": 1, "unverified": 0, "bytes": 913309696}, "cache": null, "freed_bytes": 0}"#;
+        let report = read(&outcome(0, json, "")).expect("read");
+        assert_eq!(
+            report.store.map(|s| (s.archives, s.partials, s.bytes)),
+            Some((1, 1, 913309696))
+        );
+        let refused = r#"{"schema": "neurobrix.clean/1", "engine": "0.7.11", "error": "An import is downloading into the store: wait for it or stop it."}"#;
+        let err = read(&outcome(1, refused, "")).expect_err("refused");
+        assert_eq!(
+            err,
+            "An import is downloading into the store: wait for it or stop it."
+        );
+    }
+
     #[test]
     fn the_engines_refusal_is_shown_as_it_says_it() {
         let err = read(&outcome(
