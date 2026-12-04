@@ -63,6 +63,9 @@ export const en: Messages = {
     downloading: "Downloading from Hub…",
     completed: "Model downloaded and ready.",
     failed: "Download failed",
+    stopped:
+      "Download stopped. What was already downloaded is kept: downloading this model again continues from there.",
+    resumeDownload: "Resume download",
   },
   slowPlanModal: {
     title: "Slow execution plan",

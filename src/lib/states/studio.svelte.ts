@@ -6,6 +6,7 @@ import {
   type CatalogModel,
   type ConversationRecord,
   type ConversationSummary,
+  cancelHubImport,
   cancelHubSignIn,
   cancelInference,
   checkEngineRelease,
@@ -130,6 +131,10 @@ export class StudioState {
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloading = $state(false);
+  /** The person stopped the last download; what was downloaded is kept for the next one. */
+  downloadCancelled = $state(false);
+  /** The dialog was closed while downloading: it closes once the download has stopped. */
+  private closeAfterCancel = false;
   downloadLogs = $state<string[]>([]);
   private downloadStreamLastIdx: Partial<Record<"stdout" | "stderr", number>> = {};
   downloadError = $state<string | null>(null);
@@ -369,8 +374,21 @@ export class StudioState {
     this.downloadSuccess = false;
   }
 
-  closeDownloadModal(): void {
-    if (this.downloading) return;
+  /** Stop the running download (Cancel, or the dialog's close button while it runs). */
+  async cancelHubDownload(): Promise<void> {
+    const target = this.pendingDownloadModel;
+    if (!target || !this.downloading) return;
+    await cancelHubImport(target.slug);
+  }
+
+  async closeDownloadModal(): Promise<void> {
+    if (this.downloading) {
+      this.closeAfterCancel = true;
+      await this.cancelHubDownload();
+      return;
+    }
+    this.closeAfterCancel = false;
+    this.downloadCancelled = false;
     this.pendingDownloadModel = null;
     this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
@@ -406,6 +424,7 @@ export class StudioState {
     this.downloading = true;
     this.downloadError = null;
     this.downloadSuccess = false;
+    this.downloadCancelled = false;
     this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
 
@@ -417,6 +436,8 @@ export class StudioState {
           this.downloadError = ev.reason;
         } else if (ev.event === "completed") {
           this.downloadSuccess = true;
+        } else if (ev.event === "cancelled") {
+          this.downloadCancelled = true;
         }
       });
       this.downloadSuccess = true;
@@ -428,9 +449,14 @@ export class StudioState {
         this.selectedModel = updated;
       }
     } catch (err: unknown) {
-      this.downloadError = err instanceof Error ? err.message : String(err);
+      if (!this.downloadCancelled) {
+        this.downloadError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
       this.downloading = false;
+      if (this.closeAfterCancel) {
+        await this.closeDownloadModal();
+      }
     }
   }
 

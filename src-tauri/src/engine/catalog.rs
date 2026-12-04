@@ -69,7 +69,14 @@ pub enum ImportProgressEvent {
         slug: String,
         reason: String,
     },
+    /// The person stopped the download; what was downloaded is kept for the next attempt.
+    Cancelled {
+        slug: String,
+    },
 }
+
+/// What a cancelled import returns: a stop the person asked for, not a failure.
+pub const IMPORT_CANCELLED: &str = "Download stopped.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,6 +336,10 @@ struct ImportState {
     shutting_down: bool,
     next_id: u64,
     running: HashMap<u64, Child>,
+    /// The model each running import downloads, so the person can stop it by name.
+    slugs: HashMap<u64, String>,
+    /// Imports the person stopped: their exit is a cancellation, not a failure.
+    cancelled: std::collections::HashSet<u64>,
 }
 
 /// Tracks active `neurobrix import` subprocesses so application exit terminates
@@ -343,6 +354,51 @@ impl ImportManager {
         Self::default()
     }
 
+    /// Stop the running import of `slug` (the person pressed Cancel): its process tree is
+    /// terminated and the import is marked cancelled. The engine keeps what it downloaded
+    /// (`<name>.nbx.part`), so the next download of the model resumes from there.
+    /// Returns false when no import of `slug` is running.
+    pub fn cancel(&self, slug: &str) -> bool {
+        let mut guard = self.state.lock().expect("import manager lock");
+        let Some(id) = guard
+            .slugs
+            .iter()
+            .find_map(|(id, s)| (s == slug).then_some(*id))
+        else {
+            return false;
+        };
+        guard.cancelled.insert(id);
+        match guard.running.get_mut(&id) {
+            Some(child) => {
+                kill_import_tree(child);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Hold a started import under its model name; refused (the child handed back) once the
+    /// application is shutting down.
+    fn track(&self, slug: &str, child: Child) -> Result<u64, Child> {
+        let mut guard = self.state.lock().expect("import manager lock");
+        if guard.shutting_down {
+            return Err(child);
+        }
+        let id = guard.next_id;
+        guard.next_id += 1;
+        guard.running.insert(id, child);
+        guard.slugs.insert(id, slug.to_owned());
+        Ok(id)
+    }
+
+    /// Release an import once its output has ended: the child to reap (None when shutdown
+    /// already reaped it) and whether the person cancelled it.
+    fn take(&self, id: u64) -> (Option<Child>, bool) {
+        let mut guard = self.state.lock().expect("import manager lock");
+        guard.slugs.remove(&id);
+        (guard.running.remove(&id), guard.cancelled.remove(&id))
+    }
+
     pub fn stop_all(&self) {
         let children: Vec<Child> = {
             let mut guard = self.state.lock().expect("import manager lock");
@@ -350,7 +406,7 @@ impl ImportManager {
             guard.running.drain().map(|(_, child)| child).collect()
         };
         for mut child in children {
-            let _ = child.kill();
+            kill_import_tree(&mut child);
             let _ = child.wait();
         }
     }
@@ -414,18 +470,13 @@ impl ImportManager {
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
-        let import_id = {
-            let mut guard = self.state.lock().expect("import manager lock");
-            if guard.shutting_down {
-                drop(guard);
+        let import_id = match self.track(trimmed, child) {
+            Ok(id) => id,
+            Err(mut child) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("Application is shutting down.".into());
             }
-            let id = guard.next_id;
-            guard.next_id += 1;
-            guard.running.insert(id, child);
-            id
         };
 
         let out_ch = on_event.clone();
@@ -464,10 +515,7 @@ impl ImportManager {
         let _ = out_handle.join();
         let stderr_tail = err_handle.join().unwrap_or_default();
 
-        let child_opt = {
-            let mut guard = self.state.lock().expect("import manager lock");
-            guard.running.remove(&import_id)
-        };
+        let (child_opt, cancelled) = self.take(import_id);
 
         let Some(mut child) = child_opt else {
             let reason = "Model import was cancelled during application shutdown.".to_owned();
@@ -482,6 +530,12 @@ impl ImportManager {
             .wait()
             .map_err(|e| format!("Failed waiting for import: {e}"))?;
 
+        if cancelled {
+            let _ = on_event.send(ImportProgressEvent::Cancelled {
+                slug: trimmed.to_owned(),
+            });
+            return Err(IMPORT_CANCELLED.to_owned());
+        }
         if status.success() {
             let _ = on_event.send(ImportProgressEvent::Completed {
                 slug: trimmed.to_owned(),
@@ -506,6 +560,22 @@ impl ImportManager {
             Err(reason)
         }
     }
+}
+
+/// Terminate an import and everything it started. On Windows the `neurobrix.exe` launcher
+/// runs Python as its own child, so the tree is ended with `taskkill /T`; elsewhere the
+/// console script is the Python process itself. The child is reaped by its owner.
+fn kill_import_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let _ = hidden_command("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 impl Drop for ImportManager {
@@ -733,6 +803,45 @@ mod tests {
         assert!(!is_conversational_category("IMAGE"));
         assert!(!is_conversational_category("VIDEO"));
         assert!(!is_conversational_category("UPSCALER"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_stops_the_named_import_and_marks_it_cancelled() {
+        let manager = ImportManager::new();
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let id = manager
+            .track("Tongyi-MAI/Z-Image-Turbo", child)
+            .expect("tracked");
+        assert!(
+            !manager.cancel("Other/Model"),
+            "no import of that model is running"
+        );
+        assert!(manager.cancel("Tongyi-MAI/Z-Image-Turbo"));
+        let (child, cancelled) = manager.take(id);
+        assert!(cancelled, "a stopped import is reported as cancelled");
+        let status = child
+            .expect("still tracked until reaped")
+            .wait()
+            .expect("reaped");
+        assert!(!status.success());
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive, "the cancelled import (PID {pid}) is still running");
+        assert!(
+            !manager.cancel("Tongyi-MAI/Z-Image-Turbo"),
+            "nothing left to cancel"
+        );
     }
 
     #[cfg(unix)]

@@ -63,6 +63,9 @@ export const es: Messages = {
     downloading: "Descargando desde el Hub…",
     completed: "Modelo descargado y listo.",
     failed: "Error en la descarga",
+    stopped:
+      "Descarga detenida. Lo ya descargado se conserva: al volver a descargar este modelo, la descarga continúa desde ahí.",
+    resumeDownload: "Reanudar la descarga",
   },
   slowPlanModal: {
     title: "Plan de ejecución lento",
