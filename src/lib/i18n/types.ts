@@ -82,6 +82,8 @@ export interface Messages {
     downloading: string;
     completed: string;
     failed: string;
+    stopped: string;
+    resumeDownload: string;
   };
   slowPlanModal: {
     title: string;

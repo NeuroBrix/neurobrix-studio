@@ -63,6 +63,9 @@ export const fr: Messages = {
     downloading: "Téléchargement depuis le Hub…",
     completed: "Modèle téléchargé et prêt.",
     failed: "Échec du téléchargement",
+    stopped:
+      "Téléchargement arrêté. Ce qui a déjà été téléchargé est conservé : relancer le téléchargement de ce modèle reprend à partir de là.",
+    resumeDownload: "Reprendre le téléchargement",
   },
   slowPlanModal: {
     title: "Plan d'exécution lent",

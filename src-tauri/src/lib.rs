@@ -88,6 +88,12 @@ async fn catalog_import_model(
     .map_err(|e| format!("Import task join error: {e}"))?
 }
 
+/// Stop the running download of `slug` (Cancel in the download dialog). False when none runs.
+#[tauri::command]
+fn catalog_cancel_import(slug: String, manager: State<'_, Arc<ImportManager>>) -> bool {
+    manager.cancel(slug.trim())
+}
+
 #[tauri::command]
 async fn engine_check_release(current_version: Option<String>) -> ReleaseCheck {
     engine::catalog::check_latest_release(current_version).await
@@ -426,6 +432,7 @@ pub fn run() {
             serve_stop,
             catalog_fetch,
             catalog_import_model,
+            catalog_cancel_import,
             engine_check_release,
             engine_upgrade,
             inference_chat_stream,

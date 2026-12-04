@@ -23,7 +23,6 @@
           type="button"
           class="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
           onclick={() => studio.closeDownloadModal()}
-          disabled={studio.downloading}
           aria-label={i18n.t.hubModal.cancel}
         >
           <X class="size-4" />
@@ -68,6 +67,15 @@
         </p>
       {/if}
 
+      {#if studio.downloadCancelled}
+        <p
+          role="status"
+          class="mt-3 rounded-md border bg-muted/40 p-2.5 text-xs text-muted-foreground"
+        >
+          {i18n.t.hubModal.stopped}
+        </p>
+      {/if}
+
       {#if studio.downloadSuccess}
         <p
           role="status"
@@ -81,8 +89,8 @@
         <button
           type="button"
           class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted disabled:opacity-40"
-          onclick={() => studio.closeDownloadModal()}
-          disabled={studio.downloading}
+          onclick={() =>
+            studio.downloading ? studio.cancelHubDownload() : studio.closeDownloadModal()}
         >
           {i18n.t.hubModal.cancel}
         </button>
@@ -94,7 +102,11 @@
             disabled={studio.downloading}
           >
             <CloudDownload class="size-4" />
-            {studio.downloading ? i18n.t.hubModal.downloading : i18n.t.hubModal.confirmDownload}
+            {studio.downloading
+              ? i18n.t.hubModal.downloading
+              : studio.downloadCancelled
+                ? i18n.t.hubModal.resumeDownload
+                : i18n.t.hubModal.confirmDownload}
           </button>
         {/if}
       </div>

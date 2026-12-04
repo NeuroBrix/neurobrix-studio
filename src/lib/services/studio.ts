@@ -266,7 +266,8 @@ export type ImportProgressEvent =
   | { event: "started"; slug: string }
   | { event: "log"; line: string; replace?: boolean; stream?: "stdout" | "stderr" }
   | { event: "completed"; slug: string }
-  | { event: "failed"; slug: string; reason: string };
+  | { event: "failed"; slug: string; reason: string }
+  | { event: "cancelled"; slug: string };
 
 export type NibuxStreamEvent =
   | { event: "started"; task_id: string }
@@ -373,6 +374,12 @@ export async function importHubModel(
   const channel = new Channel<ImportProgressEvent>();
   channel.onmessage = onProgress;
   await invoke("catalog_import_model", { slug, acceptLicense, onEvent: channel });
+}
+
+/** Stop the running download of `slug`; false when none runs. The engine keeps what it downloaded. */
+export async function cancelHubImport(slug: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("catalog_cancel_import", { slug });
 }
 
 export async function getServeStatus(port: number): Promise<ServeStatus> {
