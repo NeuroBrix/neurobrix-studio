@@ -889,14 +889,20 @@ export class StudioState {
           // keeps its new path and clears the record): take both over so a
           // later save from Settings cannot write the old values back.
           const persisted = await loadSettings();
+          // ...and how the install ended (done or failed), which the native side records too
+          const outcome = persisted.engineInstallOutcome ?? null;
+          const known = this.settings.engineInstallOutcome ?? null;
           if (
             persisted.engineExecutablePath !== this.settings.engineExecutablePath ||
-            persisted.engineSetupCompletedAt !== this.settings.engineSetupCompletedAt
+            persisted.engineSetupCompletedAt !== this.settings.engineSetupCompletedAt ||
+            outcome?.finishedAt !== known?.finishedAt ||
+            outcome?.state !== known?.state
           ) {
             this.settings = {
               ...this.settings,
               engineExecutablePath: persisted.engineExecutablePath,
               engineSetupCompletedAt: persisted.engineSetupCompletedAt,
+              engineInstallOutcome: outcome,
             };
           }
         }

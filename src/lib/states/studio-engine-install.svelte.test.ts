@@ -80,6 +80,28 @@ describe("StudioStore engine install", () => {
     expect(studio.settings.engineSetupCompletedAt).toBeNull();
     expect(studio.settings.servePort).toBe(9001);
   });
+
+  test("the recorded end of the install is taken over, so a later Settings save keeps it", async () => {
+    const ended = {
+      state: "failed",
+      message: "No Python can run the engine.",
+      finishedAt: 1796300000,
+    };
+    studio.settings = { ...DEFAULT_SETTINGS, engineInstallOutcome: null };
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_upgrade") {
+        return { success: false, message: ended.message };
+      }
+      if (command === "settings_load") {
+        return { ...DEFAULT_SETTINGS, engineInstallOutcome: ended };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await studio.runEngineUpgrade();
+
+    expect(studio.settings.engineInstallOutcome).toEqual(ended);
+  });
 });
 
 describe("StudioStore start-up engine maintenance", () => {

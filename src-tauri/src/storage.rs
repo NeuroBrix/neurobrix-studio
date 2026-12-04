@@ -47,6 +47,10 @@ pub struct StudioSettings {
     /// none when it has not run or failed.
     #[serde(default)]
     pub engine_setup_completed_at: Option<u64>,
+    /// How Studio's last engine install or update ended (done or failed, its message, when);
+    /// none before the first one.
+    #[serde(default)]
+    pub engine_install_outcome: Option<EngineInstallOutcome>,
     /// Bind host for `neurobrix serve --http` (`--http-host`)
     #[serde(default = "default_serve_host")]
     pub serve_host: String,
@@ -111,6 +115,7 @@ impl Default for StudioSettings {
             theme: default_theme(),
             engine_executable_path: String::new(),
             engine_setup_completed_at: None,
+            engine_install_outcome: None,
             serve_host: default_serve_host(),
             serve_port: 8765,
             backend: "auto".into(),
@@ -431,6 +436,40 @@ pub fn write_project_instructions(
     fs::write(root.join("nibux.md"), markdown).map_err(|e| format!("Could not save nibux.md: {e}"))
 }
 
+/// The end of an engine install or update, as Studio stored it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineInstallOutcome {
+    /// "done" or "failed"
+    pub state: String,
+    pub message: String,
+    /// unix seconds
+    pub finished_at: u64,
+}
+
+impl StudioSettings {
+    /// Records how an engine install or update ended: the outcome always; the engine path when
+    /// one was made; the setup time only when its setup finished.
+    pub fn record_engine_install(
+        &mut self,
+        success: bool,
+        message: &str,
+        engine_path: Option<&str>,
+        setup_completed: bool,
+        now: u64,
+    ) {
+        if let Some(path) = engine_path {
+            self.engine_executable_path = path.to_string();
+        }
+        self.engine_setup_completed_at = setup_completed.then_some(now);
+        self.engine_install_outcome = Some(EngineInstallOutcome {
+            state: if success { "done" } else { "failed" }.into(),
+            message: message.to_string(),
+            finished_at: now,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +480,30 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         std::env::temp_dir().join(format!("nbx_studio_{label}_{nanos}"))
+    }
+
+    #[test]
+    fn a_failed_engine_install_is_recorded_with_its_message_and_end_time() {
+        let mut settings = StudioSettings::default();
+        settings.record_engine_install(false, "No Python can run the engine.", None, false, 42);
+        assert_eq!(settings.engine_executable_path, "");
+        assert_eq!(settings.engine_setup_completed_at, None);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            json["engineInstallOutcome"],
+            serde_json::json!({"state": "failed", "message": "No Python can run the engine.", "finishedAt": 42})
+        );
+    }
+
+    #[test]
+    fn a_finished_engine_install_is_recorded_with_its_path_and_setup_time() {
+        let mut settings = StudioSettings::default();
+        settings.record_engine_install(true, "Installed.", Some("/env/bin/neurobrix"), true, 7);
+        assert_eq!(settings.engine_executable_path, "/env/bin/neurobrix");
+        assert_eq!(settings.engine_setup_completed_at, Some(7));
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["engineInstallOutcome"]["state"], "done");
+        assert_eq!(json["engineInstallOutcome"]["finishedAt"], 7);
     }
 
     #[test]

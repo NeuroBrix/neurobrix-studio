@@ -130,16 +130,19 @@ async fn engine_upgrade(
     match executed {
         Ok(executed) => {
             let mut settings = storage::load_settings(&data_dir);
-            if let Some(path) = &executed.new_engine_path {
-                settings.engine_executable_path = path.to_string_lossy().into_owned();
-            }
-            // whether the engine's own setup finished after this install or update (none recorded when it failed)
-            settings.engine_setup_completed_at = executed.setup_completed.then(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0)
-            });
+            // how it ended, failure included: the path when one was made, the setup time only
+            // when its setup finished, and the outcome (done or failed, its message, when)
+            let path = executed
+                .new_engine_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            settings.record_engine_install(
+                executed.outcome.success,
+                &executed.outcome.message,
+                path.as_deref(),
+                executed.setup_completed,
+                unix_now(),
+            );
             if let Err(err) = storage::save_settings(&data_dir, &settings) {
                 return UpgradeOutcome {
                     success: false,
@@ -151,13 +154,29 @@ async fn engine_upgrade(
             }
             executed.outcome
         }
-        Err(e) => UpgradeOutcome {
-            success: false,
-            message: "Upgrade task failed to complete.".into(),
-            diagnostics: Some(e.to_string()),
-            full_log: None,
-        },
+        Err(e) => {
+            const MESSAGE: &str = "Upgrade task failed to complete.";
+            let mut settings = storage::load_settings(&data_dir);
+            settings.record_engine_install(false, MESSAGE, None, false, unix_now());
+            // the task's own failure is returned below; a settings write failure is said too
+            let saved = storage::save_settings(&data_dir, &settings).err();
+            UpgradeOutcome {
+                success: false,
+                message: MESSAGE.into(),
+                diagnostics: Some(match saved {
+                    Some(err) => format!("{e} (and the outcome could not be saved: {err})"),
+                    None => e.to_string(),
+                }),
+                full_log: None,
+            }
+        }
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[tauri::command]
