@@ -9,6 +9,14 @@ export const es: Messages = {
     skipToContent: "Ir al contenido principal",
   },
   workspace: {
+    outdatedModel:
+      "Este modelo se descargó en un formato de contenedor anterior, que este motor ya no ejecuta. Actualízalo para usarlo:",
+    updateModel: "Actualizar este modelo",
+    engineOutdated:
+      "Este modelo está en un formato de contenedor más reciente que el que ejecuta este motor. Actualice el motor para usarlo:",
+    updateEngine: "Actualizar el motor",
+    containerVersionRefused:
+      "Studio no pudo leer una versión de contenedor, así que no inicia este modelo:",
     chatTab: "Chat",
     codeTab: "Código",
     modelButton: "Modelo",

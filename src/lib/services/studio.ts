@@ -117,7 +117,16 @@ export interface CatalogModel {
   fileSizeBytes: number | null;
   installed: boolean;
   conversational: boolean;
+  /** The installed container is outside the versions the engine runs, and the update that fixes it;
+   * absent or null: serve it (inside the range, or an engine that does not publish its range). */
+  containerFit?: ContainerFit | null;
 }
+
+/** Where an installed container stands against the engine's supported range (`info --json`). */
+export type ContainerFit =
+  | { kind: "modelOlder"; local: string; min: string }
+  | { kind: "engineOlder"; local: string; max: string }
+  | { kind: "refused"; reason: string };
 
 export interface FamilyGroup {
   id: string;
@@ -380,11 +389,12 @@ export async function importHubModel(
   slug: string,
   acceptLicense: boolean,
   onProgress: (ev: ImportProgressEvent) => void,
+  force = false,
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native Tauri runtime required to import models.");
   const channel = new Channel<ImportProgressEvent>();
   channel.onmessage = onProgress;
-  await invoke("catalog_import_model", { slug, acceptLicense, onEvent: channel });
+  await invoke("catalog_import_model", { slug, acceptLicense, force, onEvent: channel });
 }
 
 /** Stop the running download of `slug`; false when none runs. The engine keeps what it downloaded. */
@@ -392,6 +402,9 @@ export async function cancelHubImport(slug: string): Promise<boolean> {
   if (!isTauri()) return false;
   return invoke<boolean>("catalog_cancel_import", { slug });
 }
+
+/** The engine's named refusal of a container in a format it no longer runs (`serve`, `run`). */
+export const OUTDATED_CONTAINER_REFUSAL = "NBX CONTAINER VERSION:";
 
 export async function getServeStatus(port: number): Promise<ServeStatus> {
   if (!isTauri()) return { state: "stopped", port };

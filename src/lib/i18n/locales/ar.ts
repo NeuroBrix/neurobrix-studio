@@ -9,6 +9,12 @@ export const ar: Messages = {
     skipToContent: "الانتقال إلى المحتوى",
   },
   workspace: {
+    outdatedModel:
+      "تم تنزيل هذا النموذج بتنسيق حاوية أقدم لم يعد هذا المحرك يشغّله. حدّثه لاستخدامه:",
+    updateModel: "تحديث هذا النموذج",
+    engineOutdated: "هذا النموذج بتنسيق حاوية أحدث مما يشغّله هذا المحرك. حدّث المحرك لاستخدامه:",
+    updateEngine: "تحديث المحرك",
+    containerVersionRefused: "تعذّر على Studio قراءة إصدار الحاوية، لذا لن يشغّل هذا النموذج:",
     chatTab: "محادثة",
     codeTab: "برمجة",
     modelButton: "النموذج",

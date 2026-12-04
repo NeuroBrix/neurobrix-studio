@@ -30,6 +30,11 @@ export interface Messages {
     skipToContent: string;
   };
   workspace: {
+    outdatedModel: string;
+    updateModel: string;
+    engineOutdated: string;
+    updateEngine: string;
+    containerVersionRefused: string;
     chatTab: string;
     codeTab: string;
     modelButton: string;

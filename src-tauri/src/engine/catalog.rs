@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
+use super::container_range::{self, ContainerFit};
 use super::discovery::EXECUTABLE_NAME;
 use super::installer;
 use super::process::{hidden_command, locate_executable, ProcessRunner, SystemProcessRunner};
@@ -31,6 +32,10 @@ pub struct CatalogModel {
     pub file_size_bytes: Option<u64>,
     pub installed: bool,
     pub conversational: bool,
+    /// The installed container is outside the versions the engine runs: Studio offers the
+    /// update that fixes it (the model's or the engine's) instead of serving it.
+    #[serde(default)]
+    pub container_fit: Option<ContainerFit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +139,34 @@ struct HubModelMetadata {
     family: Option<String>,
 }
 
+/// The container version recorded in an installed model's manifest: `nbx_container_version`,
+/// else the legacy `nbx_version`. None when the manifest cannot be read.
+pub fn local_container_version(cache_dir: &std::path::Path, entry: &str) -> Option<String> {
+    let text = std::fs::read_to_string(cache_dir.join(entry).join("manifest.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
+    ["nbx_container_version", "nbx_version"]
+        .iter()
+        .find_map(|key| manifest.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+}
+
+/// `neurobrix list --json`: each installed model's name and its cache entry (folder).
+pub fn parse_local_entries(stdout: &str) -> HashMap<String, String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout) else {
+        return HashMap::new();
+    };
+    val.get("models")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?;
+            let entry = item.get("entry")?.as_str()?;
+            Some((name.to_owned(), entry.to_owned()))
+        })
+        .collect()
+}
+
 pub fn is_conversational_category(category: &str) -> bool {
     matches!(
         category.to_ascii_uppercase().as_str(),
@@ -149,24 +182,62 @@ fn parse_size(value: Option<&serde_json::Value>) -> Option<u64> {
     }
 }
 
-/// Query `neurobrix list --json` to discover locally cached `.nbx` containers.
-pub fn list_local_slugs(configured_path: Option<&std::path::Path>) -> HashSet<String> {
+/// What is installed (`neurobrix list --json`): the names, and for each one outside the
+/// container versions the engine runs (`info --json`), the update that fixes it. Each
+/// container version is read from the model's manifest in the engine's cache.
+#[derive(Default)]
+pub struct LocalModels {
+    pub slugs: HashSet<String>,
+    pub fits: HashMap<String, ContainerFit>,
+}
+
+impl LocalModels {
+    /// The fit of an installed model, looked up by hub slug, else by name.
+    fn fit_of(&self, slug: &str, name: &str) -> Option<ContainerFit> {
+        self.fits.get(slug).or_else(|| self.fits.get(name)).cloned()
+    }
+}
+
+pub fn read_local(configured_path: Option<&std::path::Path>) -> LocalModels {
     let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_path) else {
-        return HashSet::new();
+        return LocalModels::default();
     };
     let runner = SystemProcessRunner;
-    let Ok(outcome) = runner.run(
-        &executable,
-        &["list", "--json"],
-        &[],
-        Duration::from_secs(15),
-    ) else {
-        return HashSet::new();
+    let json = |args: &[&str]| {
+        runner
+            .run(&executable, args, &[], Duration::from_secs(15))
+            .ok()
+            .filter(|outcome| outcome.exit_code == Some(0))
+            .map(|outcome| outcome.stdout)
     };
-    if outcome.exit_code != Some(0) {
-        return HashSet::new();
+    let Some(list) = json(&["list", "--json"]) else {
+        return LocalModels::default();
+    };
+    let Some(record) =
+        json(&["info", "--json"]).and_then(|info| super::info::parse_info(&info).ok())
+    else {
+        return LocalModels {
+            slugs: parse_local_list_json(&list),
+            fits: HashMap::new(),
+        };
+    };
+    let range = container_range::parse_range(record.supported_container_versions.as_ref());
+    let fits = record
+        .cache
+        .map(|cache| {
+            parse_local_entries(&list)
+                .into_iter()
+                .filter_map(|(name, entry)| {
+                    let local = local_container_version(&cache, &entry);
+                    container_range::fit(local.as_deref(), &range).map(|fit| (name, fit))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    LocalModels {
+        slugs: parse_local_list_json(&list),
+        fits,
     }
-    parse_local_list_json(&outcome.stdout)
 }
 
 pub fn parse_local_list_json(stdout: &str) -> HashSet<String> {
@@ -194,10 +265,10 @@ pub fn parse_local_list_json(stdout: &str) -> HashSet<String> {
 
 /// Fetch the NeuroBrix Hub catalogue and merge it with locally cached models, grouped by family.
 pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> ModelCatalog {
-    let local_slugs =
-        tokio::task::spawn_blocking(move || list_local_slugs(configured_path.as_deref()))
-            .await
-            .unwrap_or_default();
+    let local = tokio::task::spawn_blocking(move || read_local(configured_path.as_deref()))
+        .await
+        .unwrap_or_default();
+    let local_slugs = &local.slugs;
 
     let client = match reqwest::Client::builder()
         .user_agent("neurobrix-studio/0.1")
@@ -206,7 +277,7 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
     {
         Ok(c) => c,
         Err(err) => {
-            return offline_catalog(local_slugs, format!("HTTP client error: {err}"));
+            return offline_catalog(&local, format!("HTTP client error: {err}"));
         }
     };
 
@@ -222,24 +293,21 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
                     Some(list) => list,
                     None => {
                         return offline_catalog(
-                            local_slugs,
+                            &local,
                             "Unexpected Hub catalogue JSON format.".into(),
                         );
                     }
                 }
             }
             Err(err) => {
-                return offline_catalog(
-                    local_slugs,
-                    format!("Failed to decode Hub response: {err}"),
-                );
+                return offline_catalog(&local, format!("Failed to decode Hub response: {err}"));
             }
         },
         Ok(resp) => {
-            return offline_catalog(local_slugs, format!("Hub returned HTTP {}.", resp.status()));
+            return offline_catalog(&local, format!("Hub returned HTTP {}.", resp.status()));
         }
         Err(err) => {
-            return offline_catalog(local_slugs, format!("Unable to reach NeuroBrix Hub: {err}"));
+            return offline_catalog(&local, format!("Unable to reach NeuroBrix Hub: {err}"));
         }
     };
 
@@ -257,6 +325,9 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
             .metadata
             .and_then(|m| m.family)
             .unwrap_or_else(|| category.to_ascii_lowercase());
+        let container_fit = installed
+            .then(|| local.fit_of(&raw.slug, &raw.name))
+            .flatten();
         seen_slugs.insert(raw.slug.clone());
 
         let model = CatalogModel {
@@ -270,12 +341,13 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
             license: raw.license,
             file_size_bytes: parse_size(raw.file_size.as_ref()),
             installed,
+            container_fit,
         };
         grouped.entry(category).or_default().push(model);
     }
 
     // Also include any local-only models not present in the Hub list.
-    for slug in &local_slugs {
+    for slug in local_slugs {
         if !seen_slugs.contains(slug) {
             grouped
                 .entry("LOCAL".to_owned())
@@ -291,6 +363,7 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
                     file_size_bytes: None,
                     installed: true,
                     conversational: true,
+                    container_fit: local.fit_of(slug, slug),
                 });
         }
     }
@@ -316,10 +389,13 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
     }
 }
 
-fn offline_catalog(local_slugs: HashSet<String>, warning: String) -> ModelCatalog {
-    let mut models: Vec<CatalogModel> = local_slugs
-        .into_iter()
+fn offline_catalog(local: &LocalModels, warning: String) -> ModelCatalog {
+    let mut models: Vec<CatalogModel> = local
+        .slugs
+        .iter()
+        .cloned()
         .map(|slug| CatalogModel {
+            container_fit: local.fit_of(&slug, &slug),
             name: slug.rsplit('/').next().unwrap_or(&slug).to_owned(),
             org: slug.split('/').next().unwrap_or("local").to_owned(),
             slug,
@@ -437,6 +513,7 @@ impl ImportManager {
         &self,
         slug: &str,
         accept_license: bool,
+        force: bool,
         configured_path: Option<&std::path::Path>,
         on_event: &Channel<ImportProgressEvent>,
     ) -> Result<(), String> {
@@ -472,16 +549,10 @@ impl ImportManager {
         });
 
         let mut cmd = hidden_command(&executable);
-        cmd.args([
-            "import",
-            "--registry",
-            HUB_REGISTRY_URL,
-            "--accept-license",
-            trimmed,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.args(import_args(trimmed, force))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
         let mut child = cmd
             .spawn()
@@ -599,6 +670,17 @@ fn kill_import_tree(child: &mut Child) {
             .status();
     }
     let _ = child.kill();
+}
+
+/// The `neurobrix import` arguments for `slug`; `force` replaces an installed container
+/// (the engine swaps the new one in only once it is extracted).
+fn import_args(slug: &str, force: bool) -> Vec<&str> {
+    let mut args = vec!["import", "--registry", HUB_REGISTRY_URL, "--accept-license"];
+    if force {
+        args.push("--force");
+    }
+    args.push(slug);
+    args
 }
 
 impl Drop for ImportManager {
@@ -733,6 +815,57 @@ pub fn install_or_upgrade_engine_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod container_version {
+        use super::super::*;
+        use std::path::PathBuf;
+
+        fn cache_with(entry: &str, manifest: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "studio-container-version-{}-{entry}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join(entry)).unwrap();
+            std::fs::write(dir.join(entry).join("manifest.json"), manifest).unwrap();
+            dir
+        }
+
+        #[test]
+        fn the_manifest_names_the_container_version_new_key_first() {
+            let cache = cache_with(
+                "legacy",
+                r#"{"nbx_version": "0.1", "neurotax_version": "5.0"}"#,
+            );
+            assert_eq!(
+                local_container_version(&cache, "legacy").as_deref(),
+                Some("0.1")
+            );
+            let cache = cache_with(
+                "current",
+                r#"{"nbx_version": "0.1", "nbx_container_version": "0.2"}"#,
+            );
+            assert_eq!(
+                local_container_version(&cache, "current").as_deref(),
+                Some("0.2")
+            );
+            assert_eq!(local_container_version(&cache, "absent"), None);
+        }
+
+        #[test]
+        fn the_engine_list_gives_each_model_its_cache_entry() {
+            let entries = parse_local_entries(
+                r#"{"schema":"neurobrix.list/2","engine":"0.7.10","models":[{"name":"TinyLlama/TinyLlama-1.1B-Chat-v1.0","entry":"TinyLlama-1.1B-Chat-v1.0"},{"name":"x/no-entry"}]}"#,
+            );
+            assert_eq!(
+                entries
+                    .get("TinyLlama/TinyLlama-1.1B-Chat-v1.0")
+                    .map(String::as_str),
+                Some("TinyLlama-1.1B-Chat-v1.0")
+            );
+            assert_eq!(entries.len(), 1);
+        }
+    }
     #[cfg(unix)]
     use std::process::Command;
 
@@ -881,6 +1014,31 @@ mod tests {
         assert!(
             !manager.cancel("Tongyi-MAI/Z-Image-Turbo"),
             "nothing left to cancel"
+        );
+    }
+
+    #[test]
+    fn import_arguments_replace_an_installed_container_only_when_asked() {
+        assert_eq!(
+            import_args("TinyLlama/TinyLlama-1.1B-Chat-v1.0", false),
+            vec![
+                "import",
+                "--registry",
+                HUB_REGISTRY_URL,
+                "--accept-license",
+                "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+            ]
+        );
+        assert_eq!(
+            import_args("TinyLlama/TinyLlama-1.1B-Chat-v1.0", true),
+            vec![
+                "import",
+                "--registry",
+                HUB_REGISTRY_URL,
+                "--accept-license",
+                "--force",
+                "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+            ]
         );
     }
 
