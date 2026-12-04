@@ -255,6 +255,28 @@ test("a download that starts while the dialog is open disables the confirmation 
   expect(calls.some((c) => c.command === "storage_clear")).toBe(false);
 });
 
+test.each([
+  ["Escape", () => userEvent.keyboard("{Escape}")],
+  ["Cancel", () => userEvent.click(document.querySelector("dialog button") as HTMLElement)],
+])(
+  "closing with %s after a download started gives the focus to the section, not the disabled opener",
+  async (_how, close) => {
+    const screen = await render(SettingsStorage);
+    await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+    const opener = screen
+      .getByRole("button", { name: "Clear store" })
+      .element() as HTMLButtonElement;
+    await userEvent.click(opener);
+    studio.downloading = true;
+    await expect.poll(() => opener.disabled).toBe(true);
+    await close();
+    await expect.poll(() => screen.container.querySelector("dialog")).toBeNull();
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(screen.getByTestId("storage-heading").element());
+  },
+);
+
 test("a failed clear keeps its error after the sizes are read again", async () => {
   clearMocks();
   mockIPC((command, args) => {

@@ -157,13 +157,17 @@
     confirming = part;
   }
 
-  /** Closes the dialog; the focus goes to `to`, else back to the button that opened it. */
+  /**
+   * Closes the dialog; the focus goes to `to`, else back to the button that opened it, unless
+   * that button is disabled now (a download or a load started meanwhile): then to the heading.
+   */
   function closeDialog(to: HTMLElement | null = null): void {
     const back = to ?? opener;
     opener = null;
     dialogEl?.close();
     confirming = null;
-    back?.focus();
+    const usable = back !== null && !(back instanceof HTMLButtonElement && back.disabled);
+    (usable ? back : headingEl)?.focus();
   }
 
   $effect(() => {
