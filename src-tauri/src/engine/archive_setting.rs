@@ -111,6 +111,19 @@ mod tests {
         assert!(!r.default);
     }
 
+    /// The record as engine PR #77 writes it: its schema and version keys beside the contract's.
+    #[test]
+    fn the_engines_own_record_is_read_with_its_schema_and_version_keys() {
+        let got = read(&outcome(
+            0,
+            r#"{"schema":"neurobrix.config/1","engine":"0.7.11","key":"keep_archive","value":false,"default":false}"#,
+            "",
+        ))
+        .expect("read");
+        assert!(!got.value);
+        assert!(!got.default);
+    }
+
     #[test]
     fn a_record_for_another_key_is_refused() {
         let err = read(&outcome(
