@@ -150,8 +150,11 @@ async fn catalog_import_model(
 
 /// Stop the running download of `slug` (Cancel in the download dialog). False when none runs.
 #[tauri::command]
-fn catalog_cancel_import(slug: String, manager: State<'_, Arc<ImportManager>>) -> bool {
-    manager.cancel(slug.trim())
+async fn catalog_cancel_import(
+    slug: String,
+    manager: State<'_, Arc<ImportManager>>,
+) -> Result<bool, String> {
+    engine::catalog::cancel_import(Arc::clone(manager.inner()), slug).await
 }
 
 #[tauri::command]

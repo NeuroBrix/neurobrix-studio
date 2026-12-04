@@ -436,6 +436,9 @@ struct ImportState {
     slugs: HashMap<u64, String>,
     /// Imports the person stopped: their exit is a cancellation, not a failure.
     cancelled: std::collections::HashSet<u64>,
+    /// Imports started but whose child is not held yet, by model, with whether Cancel was
+    /// pressed meanwhile: that cancel is applied the moment the child is held.
+    starting: HashMap<String, bool>,
 }
 
 /// Tracks active `neurobrix import` subprocesses so application exit terminates
@@ -453,9 +456,14 @@ impl ImportManager {
     /// Stop the running import of `slug` (the person pressed Cancel): its process tree is
     /// terminated and the import is marked cancelled. The engine keeps what it downloaded
     /// (`<name>.nbx.part`), so the next download of the model resumes from there.
-    /// Returns false when no import of `slug` is running.
+    /// An import still starting (no child held yet) keeps the cancel and is stopped as soon as
+    /// its child is held. Returns false when no import of `slug` is starting or running.
     pub fn cancel(&self, slug: &str) -> bool {
         let mut guard = self.state.lock().expect("import manager lock");
+        if let Some(asked) = guard.starting.get_mut(slug) {
+            *asked = true;
+            return true;
+        }
         let Some(id) = guard
             .slugs
             .iter()
@@ -473,15 +481,33 @@ impl ImportManager {
         }
     }
 
+    /// An import of `slug` is starting: a Cancel from now on is kept until its child is held.
+    fn begin(&self, slug: &str) {
+        let mut guard = self.state.lock().expect("import manager lock");
+        guard.starting.insert(slug.to_owned(), false);
+    }
+
+    /// The start of `slug` failed before its child was held: its pending cancel goes with it.
+    fn abandon(&self, slug: &str) {
+        let mut guard = self.state.lock().expect("import manager lock");
+        guard.starting.remove(slug);
+    }
+
     /// Hold a started import under its model name; refused (the child handed back) once the
     /// application is shutting down.
-    fn track(&self, slug: &str, child: Child) -> Result<u64, Child> {
+    /// A Cancel pressed while it was starting stops it here, at once.
+    fn track(&self, slug: &str, mut child: Child) -> Result<u64, Child> {
         let mut guard = self.state.lock().expect("import manager lock");
+        let asked = guard.starting.remove(slug).unwrap_or(false);
         if guard.shutting_down {
             return Err(child);
         }
         let id = guard.next_id;
         guard.next_id += 1;
+        if asked {
+            kill_import_tree(&mut child);
+            guard.cancelled.insert(id);
+        }
         guard.running.insert(id, child);
         guard.slugs.insert(id, slug.to_owned());
         Ok(id)
@@ -544,6 +570,7 @@ impl ImportManager {
             }
         }
 
+        self.begin(trimmed);
         let _ = on_event.send(ImportProgressEvent::Started {
             slug: trimmed.to_owned(),
         });
@@ -554,9 +581,13 @@ impl ImportManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start import: {e}"))?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                self.abandon(trimmed);
+                return Err(format!("Failed to start import: {e}"));
+            }
+        };
 
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
@@ -654,6 +685,17 @@ impl ImportManager {
             }
         }
     }
+}
+
+/// [`ImportManager::cancel`] off the calling thread: on Windows it waits for `taskkill`, and a
+/// command that waits must never hold the window's main thread.
+pub async fn cancel_import(
+    manager: std::sync::Arc<ImportManager>,
+    slug: String,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || manager.cancel(slug.trim()))
+        .await
+        .map_err(|e| format!("Cancel task join error: {e}"))
 }
 
 /// Terminate an import and everything it started. On Windows the `neurobrix.exe` launcher
@@ -976,6 +1018,59 @@ mod tests {
         assert_eq!(import_ending(true, false), ImportEnding::Completed);
         assert_eq!(import_ending(false, true), ImportEnding::Cancelled);
         assert_eq!(import_ending(false, false), ImportEnding::Failed);
+    }
+
+    /// A Cancel pressed while the import is starting (before its child is held) is kept and
+    /// applied the moment the child is held: the import is stopped and reported cancelled.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_pressed_while_the_import_starts_stops_it_once_it_is_held() {
+        let manager = ImportManager::new();
+        manager.begin("Tongyi-MAI/Z-Image-Turbo");
+        assert!(
+            manager.cancel("Tongyi-MAI/Z-Image-Turbo"),
+            "a starting import takes the cancel"
+        );
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let id = manager
+            .track("Tongyi-MAI/Z-Image-Turbo", child)
+            .expect("tracked");
+        let (child, cancelled) = manager.take(id);
+        assert!(cancelled, "the kept cancel marks the import cancelled");
+        let status = child.expect("held").wait().expect("reaped");
+        assert!(!status.success(), "the kept cancel stopped the child");
+        assert!(!manager.cancel("Tongyi-MAI/Z-Image-Turbo"), "nothing left");
+    }
+
+    #[test]
+    fn a_start_that_fails_leaves_no_cancel_behind_for_the_next_download() {
+        let manager = ImportManager::new();
+        manager.begin("Org/Model");
+        manager.abandon("Org/Model");
+        assert!(
+            !manager.cancel("Org/Model"),
+            "no import of that model is starting"
+        );
+    }
+
+    #[test]
+    fn the_cancel_command_runs_off_the_calling_thread_and_keeps_its_answer() {
+        let manager = std::sync::Arc::new(ImportManager::new());
+        assert_eq!(
+            tauri::async_runtime::block_on(cancel_import(manager.clone(), "Org/Model".into())),
+            Ok(false)
+        );
+        manager.begin("Org/Model");
+        assert_eq!(
+            tauri::async_runtime::block_on(cancel_import(manager, " Org/Model ".into())),
+            Ok(true)
+        );
     }
 
     #[cfg(unix)]

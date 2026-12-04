@@ -80,6 +80,42 @@ describe("Stopping a model download", () => {
     expect(studio.pendingDownloadModel).not.toBeNull();
   });
 
+  test("closing the dialog during a download that then fails keeps the dialog open with the error", async () => {
+    studio.openDownloadModal(BIG_MODEL);
+    let stop: (() => void) | null = null;
+    native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "catalog_import_model") {
+        const channel = args?.onEvent as {
+          onmessage: ((ev: ImportProgressEvent) => void) | null;
+        };
+        channel.onmessage?.({ event: "started", slug: BIG_MODEL.slug });
+        await new Promise<void>((resolve) => {
+          stop = resolve;
+        });
+        channel.onmessage?.({
+          event: "failed",
+          slug: BIG_MODEL.slug,
+          reason: "Model import failed (exit code: 1) — the disk is full",
+        });
+        throw new Error("Model import failed (exit code: 1) — the disk is full");
+      }
+      if (command === "catalog_cancel_import") {
+        stop?.();
+        return true;
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+    const download = studio.confirmHubDownload();
+    await vi.waitFor(() => expect(studio.downloading).toBe(true));
+
+    await studio.closeDownloadModal();
+    await download;
+
+    expect(studio.downloading).toBe(false);
+    expect(studio.pendingDownloadModel?.slug).toBe(BIG_MODEL.slug);
+    expect(studio.downloadError).toContain("the disk is full");
+  });
+
   test("closing the dialog during a download stops it and closes", async () => {
     studio.openDownloadModal(BIG_MODEL);
     const seen = runningDownload();
