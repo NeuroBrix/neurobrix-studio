@@ -17,37 +17,21 @@
   import { studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
-  let cancelStartBtn = $state<HTMLButtonElement | null>(null);
-  let confirmStartBtn = $state<HTMLButtonElement | null>(null);
-  let previousFocusBeforeConfirm: HTMLElement | null = null;
-
+  // seconds shown while a model loads (the engine reports no load progress of its own)
+  let now = $state(Date.now());
   $effect(() => {
-    if (studio.pendingStartConfirm && cancelStartBtn) {
-      if (!previousFocusBeforeConfirm && document.activeElement instanceof HTMLElement) {
-        previousFocusBeforeConfirm = document.activeElement;
-      }
-      cancelStartBtn.focus();
-    } else if (!studio.pendingStartConfirm && previousFocusBeforeConfirm) {
-      const target = previousFocusBeforeConfirm;
-      previousFocusBeforeConfirm = null;
-      target.focus();
-    }
+    if (studio.modelLoadStartedAt === null) return;
+    const timer = setInterval(() => {
+      now = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
   });
-
-  function formatModelSize(bytes: number | null): string {
-    if (!bytes || bytes <= 0) return "size unknown";
-    const gb = bytes / (1024 * 1024 * 1024);
-    if (gb >= 1) return `${gb.toFixed(1)} GB`;
-    const mb = bytes / (1024 * 1024);
-    return `${mb.toFixed(0)} MB`;
-  }
-
-  function handleCancelStart(): void {
-    const restored = studio.cancelPendingStart();
-    if (restored && !promptDraft.trim()) {
-      promptDraft = restored;
-    }
-  }
+  const model = $derived(studio.modelState);
+  const loadSeconds = $derived(
+    studio.modelLoadStartedAt === null
+      ? 0
+      : Math.max(0, Math.round((now - studio.modelLoadStartedAt) / 1000)),
+  );
 
   function handleCancelSlowPlan(): void {
     const restored = studio.cancelSlowPlanConsent();
@@ -139,43 +123,50 @@
     <div class="flex flex-wrap items-center gap-2.5">
       <ModelPicker />
 
-      <!-- Serve lifecycle badge -->
-      {#if studio.serveStarting}
-        <span
-          class="rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-300"
+      <!-- Model control: the selected model's state, and Load / Unload -->
+      <span
+        role="status"
+        data-testid="model-state"
+        class="rounded-full px-2.5 py-1 text-xs font-medium {model.state === 'ready'
+          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+          : model.state === 'loading'
+            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            : model.state === 'error'
+              ? 'bg-destructive/15 text-destructive'
+              : 'bg-muted text-muted-foreground'}"
+      >
+        {#if model.state === "loading"}
+          {i18n.t.workspace.modelLoading}… {loadSeconds} s
+        {:else if model.state === "ready"}
+          {studio.serveStatus.state === "running_external"
+            ? `${i18n.t.workspace.engineExternal} :${studio.serveStatus.port}`
+            : i18n.t.workspace.modelReady}
+        {:else if model.state === "error"}
+          {i18n.t.workspace.modelError}: {model.reason}
+        {:else}
+          {i18n.t.workspace.modelUnloaded}
+          {#if model.loaded}
+            · {i18n.t.workspace.modelLoadedOther} {model.loaded}
+          {/if}
+        {/if}
+      </span>
+      {#if model.state === "ready" && studio.serveStatus.state === "running_owned"}
+        <button
+          type="button"
+          onclick={() => studio.unloadModel()}
+          class="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted"
         >
-          {i18n.t.workspace.startingEngine}
-        </span>
-      {:else if studio.serveStatus.state === "running_owned"}
-        <span
-          class="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+          {i18n.t.workspace.unload}
+        </button>
+      {:else if model.state !== "ready"}
+        <button
+          type="button"
+          onclick={() => studio.loadSelectedModel()}
+          disabled={model.state === "loading" || !studio.selectedModel?.installed}
+          class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
         >
-          <span>{i18n.t.workspace.engineRunning} :{studio.serveStatus.port}</span>
-          <button
-            type="button"
-            onclick={() => studio.stopDaemon()}
-            class="underline hover:opacity-80"
-          >
-            {i18n.t.workspace.stopEngine}
-          </button>
-        </span>
-      {:else if studio.serveStatus.state === "running_external"}
-        <span
-          class="rounded-full bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-700 dark:text-sky-300"
-        >
-          {i18n.t.workspace.engineExternal}
-          :{studio.serveStatus.port}
-        </span>
-      {:else if studio.serveStatus.state === "failed"}
-        <span
-          class="rounded-full bg-destructive/15 px-2.5 py-1 text-xs font-medium text-destructive"
-        >
-          {studio.serveStatus.reason}
-        </span>
-      {:else}
-        <span class="rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-          {i18n.t.workspace.engineStopped}
-        </span>
+          {i18n.t.workspace.load}
+        </button>
       {/if}
 
       <!-- Project selector -->
@@ -427,6 +418,29 @@
     {/if}
   </div>
 
+  {#if studio.modelLoadLine}
+    {@const line = studio.modelLoadLine}
+    <p
+      role="status"
+      data-testid="model-load-line"
+      class="flex items-center gap-2 px-1 text-xs {line.phase === 'error'
+        ? 'text-destructive'
+        : 'text-muted-foreground'}"
+    >
+      {#if line.phase === "loading"}
+        {#if line.replaced}
+          {i18n.t.workspace.unloadingLine} {line.replaced} ·
+        {/if}
+        {i18n.t.workspace.loadingLine} {line.model}… {loadSeconds} s
+      {:else if line.phase === "ready"}
+        {line.model}
+        — {i18n.t.workspace.modelReady}
+      {:else}
+        {`${line.model} — ${i18n.t.workspace.modelError}${line.reason ? `: ${line.reason}` : ""}`}
+      {/if}
+    </p>
+  {/if}
+
   {#if studio.inferenceError}
     <p
       role="alert"
@@ -490,64 +504,6 @@
     {/if}
   </form>
 
-  {#if studio.pendingStartConfirm}
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="confirm-start-title"
-      tabindex="-1"
-      onkeydown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          handleCancelStart();
-        } else if (e.key === "Tab" && cancelStartBtn && confirmStartBtn) {
-          if (e.shiftKey && document.activeElement === cancelStartBtn) {
-            e.preventDefault();
-            confirmStartBtn.focus();
-          } else if (!e.shiftKey && document.activeElement === confirmStartBtn) {
-            e.preventDefault();
-            cancelStartBtn.focus();
-          }
-        }
-      }}
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    >
-      <div class="w-full max-w-md rounded-xl border bg-background p-5 shadow-lg">
-        <h3 id="confirm-start-title" class="text-base font-semibold">
-          Start model before sending?
-        </h3>
-        <p class="mt-2 text-sm text-muted-foreground">
-          {#if studio.serveStatus.state === "running_owned"}
-            Currently serving <strong class="text-foreground">{studio.serveStatus.model}</strong>.
-            Switching to
-          {:else}
-            The engine is currently idle. Starting
-          {/if}
-          <strong class="text-foreground">{studio.pendingStartConfirm.model.name}</strong>
-          ({formatModelSize(studio.pendingStartConfirm.model.fileSizeBytes)}) will load it into
-          memory before sending your prompt.
-        </p>
-        <div class="mt-5 flex justify-end gap-2">
-          <button
-            bind:this={cancelStartBtn}
-            type="button"
-            onclick={handleCancelStart}
-            class="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted"
-          >
-            Cancel
-          </button>
-          <button
-            bind:this={confirmStartBtn}
-            type="button"
-            onclick={() => void studio.confirmPendingStart()}
-            class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
-          >
-            Start &amp; send
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
   <SlowPlanConsentModal
     payload={studio.pendingSlowPlanConsent?.payload ?? null}
     oncancel={handleCancelSlowPlan}
