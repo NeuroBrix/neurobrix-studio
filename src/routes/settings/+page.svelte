@@ -13,6 +13,7 @@
   import { onMount, tick } from "svelte";
   import AppInformation from "#lib/components/app-information.svelte";
   import EngineStatus from "#lib/components/engine-status.svelte";
+  import SettingsStorage from "#lib/components/settings-storage.svelte";
   import { i18n, LOCALE_LABELS, SUPPORTED_LOCALES } from "#lib/i18n/index.svelte.js";
   import {
     type DetectedGpu,
@@ -200,6 +201,9 @@
     </select>
   </label>
 </section>
+
+<!-- Storage: the store and the cache, each cleared on its own -->
+<SettingsStorage />
 
 <!-- Engine status & automatic release update check -->
 <section class="max-w-3xl space-y-4 rounded-xl border bg-background p-5">

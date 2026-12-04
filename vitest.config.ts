@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 
@@ -25,7 +26,8 @@ export default defineConfig({
         },
       },
       {
-        plugins: [svelte({ configFile: false })],
+        // tailwind: the app stylesheet for the screenshot tests that import it
+        plugins: [svelte({ configFile: false }), tailwindcss()],
         optimizeDeps: {
           include: ["@tauri-apps/api/core", "@tauri-apps/api/mocks", "valibot"],
         },

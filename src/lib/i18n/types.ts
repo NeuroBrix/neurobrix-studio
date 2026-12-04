@@ -227,4 +227,22 @@ export interface Messages {
     cancelSignIn: string;
     signedInAs: string;
   };
+  storage: {
+    title: string;
+    description: string;
+    storeLabel: string;
+    cacheLabel: string;
+    storeDetail: string;
+    cacheDetail: string;
+    empty: string;
+    clearStore: string;
+    clearCache: string;
+    confirmStore: string;
+    confirmCache: string;
+    cancel: string;
+    freed: string;
+    blockedServing: string;
+    blockedDownloading: string;
+    reading: string;
+  };
 }

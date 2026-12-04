@@ -216,4 +216,28 @@ export const fr: Messages = {
     cancelSignIn: "Annuler",
     signedInAs: "Connecté",
   },
+  storage: {
+    title: "Stockage",
+    description:
+      "Les modèles occupent de la place à deux endroits : le dépôt garde les archives téléchargées, le cache garde les modèles installés.",
+    storeLabel: "Dépôt (archives téléchargées)",
+    cacheLabel: "Cache (modèles installés)",
+    storeDetail:
+      "{archives} archives, {partials} téléchargements inachevés et {unverified} corrompus",
+    cacheDetail: "{models} modèles installés",
+    empty: "Vide",
+    clearStore: "Vider le dépôt",
+    clearCache: "Vider le cache",
+    confirmStore:
+      "Supprimer les {count} archives téléchargées (téléchargements inachevés et corrompus compris) et libérer {size} ? Ces modèles devront être téléchargés à nouveau.",
+    confirmCache:
+      "Supprimer les {count} modèles installés et libérer {size} ? Chacun est réinstallé depuis le dépôt à son utilisation, ou téléchargé à nouveau si son archive n’y est plus.",
+    cancel: "Annuler",
+    freed: "{size} libérés.",
+    blockedServing:
+      "Déchargez d’abord le modèle : le stockage ne peut pas être vidé pendant qu’un modèle est chargé.",
+    blockedDownloading:
+      "Attendez la fin du téléchargement : le stockage ne peut pas être vidé pendant un téléchargement.",
+    reading: "Lecture…",
+  },
 };

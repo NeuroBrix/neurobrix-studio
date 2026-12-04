@@ -71,6 +71,34 @@ async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
     engine::catalog::fetch_catalog(configured).await
 }
 
+/// Settings > Storage: what `part` holds (the engine's dry run; nothing is deleted).
+#[tauri::command]
+async fn storage_report(
+    part: engine::cleanup::Part,
+    app: AppHandle,
+) -> Result<engine::cleanup::CleanReport, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::cleanup::run_with_engine(configured.as_deref(), part, true)
+    })
+    .await
+    .map_err(|e| format!("Storage task join error: {e}"))?
+}
+
+/// Settings > Storage: clear `part` (the person confirmed in the dialog).
+#[tauri::command]
+async fn storage_clear(
+    part: engine::cleanup::Part,
+    app: AppHandle,
+) -> Result<engine::cleanup::CleanReport, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::cleanup::run_with_engine(configured.as_deref(), part, false)
+    })
+    .await
+    .map_err(|e| format!("Storage task join error: {e}"))?
+}
+
 #[tauri::command]
 async fn catalog_import_model(
     slug: String,
@@ -431,6 +459,8 @@ pub fn run() {
             serve_start,
             serve_stop,
             catalog_fetch,
+            storage_report,
+            storage_clear,
             catalog_import_model,
             catalog_cancel_import,
             engine_check_release,

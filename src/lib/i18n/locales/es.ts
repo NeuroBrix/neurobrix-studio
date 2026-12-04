@@ -216,4 +216,27 @@ export const es: Messages = {
     cancelSignIn: "Cancelar",
     signedInAs: "Conectado",
   },
+  storage: {
+    title: "Almacenamiento",
+    description:
+      "Los modelos ocupan espacio en dos lugares: el almacén guarda los archivos descargados y la caché guarda los modelos instalados.",
+    storeLabel: "Almacén (archivos descargados)",
+    cacheLabel: "Caché (modelos instalados)",
+    storeDetail: "{archives} archivos, {partials} descargas sin terminar y {unverified} dañadas",
+    cacheDetail: "{models} modelos instalados",
+    empty: "Vacío",
+    clearStore: "Vaciar el almacén",
+    clearCache: "Vaciar la caché",
+    confirmStore:
+      "¿Eliminar los {count} archivos descargados (incluidas las descargas sin terminar y dañadas) y liberar {size}? Habrá que volver a descargar esos modelos.",
+    confirmCache:
+      "¿Eliminar los {count} modelos instalados y liberar {size}? Cada uno se vuelve a instalar desde el almacén al usarlo, o se descarga de nuevo si su archivo ya no está.",
+    cancel: "Cancelar",
+    freed: "{size} liberados.",
+    blockedServing:
+      "Descarga primero el modelo de la memoria: no se puede vaciar el almacenamiento con un modelo cargado.",
+    blockedDownloading:
+      "Espera a que termine la descarga: no se puede vaciar el almacenamiento durante una descarga.",
+    reading: "Leyendo…",
+  },
 };

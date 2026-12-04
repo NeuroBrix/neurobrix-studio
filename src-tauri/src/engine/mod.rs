@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod cleanup;
 pub mod client;
 pub mod daemon;
 pub mod discovery;

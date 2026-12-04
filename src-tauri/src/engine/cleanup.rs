@@ -1,0 +1,211 @@
+//! The engine's storage, as Settings > Storage shows and clears it.
+//!
+//! One responsibility: run `neurobrix clean --store|--cache --json` (a dry run to
+//! read the sizes, `-y` to clear) and read its one JSON record. Every key of that
+//! record is read here and nowhere else. An engine whose `clean` has no `--json`
+//! is refused by name, never guessed at.
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::Duration;
+
+use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
+
+/// What an engine too old to report its storage is told.
+pub const ENGINE_TOO_OLD: &str = "This engine cannot report its storage; update the engine.";
+
+/// Clearing a large cache removes many files: generous, but bounded.
+const CLEAN_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Which part of the engine's storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    /// The downloaded `.nbx` archives, unfinished and broken downloads included.
+    Store,
+    /// The installed (extracted) models.
+    Cache,
+}
+
+/// The store as the engine reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct StoreReport {
+    pub dir: String,
+    pub archives: u64,
+    pub partials: u64,
+    pub unverified: u64,
+    pub bytes: u64,
+}
+
+/// The cache as the engine reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct CacheReport {
+    pub dir: String,
+    pub models: u64,
+    pub bytes: u64,
+}
+
+/// One `neurobrix clean --json` record.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct CleanReport {
+    pub dry_run: bool,
+    pub store: Option<StoreReport>,
+    pub cache: Option<CacheReport>,
+    pub freed_bytes: u64,
+}
+
+/// The engine's arguments: a dry run reads, `-y` clears.
+pub fn args(part: Part, dry_run: bool) -> Vec<&'static str> {
+    let which = match part {
+        Part::Store => "--store",
+        Part::Cache => "--cache",
+    };
+    let mode = if dry_run { "--dry-run" } else { "-y" };
+    vec!["clean", which, mode, "--json"]
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: String,
+}
+
+/// Read the engine's answer.
+pub fn read(outcome: &ProcessOutcome) -> Result<CleanReport, String> {
+    let stdout = outcome.stdout.trim();
+    if outcome.exit_code == Some(0) {
+        return serde_json::from_str::<CleanReport>(stdout).map_err(|_| ENGINE_TOO_OLD.to_owned());
+    }
+    if let Ok(refusal) = serde_json::from_str::<Refusal>(stdout) {
+        return Err(refusal.error);
+    }
+    let stderr = outcome.stderr.trim();
+    // the engine did not understand the request: its clean has no --json / --dry-run
+    if stderr.is_empty() || stderr.contains("unrecognized arguments") {
+        return Err(ENGINE_TOO_OLD.to_owned());
+    }
+    // a refusal in another shape: the end of what the engine said
+    let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
+    Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
+}
+
+/// Run `neurobrix clean` for `part` with the engine program `engine`.
+pub fn run(
+    runner: &dyn ProcessRunner,
+    engine: &Path,
+    part: Part,
+    dry_run: bool,
+) -> Result<CleanReport, String> {
+    let args = args(part, dry_run);
+    match runner.run(engine, &args, &[], CLEAN_TIMEOUT) {
+        Ok(outcome) => read(&outcome),
+        Err(ProcessFailure::Spawn(e)) => Err(format!("Studio could not start the engine: {e}")),
+        Err(ProcessFailure::Timeout { .. }) => {
+            Err("The engine did not finish clearing in time.".to_owned())
+        }
+    }
+}
+
+/// [`run`] with the engine Studio uses (`configured`, else the one on PATH), off the async runtime.
+pub fn run_with_engine(
+    configured: Option<&Path>,
+    part: Part,
+    dry_run: bool,
+) -> Result<CleanReport, String> {
+    let engine = super::process::locate_executable(super::discovery::EXECUTABLE_NAME, configured)
+        .ok_or_else(|| "The NeuroBrix engine is not installed.".to_owned())?;
+    run(&super::process::SystemProcessRunner, &engine, part, dry_run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(code: i32, stdout: &str, stderr: &str) -> ProcessOutcome {
+        ProcessOutcome {
+            exit_code: Some(code),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+
+    #[test]
+    fn a_dry_run_reads_and_a_clear_asks_no_question() {
+        assert_eq!(
+            args(Part::Store, true),
+            ["clean", "--store", "--dry-run", "--json"]
+        );
+        assert_eq!(
+            args(Part::Cache, false),
+            ["clean", "--cache", "-y", "--json"]
+        );
+    }
+
+    #[test]
+    fn the_store_record_is_read_with_its_unfinished_and_broken_downloads() {
+        let json = r#"{"dry_run": true, "store": {"dir": "/h/.neurobrix/store", "archives": 2, "partials": 1, "unverified": 1, "bytes": 31000000000}, "cache": null, "freed_bytes": 0}"#;
+        let report = read(&outcome(0, json, "Store: 4 file(s)")).expect("read");
+        assert!(report.dry_run);
+        assert_eq!(
+            report.store,
+            Some(StoreReport {
+                dir: "/h/.neurobrix/store".into(),
+                archives: 2,
+                partials: 1,
+                unverified: 1,
+                bytes: 31_000_000_000,
+            })
+        );
+        assert_eq!(report.cache, None);
+    }
+
+    #[test]
+    fn a_clear_reports_what_it_freed() {
+        let json = r#"{"dry_run": false, "store": null, "cache": {"dir": "/h/.neurobrix/cache", "models": 3, "bytes": 9000}, "freed_bytes": 9000}"#;
+        let report = read(&outcome(0, json, "")).expect("read");
+        assert_eq!(report.freed_bytes, 9000);
+        assert_eq!(report.cache.map(|c| c.models), Some(3));
+    }
+
+    #[test]
+    fn the_engines_refusal_is_shown_as_it_says_it() {
+        let err = read(&outcome(
+            1,
+            r#"{"error": "A model is loading from the cache."}"#,
+            "",
+        ))
+        .expect_err("refused");
+        assert_eq!(err, "A model is loading from the cache.");
+    }
+
+    #[test]
+    fn a_refusal_in_another_shape_shows_the_end_of_what_the_engine_said() {
+        let err = read(&outcome(
+            1,
+            "",
+            "Checking the store\nERROR: the store is held by another import.",
+        ))
+        .expect_err("refused");
+        assert!(
+            err.ends_with("ERROR: the store is held by another import."),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_engine_whose_clean_has_no_json_is_refused_by_name() {
+        // today's engine: argparse refuses the unknown flags
+        let err = read(&outcome(
+            2,
+            "",
+            "neurobrix: error: unrecognized arguments: --dry-run --json",
+        ))
+        .expect_err("too old");
+        assert_eq!(err, ENGINE_TOO_OLD);
+        // an engine that ignored --json and printed human lines with exit 0
+        let err = read(&outcome(0, "  Store: 1 file(s), 2 GB", "")).expect_err("not json");
+        assert_eq!(err, ENGINE_TOO_OLD);
+    }
+}

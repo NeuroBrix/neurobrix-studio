@@ -215,4 +215,26 @@ export const en: Messages = {
     cancelSignIn: "Cancel",
     signedInAs: "Signed in",
   },
+  storage: {
+    title: "Storage",
+    description:
+      "Models take space in two places: the store keeps the downloaded archives, the cache keeps the installed models.",
+    storeLabel: "Store (downloaded archives)",
+    cacheLabel: "Cache (installed models)",
+    storeDetail: "{archives} archives, {partials} unfinished and {unverified} broken downloads",
+    cacheDetail: "{models} installed models",
+    empty: "Empty",
+    clearStore: "Clear store",
+    clearCache: "Clear cache",
+    confirmStore:
+      "Delete the {count} downloaded archives (unfinished and broken downloads included) and free {size}? Those models will have to be downloaded again.",
+    confirmCache:
+      "Delete the {count} installed models and free {size}? Each is installed again from the store when you use it, or downloaded again if its archive is gone.",
+    cancel: "Cancel",
+    freed: "{size} freed.",
+    blockedServing: "Unload the model first: storage cannot be cleared while a model is loaded.",
+    blockedDownloading:
+      "Wait for the download to finish: storage cannot be cleared during a download.",
+    reading: "Reading…",
+  },
 };

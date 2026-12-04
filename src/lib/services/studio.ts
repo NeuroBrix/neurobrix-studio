@@ -606,6 +606,32 @@ export async function stopNibuxTask(taskId: string): Promise<boolean> {
   return invoke<boolean>("nibux_stop", { taskId });
 }
 
+/** A part of the engine's storage (Settings > Storage). */
+export type StoragePart = "store" | "cache";
+
+export interface StorageReport {
+  dryRun: boolean;
+  store: {
+    dir: string;
+    archives: number;
+    partials: number;
+    unverified: number;
+    bytes: number;
+  } | null;
+  cache: { dir: string; models: number; bytes: number } | null;
+  freedBytes: number;
+}
+
+/** What `part` holds, read by the engine's dry run (nothing deleted). */
+export async function storageReport(part: StoragePart): Promise<StorageReport> {
+  return invoke<StorageReport>("storage_report", { part });
+}
+
+/** Clear `part` through the engine (after the person confirmed). */
+export async function storageClear(part: StoragePart): Promise<StorageReport> {
+  return invoke<StorageReport>("storage_clear", { part });
+}
+
 export function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
