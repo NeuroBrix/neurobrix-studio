@@ -4,6 +4,7 @@ import { getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
   type AuthStatus,
   type CatalogModel,
+  type ContainerFit,
   type ConversationRecord,
   type ConversationSummary,
   cancelHubImport,
@@ -25,6 +26,7 @@ import {
   loadSettings,
   type ModelCatalog,
   type NibuxAvailability,
+  OUTDATED_CONTAINER_REFUSAL,
   type ProjectMemory,
   type ProjectRecord,
   type ReleaseCheck,
@@ -296,6 +298,11 @@ export class StudioState {
   }
 
   async ensureServing(model: CatalogModel): Promise<void> {
+    // A container outside the versions the engine runs is offered its update before any serve.
+    if (model.containerFit) {
+      this.noteContainerFit(model, model.containerFit);
+      return;
+    }
     // Never start a model on an engine that is being installed or replaced.
     if (this.upgradePromise) await this.upgradePromise;
     while (this.servePromise) {
@@ -366,7 +373,66 @@ export class StudioState {
     }
   }
 
+  /** The model the engine refused because its container is in an older format; Studio offers its update. */
+  outdatedModel = $state<CatalogModel | null>(null);
+  /** The model whose container is newer than the engine runs; Studio offers the engine update. */
+  engineOutdatedModel = $state<CatalogModel | null>(null);
+
+  /** What the person reads when a container is outside the engine's range, and which update is offered. */
+  private noteContainerFit(model: CatalogModel, fit: ContainerFit): void {
+    switch (fit.kind) {
+      case "modelOlder":
+        this.outdatedModel = model;
+        this.inferenceError = i18n.t.workspace.outdatedModel;
+        return;
+      case "engineOlder":
+        this.engineOutdatedModel = model;
+        this.inferenceError = i18n.t.workspace.engineOutdated;
+        return;
+      case "refused":
+        this.inferenceError = `${i18n.t.workspace.containerVersionRefused}\n${fit.reason}`;
+        return;
+    }
+  }
+
+  /** Update the engine for a model it is too old to run, then read the catalog again. */
+  async updateEngineForModel(): Promise<void> {
+    if (!this.engineOutdatedModel) return;
+    await this.runEngineUpgrade();
+    if (!this.upgradeOutcome?.success) {
+      this.inferenceError = this.upgradeOutcome?.message ?? this.inferenceError;
+      return;
+    }
+    this.engineOutdatedModel = null;
+    this.inferenceError = null;
+    await this.refreshCatalog();
+  }
+  /** The open download replaces the installed copy of the model (Update this model). */
+  private downloadReplaces = false;
+
+  /** What the person reads when the model could not be served: the engine's own message, and for an
+   * outdated container the offer to update the model. */
+  noteServeFailure(model: CatalogModel): void {
+    if (this.serveStatus.state !== "failed") return;
+    const reason = this.serveStatus.reason;
+    if (reason.includes(OUTDATED_CONTAINER_REFUSAL)) {
+      this.outdatedModel = model;
+      this.inferenceError = `${i18n.t.workspace.outdatedModel}\n${reason}`;
+    } else {
+      this.inferenceError = reason;
+    }
+  }
+
+  /** Download the outdated model again from the Hub; the engine swaps the new container in once extracted. */
+  updateOutdatedModel(): void {
+    const model = this.outdatedModel;
+    if (!model) return;
+    this.openDownloadModal(model);
+    this.downloadReplaces = true;
+  }
+
   openDownloadModal(model: CatalogModel): void {
+    this.downloadReplaces = false;
     this.pendingDownloadModel = model;
     this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
@@ -429,18 +495,28 @@ export class StudioState {
     this.downloadLogs = [];
 
     try {
-      await importHubModel(target.slug, true, (ev) => {
-        if (ev.event === "log") {
-          this.applyDownloadLog(ev.line, ev.replace === true, ev.stream ?? "stdout");
-        } else if (ev.event === "failed") {
-          this.downloadError = ev.reason;
-        } else if (ev.event === "completed") {
-          this.downloadSuccess = true;
-        } else if (ev.event === "cancelled") {
-          this.downloadCancelled = true;
-        }
-      });
+      const replaces = this.downloadReplaces;
+      await importHubModel(
+        target.slug,
+        true,
+        (ev) => {
+          if (ev.event === "log") {
+            this.applyDownloadLog(ev.line, ev.replace === true, ev.stream ?? "stdout");
+          } else if (ev.event === "failed") {
+            this.downloadError = ev.reason;
+          } else if (ev.event === "completed") {
+            this.downloadSuccess = true;
+          } else if (ev.event === "cancelled") {
+            this.downloadCancelled = true;
+          }
+        },
+        replaces,
+      );
       this.downloadSuccess = true;
+      if (replaces && this.outdatedModel?.slug === target.slug) {
+        this.outdatedModel = null;
+        this.inferenceError = null;
+      }
       await this.refreshCatalog();
       const updated = this.catalog.families
         .flatMap((g) => g.models)
@@ -532,7 +608,7 @@ export class StudioState {
       await this.ensureServing(model);
     }
     if (this.serveStatus.state === "failed") {
-      this.inferenceError = this.serveStatus.reason;
+      this.noteServeFailure(model);
       return false;
     }
     if (

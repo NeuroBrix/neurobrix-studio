@@ -42,6 +42,13 @@ pub struct InfoRecord {
     /// Installed compute branches (e.g. triton, torch).
     #[serde(default)]
     pub branches: Option<EngineBranches>,
+    /// The engine's model cache, where each installed model's folder lives.
+    #[serde(default)]
+    pub cache: Option<std::path::PathBuf>,
+    /// The container versions this engine runs (engine 0.7.11 and later), read by
+    /// `container_range::parse_range` and nowhere else.
+    #[serde(default)]
+    pub supported_container_versions: Option<serde_json::Value>,
 }
 
 /// Every way an info record can fail its contract; none is a crash.

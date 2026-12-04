@@ -432,7 +432,26 @@
       role="alert"
       class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive"
     >
-      {studio.inferenceError}
+      <span class="whitespace-pre-wrap">{studio.inferenceError}</span>
+      {#if studio.outdatedModel}
+        <button
+          type="button"
+          class="mt-2 block rounded-md border border-destructive/50 px-2.5 py-1 font-medium hover:bg-destructive/10"
+          onclick={() => studio.updateOutdatedModel()}
+        >
+          {i18n.t.workspace.updateModel}
+        </button>
+      {/if}
+      {#if studio.engineOutdatedModel}
+        <button
+          type="button"
+          class="mt-2 block rounded-md border border-destructive/50 px-2.5 py-1 font-medium hover:bg-destructive/10 disabled:opacity-60"
+          disabled={studio.upgrading}
+          onclick={() => studio.updateEngineForModel()}
+        >
+          {studio.upgrading ? i18n.t.settings.engineUpdating : i18n.t.workspace.updateEngine}
+        </button>
+      {/if}
     </p>
   {/if}
 

@@ -75,6 +75,7 @@ async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
 async fn catalog_import_model(
     slug: String,
     accept_license: bool,
+    force: Option<bool>,
     app: AppHandle,
     on_event: Channel<ImportProgressEvent>,
     manager: State<'_, Arc<ImportManager>>,
@@ -82,7 +83,13 @@ async fn catalog_import_model(
     let configured = configured_engine_path(&app);
     let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.import_model_blocking(&slug, accept_license, configured.as_deref(), &on_event)
+        mgr.import_model_blocking(
+            &slug,
+            accept_license,
+            force.unwrap_or(false),
+            configured.as_deref(),
+            &on_event,
+        )
     })
     .await
     .map_err(|e| format!("Import task join error: {e}"))?
