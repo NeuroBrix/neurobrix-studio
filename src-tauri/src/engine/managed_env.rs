@@ -27,7 +27,7 @@
 //!   were not used; on failure, every interpreter found and why it was refused.
 //! - Studio writes no Python version anywhere: the engine decides.
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::installer::{
     fail, fail_with_log, managed_engine_executable, managed_python, run_setup, run_step, Executed,
@@ -52,6 +52,8 @@ pub struct Tools<'a> {
     pub download: &'a dyn uv_provision::Download,
     pub data_dir: &'a Path,
     pub on_step: &'a dyn Fn(Step),
+    /// One line per step of every try (and the end), for Studio's first-run journal.
+    pub journal: &'a dyn Fn(&str),
 }
 
 /// One interpreter that was not used, and why.
@@ -136,8 +138,37 @@ fn covered_text(covered: &[(u32, u32)]) -> String {
         .join(", ")
 }
 
-/// Build the environment (see the module contract).
+/// Build the environment (see the module contract); the journal gets every
+/// step and ends with the outcome.
 pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
+    let started = Instant::now();
+    let executed = build_tries(env_dir, tools);
+    let outcome = if executed.outcome.success {
+        "ok"
+    } else {
+        "failed"
+    };
+    journal(
+        tools,
+        "end",
+        &format!("outcome={outcome}"),
+        started.elapsed(),
+        Some(&executed.outcome.message),
+    );
+    executed
+}
+
+/// One journal line: who, what, how it ended, how long it took, and why.
+fn journal(tools: &Tools, who: &str, what: &str, took: Duration, reason: Option<&str>) {
+    let reason = reason
+        .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|r| !r.is_empty())
+        .map(|r| format!(" reason={}", r.chars().take(400).collect::<String>()))
+        .unwrap_or_default();
+    (tools.journal)(&format!("{who} {what} took={}s{reason}", took.as_secs()));
+}
+
+fn build_tries(env_dir: &Path, tools: &Tools) -> Executed {
     let found = interpreters::discover(tools.platform, tools.machine, tools.runner, env_dir);
     let mut refusals: Vec<Refusal> = found
         .unusable
@@ -158,6 +189,7 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
     }
 
     (tools.on_step)(Step::Python);
+    let at = Instant::now();
     let uv = match uv_provision::locate_or_fetch(
         tools.platform,
         tools.machine,
@@ -165,8 +197,18 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
         tools.find_tool,
         tools.data_dir,
     ) {
-        Ok(uv) => uv,
+        Ok(uv) => {
+            journal(tools, "uv", "step=locate outcome=ok", at.elapsed(), None);
+            uv
+        }
         Err(reason) => {
+            journal(
+                tools,
+                "uv",
+                "step=locate outcome=failed",
+                at.elapsed(),
+                Some(&reason),
+            );
             refusals.push(Refusal {
                 label: "uv (to install a Python)".into(),
                 reason,
@@ -174,9 +216,26 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
             return none_fits(&found.usable, &refusals, known.setup_log.clone());
         }
     };
+    let at = Instant::now();
     let versions = match uv_provision::downloadable_versions(tools.runner, &uv, tools.data_dir) {
-        Ok(versions) => versions,
+        Ok(versions) => {
+            journal(
+                tools,
+                "uv",
+                "step=list outcome=ok",
+                at.elapsed(),
+                Some(&versions.join(" ")),
+            );
+            versions
+        }
         Err(reason) => {
+            journal(
+                tools,
+                "uv",
+                "step=list outcome=failed",
+                at.elapsed(),
+                Some(&reason),
+            );
             refusals.push(Refusal {
                 label: "uv (to install a Python)".into(),
                 reason,
@@ -191,9 +250,21 @@ pub fn build(env_dir: &Path, tools: &Tools) -> Executed {
         if known.skip(parts, &version).is_some() {
             continue;
         }
+        let at = Instant::now();
+        let who = format!("Python {version} (uv)");
         let path = match uv_provision::install(tools.runner, &uv, tools.data_dir, &version) {
-            Ok(path) => path,
+            Ok(path) => {
+                journal(tools, &who, "step=install outcome=ok", at.elapsed(), None);
+                path
+            }
             Err(reason) => {
+                journal(
+                    tools,
+                    &who,
+                    "step=install outcome=failed",
+                    at.elapsed(),
+                    Some(&reason),
+                );
                 refusals.push(Refusal {
                     label: format!("Python {version} (uv)"),
                     reason,
@@ -232,6 +303,13 @@ fn attempt(
         })
     };
     if let Some(reason) = known.skip(interpreter.version, &interpreter.release) {
+        journal(
+            tools,
+            &label(interpreter),
+            "step=skip outcome=refused",
+            Duration::ZERO,
+            Some(&reason),
+        );
         refuse(refusals, reason);
         return Next::TryAnother;
     }
@@ -269,7 +347,19 @@ fn try_interpreter(
     requires: &mut Option<String>,
 ) -> Result<Executed, Stop> {
     let runner = tools.runner;
+    let who = label(interpreter);
+    let step = |what: &str, ok: bool, at: Instant, reason: Option<&str>| {
+        let outcome = if ok { "ok" } else { "failed" };
+        journal(
+            tools,
+            &who,
+            &format!("step={what} outcome={outcome}"),
+            at.elapsed(),
+            reason,
+        );
+    };
     let env_arg = env_dir.to_string_lossy().into_owned();
+    let at = Instant::now();
     let created = run_step(
         runner,
         &interpreter.path,
@@ -277,16 +367,33 @@ fn try_interpreter(
         "",
         "Could not create the engine environment with it.",
     );
+    step(
+        "environment",
+        created.success,
+        at,
+        (!created.success)
+            .then(|| outcome_text(&created))
+            .as_deref(),
+    );
     if !created.success {
         return Err(Stop::Before(outcome_text(&created)));
     }
     let python = managed_python(tools.platform, env_dir);
+    let at = Instant::now();
     let installed = run_step(
         runner,
         &python,
         PIP_UPGRADE_ARGS,
         "NeuroBrix engine installed (latest version).",
         "pip could not install the engine with it.",
+    );
+    step(
+        "engine",
+        installed.success,
+        at,
+        (!installed.success)
+            .then(|| outcome_text(&installed))
+            .as_deref(),
     );
     if !installed.success {
         return Err(Stop::Before(outcome_text(&installed)));
@@ -304,7 +411,19 @@ fn try_interpreter(
     if requires.is_none() {
         *requires = read_requires_python(runner, &python);
     }
-    if let Some(refusal) = plan_refusal(runner, &executable) {
+    let at = Instant::now();
+    let refused = plan_refusal(runner, &executable);
+    match &refused {
+        None => step("plan", true, at, None),
+        Some(r) => journal(
+            tools,
+            &who,
+            "step=plan outcome=refused",
+            at.elapsed(),
+            Some(&r.text),
+        ),
+    }
+    if let Some(refusal) = refused {
         let reason = format!("the engine's setup plan refuses it: {}", refusal.text);
         return Err(match refusal.scope {
             Scope::Python { covered } => Stop::Python { reason, covered },
@@ -312,7 +431,14 @@ fn try_interpreter(
         });
     }
     (tools.on_step)(Step::Setup);
+    let at = Instant::now();
     let setup = run_setup(runner, &executable);
+    step(
+        "setup",
+        setup.success,
+        at,
+        (!setup.success).then(|| outcome_text(&setup)).as_deref(),
+    );
     if !setup.success {
         return Err(Stop::Setup {
             reason: outcome_text(&setup),
@@ -621,6 +747,7 @@ mod tests {
             download: &crate::engine::uv_provision::tests::NoDownload,
             data_dir: Path::new("/data"),
             on_step: Box::leak(Box::new(move |s| steps.lock().unwrap().push(s))),
+            journal: &|_| {},
         }
     }
 
@@ -1030,6 +1157,108 @@ mod tests {
     /// A setup that fails on every Python: each is tried, then Studio stops with the reason of each and the whole
     /// log of the last setup.
     #[test]
+    fn a_python_refusal_on_every_python_ends_named_without_running_any_setup() {
+        // an engine whose plan refuses each Python (scope python) and names no covered list
+        let refusing = r#"{"refusal_reason": "No compute build for this Python on this machine.", "refusal_scope": "python"}"#;
+        let script = Script::new()
+            .on(|p, a| p == PY315 && a[0] == "-c", 0, "3.15.2\n", "")
+            .on(
+                |p, a| p == "/opt/homebrew/bin/python3.13" && a[0] == "-c",
+                0,
+                "3.13.9\n",
+                "",
+            )
+            .on(
+                |_, a| a.len() > 1 && a[0] == "-m" && a[1] == "venv",
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a.contains(&"install".to_string()),
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a[1].contains("Requires-Python"),
+                0,
+                ">=3.10\n",
+                "",
+            )
+            .on(
+                move |p, a| p == ENGINE && a.contains(&"--plan-only".to_string()),
+                1,
+                refusing,
+                "",
+            );
+        let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
+            .var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &str| None;
+        let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
+        assert!(!executed.outcome.success);
+        assert!(!executed.outcome.message.is_empty());
+        let details = executed.outcome.diagnostics.clone().unwrap_or_default();
+        assert!(
+            details.contains("Python 3.15.2") && details.contains("Python 3.13.9"),
+            "{details}"
+        );
+        assert_eq!(
+            details.matches("No compute build for this Python").count(),
+            2,
+            "{details}"
+        );
+        assert!(
+            !script.calls().iter().any(|c| c.ends_with("setup -y")),
+            "no setup runs once the plan refused: {:#?}",
+            script.calls()
+        );
+    }
+
+    #[test]
+    fn every_step_of_every_try_is_journaled_with_its_outcome_and_duration() {
+        let script = setup_script(&[PY315, "/opt/homebrew/bin/python3.13"], "the disk is full");
+        let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
+            .var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let lines = Mutex::new(Vec::<String>::new());
+        let journal = |line: &str| lines.lock().unwrap().push(line.to_string());
+        let none = |_: &str| None;
+        let mut with = tools(&machine, &script, &steps, &none);
+        with.journal = &journal;
+        let executed = build(Path::new(ENV), &with);
+        assert!(!executed.outcome.success);
+        let lines = lines.into_inner().unwrap();
+        let text = lines.join("\n");
+        for python in ["Python 3.15.2", "Python 3.13.9"] {
+            for step in [
+                "step=environment outcome=ok",
+                "step=engine outcome=ok",
+                "step=plan outcome=ok",
+            ] {
+                assert!(
+                    lines.iter().any(|l| l.contains(python) && l.contains(step)),
+                    "{python} {step}:\n{text}"
+                );
+            }
+            assert!(
+                lines.iter().any(|l| l.contains(python)
+                    && l.contains("step=setup outcome=failed")
+                    && l.contains("the disk is full")),
+                "{python} setup:\n{text}"
+            );
+        }
+        assert!(lines.iter().all(|l| l.contains(" took=")), "{text}");
+        assert!(
+            lines
+                .last()
+                .is_some_and(|l| l.contains("outcome=failed") && l.contains("end")),
+            "the journal ends with the outcome:\n{text}"
+        );
+    }
+
+    #[test]
     fn a_setup_that_fails_on_every_python_stops_with_each_reason_and_its_log() {
         let script = setup_script(&[PY315, "/opt/homebrew/bin/python3.13"], "the disk is full");
         let machine = FakeMachine::with_files(&[PY315, "/opt/homebrew/bin/python3.13", ENGINE])
@@ -1242,6 +1471,7 @@ mod live {
                 download: &crate::engine::uv_provision::HttpDownload,
                 data_dir: &data,
                 on_step: &on_step,
+                journal: &|line| println!("journal: {line}"),
             },
         );
         println!("success: {}", executed.outcome.success);

@@ -32,6 +32,14 @@ export type EngineVerbosity = "normal" | "verbose" | "debug";
 export const CURRENT_SETTINGS_SCHEMA_VERSION = 1;
 const LEGACY_DEFAULT_MAX_TOKENS = 2048;
 
+/** The end of an engine install or update, as Studio stored it. */
+export interface EngineInstallOutcome {
+  state: "done" | "failed";
+  message: string;
+  /** unix seconds */
+  finishedAt: number;
+}
+
 export interface StudioSettings {
   schemaVersion?: number;
   locale: string;
@@ -39,6 +47,8 @@ export interface StudioSettings {
   engineExecutablePath: string;
   /** When the engine's own `neurobrix setup` last finished after a Studio install or update (unix seconds). */
   engineSetupCompletedAt?: number | null;
+  /** How Studio's last engine install or update ended (Studio writes it; the UI only keeps it). */
+  engineInstallOutcome?: EngineInstallOutcome | null;
   serveHost: string;
   servePort: number;
   backend: string;
@@ -70,6 +80,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   theme: "system",
   engineExecutablePath: "",
   engineSetupCompletedAt: null,
+  engineInstallOutcome: null,
   serveHost: "127.0.0.1",
   servePort: 8765,
   backend: "auto",

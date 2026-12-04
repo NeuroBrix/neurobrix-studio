@@ -614,6 +614,14 @@ pub fn install_or_upgrade_engine_blocking(
         installer::local_engine_unsupported(),
         &|path| path.is_file(),
     );
+    let journal = super::journal::Journal::in_dir(data_dir);
+    let write = |line: &str| {
+        if let Err(err) = journal.write(line) {
+            // the journal is a witness: its failure is said, and the install goes on
+            eprintln!("Studio could not write its first-run journal: {err}");
+        }
+    };
+    write("engine install starts");
     installer::execute_then_setup(
         plan,
         located.as_deref(),
@@ -624,6 +632,7 @@ pub fn install_or_upgrade_engine_blocking(
             machine: &super::interpreters::SystemMachine,
             platform: super::interpreters::Platform::current(),
             download: &super::uv_provision::HttpDownload,
+            journal: &write,
         },
     )
 }

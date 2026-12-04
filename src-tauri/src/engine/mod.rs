@@ -7,6 +7,7 @@ pub mod inference;
 pub mod info;
 pub mod installer;
 pub mod interpreters;
+pub mod journal;
 pub mod lifecycle;
 pub mod managed_env;
 pub mod nibux;

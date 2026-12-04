@@ -435,6 +435,8 @@ pub struct Host<'a> {
     pub machine: &'a dyn Machine,
     pub platform: Platform,
     pub download: &'a dyn Download,
+    /// Studio's first-run journal: one line per step, written as it happens.
+    pub journal: &'a dyn Fn(&str),
 }
 
 /// [`execute`], then — when the install or update succeeded — the engine's own
@@ -456,6 +458,7 @@ pub fn execute_then_setup(
         machine,
         platform,
         download,
+        journal,
     } = *host;
     if let InstallPlan::ManagedInstall { env_dir } = &plan {
         // a complete environment is updated and set up in place; one that is
@@ -494,6 +497,7 @@ pub fn execute_then_setup(
                 download,
                 data_dir,
                 on_step,
+                journal,
             },
         );
     }
@@ -769,6 +773,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(!result.outcome.success);
@@ -834,6 +839,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         // pip is probed in the existing environment, found unusable, and the
@@ -915,6 +921,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(result.outcome.success, "{}", result.outcome.message);
@@ -945,6 +952,7 @@ mod tests {
                     machine: &FakeMachine::default(),
                     platform: Platform::Linux,
                     download: &NoDownload,
+                    journal: &|_| {},
                 },
             );
             assert!(
@@ -972,6 +980,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(!result.outcome.success);
@@ -1055,6 +1064,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(!result.outcome.success);
@@ -1101,6 +1111,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(!result.outcome.success);
@@ -1184,6 +1195,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(!result.outcome.success && !result.setup_completed);
@@ -1209,6 +1221,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         assert!(!result.outcome.success && !result.setup_completed);
@@ -1236,6 +1249,7 @@ mod tests {
                 machine: &FakeMachine::default(),
                 platform: Platform::Linux,
                 download: &NoDownload,
+                journal: &|_| {},
             },
         );
         let _ = std::fs::remove_dir_all(&dir);
