@@ -75,6 +75,26 @@ pub enum ImportProgressEvent {
     },
 }
 
+/// How an import ended, from its exit status and whether the person asked to stop it.
+#[derive(Debug, PartialEq, Eq)]
+enum ImportEnding {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// A stop asked for after the import already finished does not undo it: the model is installed, so it
+/// is reported as completed, never as "Download stopped".
+fn import_ending(succeeded: bool, cancelled: bool) -> ImportEnding {
+    if succeeded {
+        ImportEnding::Completed
+    } else if cancelled {
+        ImportEnding::Cancelled
+    } else {
+        ImportEnding::Failed
+    }
+}
+
 /// What a cancelled import returns: a stop the person asked for, not a failure.
 pub const IMPORT_CANCELLED: &str = "Download stopped.";
 
@@ -530,34 +550,37 @@ impl ImportManager {
             .wait()
             .map_err(|e| format!("Failed waiting for import: {e}"))?;
 
-        if cancelled {
-            let _ = on_event.send(ImportProgressEvent::Cancelled {
-                slug: trimmed.to_owned(),
-            });
-            return Err(IMPORT_CANCELLED.to_owned());
-        }
-        if status.success() {
-            let _ = on_event.send(ImportProgressEvent::Completed {
-                slug: trimmed.to_owned(),
-            });
-            Ok(())
-        } else {
-            let detail = if stderr_tail.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", stderr_tail.join(" | "))
-            };
-            let reason = format!(
-                "Model import failed (exit code: {}){detail}",
-                status
-                    .code()
-                    .map_or_else(|| "signal".into(), |c| c.to_string())
-            );
-            let _ = on_event.send(ImportProgressEvent::Failed {
-                slug: trimmed.to_owned(),
-                reason: reason.clone(),
-            });
-            Err(reason)
+        match import_ending(status.success(), cancelled) {
+            ImportEnding::Completed => {
+                let _ = on_event.send(ImportProgressEvent::Completed {
+                    slug: trimmed.to_owned(),
+                });
+                Ok(())
+            }
+            ImportEnding::Cancelled => {
+                let _ = on_event.send(ImportProgressEvent::Cancelled {
+                    slug: trimmed.to_owned(),
+                });
+                Err(IMPORT_CANCELLED.to_owned())
+            }
+            ImportEnding::Failed => {
+                let detail = if stderr_tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", stderr_tail.join(" | "))
+                };
+                let reason = format!(
+                    "Model import failed (exit code: {}){detail}",
+                    status
+                        .code()
+                        .map_or_else(|| "signal".into(), |c| c.to_string())
+                );
+                let _ = on_event.send(ImportProgressEvent::Failed {
+                    slug: trimmed.to_owned(),
+                    reason: reason.clone(),
+                });
+                Err(reason)
+            }
         }
     }
 }
@@ -803,6 +826,14 @@ mod tests {
         assert!(!is_conversational_category("IMAGE"));
         assert!(!is_conversational_category("VIDEO"));
         assert!(!is_conversational_category("UPSCALER"));
+    }
+
+    #[test]
+    fn a_stop_asked_after_the_import_finished_reports_it_installed() {
+        assert_eq!(import_ending(true, true), ImportEnding::Completed);
+        assert_eq!(import_ending(true, false), ImportEnding::Completed);
+        assert_eq!(import_ending(false, true), ImportEnding::Cancelled);
+        assert_eq!(import_ending(false, false), ImportEnding::Failed);
     }
 
     #[cfg(unix)]
