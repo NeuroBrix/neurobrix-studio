@@ -84,6 +84,17 @@ pub fn locate_or_fetch(
     fetch(platform, download, data_dir, target)
 }
 
+/// The uv program already on this machine (see the module contract), never fetched: `None` when
+/// there is none.
+pub fn installed_uv(
+    platform: Platform,
+    machine: &dyn Machine,
+    find_tool: &dyn Fn(&str) -> Option<PathBuf>,
+    data_dir: &Path,
+) -> Option<PathBuf> {
+    locate(platform, machine, find_tool, data_dir)
+}
+
 /// Fetches one URL's bytes.
 pub trait Download: Send + Sync {
     fn get(&self, url: &str) -> Result<Vec<u8>, String>;
@@ -256,7 +267,7 @@ pub fn verify_sha256(bytes: &[u8], checksum_text: &str) -> Result<(), String> {
 }
 
 /// uv's settings for Studio's own Python folder.
-fn uv_env(data_dir: &Path) -> Vec<(String, String)> {
+pub(crate) fn uv_env(data_dir: &Path) -> Vec<(String, String)> {
     vec![(
         "UV_PYTHON_INSTALL_DIR".into(),
         data_dir.join(PYTHONS_DIR).to_string_lossy().into_owned(),

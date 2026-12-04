@@ -43,7 +43,7 @@ export const fr: Messages = {
     mediaPending: "Génération du média sur votre matériel local…",
     codeAgentBanner: "Agent de codage en arrière-plan propulsé par nibux (NBX Code).",
     nibuxMissing:
-      "NBX Code (nibux) exécute les tâches de code en arrière-plan. Studio l’installe à côté du moteur.",
+      "NBX Code (nibux) exécute les tâches de code en arrière-plan. Studio l’installe comme un outil à part, séparé du moteur.",
     nibuxInstall: "Installer NBX Code",
     nibuxInstalling: "Installation de NBX Code…",
     nibuxRunning: "Agent en cours d'exécution…",

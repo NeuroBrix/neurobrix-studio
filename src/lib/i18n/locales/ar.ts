@@ -42,7 +42,8 @@ export const ar: Messages = {
     statelessNotice: "وضع التوليد المباشر — تبقى أوزان النموذج جاهزة في الذاكرة.",
     mediaPending: "جارٍ توليد الوسائط على جهازك المحلي…",
     codeAgentBanner: "وكيل برمجة يعمل في الخلفية بواسطة nibux (NBX Code).",
-    nibuxMissing: "يشغّل NBX Code (nibux) مهام البرمجة في الخلفية. يثبّته Studio بجانب المحرك.",
+    nibuxMissing:
+      "يشغّل NBX Code (nibux) مهام البرمجة في الخلفية. يثبّته Studio كأداة مستقلة، منفصلة عن المحرك.",
     nibuxInstall: "تثبيت NBX Code",
     nibuxInstalling: "جارٍ تثبيت NBX Code…",
     nibuxRunning: "الوكيل قيد التشغيل…",

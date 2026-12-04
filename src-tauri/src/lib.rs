@@ -117,29 +117,14 @@ async fn engine_upgrade(
     let executed = {
         let data_dir = data_dir.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let mut executed = engine::catalog::install_or_upgrade_engine_blocking(
+            engine::catalog::install_or_upgrade_engine_blocking(
                 configured.as_deref(),
                 &data_dir,
                 &|step| {
                     // the install notice shows the step; a closed channel (window gone) changes nothing
                     let _ = on_step.send(step);
                 },
-            );
-            // NBX Code, once installed beside the engine, is kept at its latest with it
-            let engine_now = executed.new_engine_path.clone().or(configured);
-            if let (true, Some(engine)) = (executed.outcome.success, engine_now) {
-                if NibuxManager::program(Some(&engine))
-                    .is_some_and(|p| p.parent() == engine.parent())
-                {
-                    let code = install_nbx_code(&engine);
-                    executed.outcome.message =
-                        format!("{} {}", executed.outcome.message, code.message);
-                    if !code.success {
-                        executed.outcome.diagnostics = code.diagnostics;
-                    }
-                }
-            }
-            executed
+            )
         })
         .await
     };
@@ -326,43 +311,65 @@ fn projects_write_instructions(
     storage::write_project_instructions(&dir, &project_id, &markdown)
 }
 
-#[tauri::command]
-fn nibux_status(app: AppHandle) -> NibuxAvailability {
-    NibuxManager::availability(configured_engine_path(&app).as_deref())
+/// uv's tool folder (`uv tool dir --bin`), where NBX Code's `nibux` is installed; `None` when uv
+/// is not on this machine (then `nibux` is looked for on PATH only).
+fn nbx_code_tool_bin(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let data_dir = app.path().app_data_dir().ok()?;
+    let uv = engine::uv_provision::installed_uv(
+        engine::interpreters::Platform::current(),
+        &engine::interpreters::SystemMachine,
+        &|name| which::which(name).ok(),
+        &data_dir,
+    )?;
+    engine::installer::nbx_code_tool_bin(&engine::process::SystemProcessRunner, &uv).ok()
 }
 
-/// Install NBX Code (or bring it to its latest) in the engine's environment, the Code
-/// panel's "Install NBX Code" action.
+#[tauri::command]
+async fn nibux_status(app: AppHandle) -> NibuxAvailability {
+    tauri::async_runtime::spawn_blocking(move || {
+        NibuxManager::availability(nbx_code_tool_bin(&app).as_deref())
+    })
+    .await
+    .unwrap_or(NibuxAvailability {
+        available: false,
+        executable_path: None,
+    })
+}
+
+/// Install NBX Code as its own uv tool (or bring it to its latest), the Code panel's
+/// "Install NBX Code" action. The engine's environment is never touched.
 #[tauri::command]
 async fn nibux_install(app: AppHandle) -> InstallOutcome {
-    let Some(engine) = configured_engine_path(&app) else {
+    let Ok(data_dir) = app.path().app_data_dir() else {
         return InstallOutcome {
             success: false,
-            message:
-                "Install the NeuroBrix engine first (Settings): NBX Code is installed beside it."
-                    .into(),
+            message: "Studio could not find its data folder.".into(),
             diagnostics: None,
             full_log: None,
         };
     };
-    tauri::async_runtime::spawn_blocking(move || install_nbx_code(&engine))
-        .await
-        .unwrap_or_else(|e| InstallOutcome {
-            success: false,
-            message: "The NBX Code install task failed to complete.".into(),
-            diagnostics: Some(e.to_string()),
-            full_log: None,
-        })
-}
-
-fn install_nbx_code(engine: &std::path::Path) -> InstallOutcome {
-    engine::installer::install_nbx_code(
-        &engine::process::SystemProcessRunner,
-        engine,
-        engine::interpreters::Platform::current(),
-        &|p| p.is_file(),
-        &|name| which::which(name).ok(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::installer::install_nbx_code(
+            &engine::process::SystemProcessRunner,
+            &|name| which::which(name).ok(),
+            &engine::installer::Host {
+                machine: &engine::interpreters::SystemMachine,
+                platform: engine::interpreters::Platform::current(),
+                download: &engine::uv_provision::HttpDownload,
+                // not part of the first run: its outcome is shown in the Code panel
+                journal: &|_| {},
+            },
+            &data_dir,
+            &|p| p.is_file(),
+        )
+    })
+    .await
+    .unwrap_or_else(|e| InstallOutcome {
+        success: false,
+        message: "The NBX Code install task failed to complete.".into(),
+        diagnostics: Some(e.to_string()),
+        full_log: None,
+    })
 }
 
 #[tauri::command]
@@ -373,10 +380,12 @@ async fn nibux_run(
     manager: State<'_, Arc<NibuxManager>>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(manager.inner());
-    let engine = configured_engine_path(&app);
-    tauri::async_runtime::spawn_blocking(move || mgr.run_task(request, on_event, engine.as_deref()))
-        .await
-        .map_err(|e| format!("nibux task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let tool_bin = nbx_code_tool_bin(&app);
+        mgr.run_task(request, on_event, tool_bin.as_deref())
+    })
+    .await
+    .map_err(|e| format!("nibux task join error: {e}"))?
 }
 
 #[tauri::command]

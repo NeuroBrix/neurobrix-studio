@@ -105,6 +105,24 @@ mod guard {
         }
     }
 
+    /// NBX Code is its own uv tool: updating the engine never installs or upgrades it.
+    #[test]
+    fn the_engine_update_never_touches_nbx_code() {
+        let lib = fs::read_to_string("src/lib.rs").expect("lib source");
+        let start = lib
+            .find("async fn engine_upgrade(")
+            .expect("engine_upgrade");
+        let end = lib[start..]
+            .find("\n}\n")
+            .map(|e| start + e)
+            .expect("end of engine_upgrade");
+        let body = &lib[start..end];
+        assert!(
+            !body.contains("nbx_code") && !body.contains("NibuxManager"),
+            "engine_upgrade reaches NBX Code"
+        );
+    }
+
     /// The installer and its bricks (interpreter discovery, the managed
     /// environment, Python provisioning through uv).
     const INSTALLER_FILES: &[&str] = &[

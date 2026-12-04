@@ -589,7 +589,7 @@ export async function writeProjectInstructions(projectId: string, markdown: stri
   await invoke("projects_write_instructions", { projectId, markdown });
 }
 
-/** Install NBX Code (nibux), or bring it to its latest, in the engine's environment. */
+/** Install NBX Code (nibux) as its own uv tool, or bring it to its latest. */
 export async function installNbxCode(): Promise<UpgradeOutcome> {
   if (!isTauri()) {
     return { success: false, message: "Native Tauri runtime required to install NBX Code." };

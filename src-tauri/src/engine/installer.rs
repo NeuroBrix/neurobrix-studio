@@ -27,7 +27,7 @@ use super::managed_env;
 use super::nibux;
 use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
 use super::terminal::normalize_terminal_output;
-use super::uv_provision::Download;
+use super::uv_provision::{self, Download};
 use super::DIAGNOSTIC_LIMIT;
 
 /// The package Studio installs and keeps current.
@@ -157,7 +157,7 @@ pub fn plan(
 }
 
 /// The interpreter of the environment whose scripts directory is `bin_dir`.
-pub(crate) fn env_python(bin_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+fn env_python(bin_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let platform = Platform::current();
     let stems: &[&str] = if platform == Platform::Windows {
         &["python"]
@@ -227,75 +227,85 @@ pub fn execute(
     }
 }
 
-/// `pip install` arguments that bring NBX Code to its latest version.
-const NBX_CODE_PIP_ARGS: &[&str] = &[
-    "-m",
-    "pip",
-    "install",
-    "--upgrade",
-    "--disable-pip-version-check",
-    "--quiet",
-    nibux::NBX_CODE_PACKAGE,
-];
+/// The folder where uv puts the programs of the tools it installs (`uv tool dir --bin`), as uv
+/// itself reports it: where NBX Code's `nibux` lands.
+pub fn nbx_code_tool_bin(runner: &dyn ProcessRunner, uv: &Path) -> Result<PathBuf, String> {
+    let out = runner
+        .run(uv, &["tool", "dir", "--bin"], &[], PROBE_TIMEOUT)
+        .map_err(|e| match e {
+            ProcessFailure::Spawn(why) => format!("Studio could not start uv: {why}"),
+            ProcessFailure::Timeout { .. } => {
+                "uv did not say where its tools go in time.".to_owned()
+            }
+        })?;
+    let dir = out.stdout.trim();
+    if out.exit_code != Some(0) || dir.is_empty() {
+        return Err(format!(
+            "uv could not say where its tools go.{}",
+            non_empty_tail_excerpt(&out.stderr)
+                .map(|e| format!(" {e}"))
+                .unwrap_or_default()
+        ));
+    }
+    Ok(PathBuf::from(dir))
+}
 
-/// Install NBX Code, or bring it to its latest version, in the engine's environment.
+/// Install NBX Code as its own uv tool (`uv tool install nbx-code`, its own isolated environment on
+/// a Python uv provides), or bring it to its latest (`uv tool upgrade nbx-code`) when it is already
+/// there. The engine's environment is never touched, so the engine never moves.
 pub fn install_nbx_code(
     runner: &dyn ProcessRunner,
-    engine: &std::path::Path,
-    platform: Platform,
-    exists: &dyn Fn(&std::path::Path) -> bool,
     find_tool: &dyn Fn(&str) -> Option<PathBuf>,
+    host: &Host,
+    data_dir: &Path,
+    exists: &dyn Fn(&Path) -> bool,
 ) -> InstallOutcome {
-    const DONE: &str = "NBX Code installed (latest version).";
-    let stems: &[&str] = if platform == Platform::Windows {
-        &["python"]
+    let uv = match uv_provision::locate_or_fetch(
+        host.platform,
+        host.machine,
+        host.download,
+        find_tool,
+        data_dir,
+    ) {
+        Ok(uv) => uv,
+        Err(why) => {
+            return fail(
+                &format!("Studio could not get uv to install NBX Code: {why}"),
+                None,
+            )
+        }
+    };
+    let bin = match nbx_code_tool_bin(runner, &uv) {
+        Ok(bin) => bin,
+        Err(why) => return fail(&why, None),
+    };
+    let nibux = host.platform.join(&bin, &[&host.platform.program("nibux")]);
+    let args: &[&str] = if exists(&nibux) {
+        &["tool", "upgrade", nibux::NBX_CODE_PACKAGE]
     } else {
-        &["python3", "python"]
+        // the Python uv provides in Studio's folder, never one found on the machine
+        &[
+            "tool",
+            "install",
+            "--python-preference",
+            "only-managed",
+            nibux::NBX_CODE_PACKAGE,
+        ]
     };
-    let Some(python) = stems
-        .iter()
-        .filter_map(|stem| nibux::beside(engine, platform, stem))
-        .find(|path| exists(path))
-    else {
+    let installed = run_step_in(
+        runner,
+        &uv,
+        args,
+        &uv_provision::uv_env(data_dir),
+        "NBX Code installed (latest version).",
+        "uv could not install NBX Code.",
+    );
+    if installed.success && !exists(&nibux) {
         return fail(
-            "Studio could not find the Python of the engine's environment, so it cannot install NBX Code there.",
-            None,
-        );
-    };
-    let installed = if pip_is_usable(runner, &python) {
-        run_step(
-            runner,
-            &python,
-            NBX_CODE_PIP_ARGS,
-            DONE,
-            "pip could not install NBX Code.",
-        )
-    } else if let Some(uv) = find_tool("uv") {
-        let python_arg = python.to_string_lossy().into_owned();
-        run_step(
-            runner,
-            &uv,
-            &[
-                "pip",
-                "install",
-                "--python",
-                &python_arg,
-                "--upgrade",
-                nibux::NBX_CODE_PACKAGE,
-            ],
-            DONE,
-            "uv could not install NBX Code.",
-        )
-    } else {
-        return fail(
-            "The engine's environment has no pip and uv is not on PATH, so Studio cannot install NBX Code.",
-            None,
-        );
-    };
-    if installed.success && !nibux::beside(engine, platform, "nibux").is_some_and(|p| exists(&p)) {
-        return fail(
-            "NBX Code was installed, but its nibux program is not beside the engine. \
-             A pip setting (PIP_TARGET, PIP_PREFIX, PIP_USER or pip.conf) redirected the install.",
+            &format!(
+                "NBX Code was installed, but its nibux program is not in uv's tool folder ({}).",
+                bin.display()
+            ),
             None,
         );
     }
@@ -452,7 +462,19 @@ pub(crate) fn run_step(
     success_message: &str,
     failure_message: &str,
 ) -> InstallOutcome {
-    match runner.run(program, args, &[], INSTALL_TIMEOUT) {
+    run_step_in(runner, program, args, &[], success_message, failure_message)
+}
+
+/// [`run_step`] with `env` added to the program's environment.
+pub(crate) fn run_step_in(
+    runner: &dyn ProcessRunner,
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    success_message: &str,
+    failure_message: &str,
+) -> InstallOutcome {
+    match runner.run(program, args, env, INSTALL_TIMEOUT) {
         Ok(out) if out.exit_code == Some(0) => InstallOutcome {
             success: true,
             message: success_message.into(),
@@ -728,55 +750,174 @@ mod tests {
         }
     }
 
+    /// One recorded call: the program, its arguments, its added environment.
+    type ToolCall = (PathBuf, Vec<String>, Vec<(String, String)>);
+
+    /// A runner that records each call with its environment and answers `uv tool dir --bin`.
+    struct ToolRunner {
+        calls: Mutex<Vec<ToolCall>>,
+        exit: i32,
+    }
+
+    impl ProcessRunner for ToolRunner {
+        fn run(
+            &self,
+            program: &Path,
+            args: &[&str],
+            env: &[(String, String)],
+            _timeout: Duration,
+        ) -> Result<ProcessOutcome, ProcessFailure> {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let bin = args == ["tool", "dir", "--bin"];
+            self.calls
+                .lock()
+                .unwrap()
+                .push((program.to_path_buf(), args, env.to_vec()));
+            Ok(ProcessOutcome {
+                exit_code: Some(if bin { 0 } else { self.exit }),
+                stdout: if bin {
+                    "/home/u/.local/bin\n".into()
+                } else {
+                    String::new()
+                },
+                stderr: String::new(),
+            })
+        }
+    }
+
+    fn tool_host() -> Host<'static> {
+        Host {
+            machine: &crate::engine::interpreters::SystemMachine,
+            platform: crate::engine::interpreters::Platform::MacOs,
+            download: &NoDownload,
+            journal: &|_| {},
+        }
+    }
+
+    const NIBUX_IN_TOOL_BIN: &str = "/home/u/.local/bin/nibux";
+
     #[test]
-    fn nbx_code_is_installed_at_its_latest_in_the_engine_environment() {
-        let runner = Recorder {
+    fn uv_reports_where_its_tools_programs_go() {
+        let runner = ToolRunner {
             calls: Mutex::new(Vec::new()),
             exit: 0,
         };
-        let exists = |p: &Path| {
-            p == Path::new("/data/engine-env/bin/python3")
-                || p == Path::new("/data/engine-env/bin/nibux")
-        };
-        let outcome = install_nbx_code(
-            &runner,
-            Path::new("/data/engine-env/bin/neurobrix"),
-            crate::engine::interpreters::Platform::MacOs,
-            &exists,
-            &|_| None,
-        );
-        assert!(outcome.success, "{outcome:?}");
-        let calls = runner.calls.lock().unwrap();
-        let python = PathBuf::from("/data/engine-env/bin/python3");
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!(calls[0].0, python);
-        assert!(calls[0].1.join(" ").starts_with("-m pip --version"));
-        assert_eq!(calls[1].0, python);
         assert_eq!(
-            calls[1].1.join(" "),
-            format!(
-                "-m pip install --upgrade --disable-pip-version-check --quiet {}",
-                crate::engine::nibux::NBX_CODE_PACKAGE
-            )
+            nbx_code_tool_bin(&runner, Path::new("/opt/uv/uv")),
+            Ok(PathBuf::from("/home/u/.local/bin"))
         );
     }
 
     #[test]
-    fn an_install_that_leaves_no_nibux_beside_the_engine_is_a_failure() {
-        let runner = Recorder {
+    fn nbx_code_is_installed_as_its_own_uv_tool_never_in_the_engine_environment() {
+        let runner = ToolRunner {
             calls: Mutex::new(Vec::new()),
             exit: 0,
         };
-        let exists = |p: &Path| p == Path::new("/data/engine-env/bin/python3");
+        // nibux is absent before the install and present after it
+        let looked = std::cell::Cell::new(0);
+        let exists = |p: &Path| {
+            looked.set(looked.get() + 1);
+            p == Path::new(NIBUX_IN_TOOL_BIN) && looked.get() > 1
+        };
         let outcome = install_nbx_code(
             &runner,
-            Path::new("/data/engine-env/bin/neurobrix"),
-            crate::engine::interpreters::Platform::MacOs,
+            &|name| (name == "uv").then(|| PathBuf::from("/opt/uv/uv")),
+            &tool_host(),
+            Path::new("/data"),
             &exists,
-            &|_| None,
+        );
+        assert!(outcome.success, "{outcome:?}");
+        let calls = runner.calls.lock().unwrap();
+        let lines: Vec<String> = calls.iter().map(|c| c.1.join(" ")).collect();
+        assert_eq!(
+            lines,
+            [
+                "tool dir --bin".to_owned(),
+                format!(
+                    "tool install --python-preference only-managed {}",
+                    crate::engine::nibux::NBX_CODE_PACKAGE
+                ),
+            ]
+        );
+        assert!(calls.iter().all(|c| c.0 == Path::new("/opt/uv/uv")));
+        assert!(
+            calls[1]
+                .2
+                .iter()
+                .any(|(k, v)| k == "UV_PYTHON_INSTALL_DIR" && v.starts_with("/data")),
+            "the Python is the one uv provides in Studio's folder: {:?}",
+            calls[1].2
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|c| !c.1.iter().any(|a| a.contains("engine-env") || a == "pip")),
+            "the engine's environment is never touched: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_installed_nbx_code_is_brought_to_its_latest_with_uv_tool_upgrade() {
+        let runner = ToolRunner {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let outcome = install_nbx_code(
+            &runner,
+            &|name| (name == "uv").then(|| PathBuf::from("/opt/uv/uv")),
+            &tool_host(),
+            Path::new("/data"),
+            &|p: &Path| p == Path::new(NIBUX_IN_TOOL_BIN),
+        );
+        assert!(outcome.success, "{outcome:?}");
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(
+            calls.last().map(|c| c.1.join(" ")),
+            Some(format!(
+                "tool upgrade {}",
+                crate::engine::nibux::NBX_CODE_PACKAGE
+            ))
+        );
+    }
+
+    #[test]
+    fn an_install_that_leaves_no_nibux_in_the_tool_folder_is_a_failure() {
+        let runner = ToolRunner {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let outcome = install_nbx_code(
+            &runner,
+            &|name| (name == "uv").then(|| PathBuf::from("/opt/uv/uv")),
+            &tool_host(),
+            Path::new("/data"),
+            &|_| false,
         );
         assert!(!outcome.success);
         assert!(outcome.message.contains("nibux"), "{}", outcome.message);
+        assert!(
+            outcome.message.contains("/home/u/.local/bin"),
+            "{}",
+            outcome.message
+        );
+    }
+
+    #[test]
+    fn a_failed_uv_tool_install_is_named_with_uvs_output() {
+        let runner = ToolRunner {
+            calls: Mutex::new(Vec::new()),
+            exit: 1,
+        };
+        let outcome = install_nbx_code(
+            &runner,
+            &|name| (name == "uv").then(|| PathBuf::from("/opt/uv/uv")),
+            &tool_host(),
+            Path::new("/data"),
+            &|_| false,
+        );
+        assert!(!outcome.success);
+        assert!(outcome.message.contains("NBX Code"), "{}", outcome.message);
     }
 
     #[test]

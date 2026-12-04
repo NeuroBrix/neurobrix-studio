@@ -287,7 +287,7 @@ export class StudioState {
     this.nibuxStatus = await getNibuxStatus();
   }
 
-  /** The Code panel's "Install NBX Code": installs it beside the engine, then looks again. */
+  /** The Code panel's "Install NBX Code": installs it as its own uv tool, then looks again. */
   async installNbxCode(): Promise<void> {
     if (this.nibuxInstalling) return;
     this.nibuxInstalling = true;
