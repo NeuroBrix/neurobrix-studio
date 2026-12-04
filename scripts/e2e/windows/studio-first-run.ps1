@@ -27,41 +27,94 @@ function Read-StudioSettings([string]$Path) {
   }
 }
 
-function Write-FailureDiagnostics([string]$LogPath, [string]$DataDir, [string]$EnvDir, [string]$SettingsPath, [string]$ManagedExe, [string]$OutDirPath) {
-  '--- Studio first-run failure diagnostics ---' | Tee-Object -FilePath $LogPath -Append | Out-Host
+function Collect-FirstRunOutputs(
+  [string]$LogPath,
+  [string]$DataDir,
+  [string]$EnvDir,
+  [string]$SettingsPath,
+  [string]$ManagedExe,
+  [string]$OutDirPath,
+  [bool]$Succeeded
+) {
+  # Always collect Studio settings, managed-env metadata, engine info/plan, and
+  # any Studio or engine logs into $OutDir so the workflow artifact captures
+  # them on both pass and failure.
   if (Test-Path $SettingsPath) {
     Copy-Item $SettingsPath (Join-Path $OutDirPath 'studio-settings.json') -Force -ErrorAction SilentlyContinue
-    "settings.json ($SettingsPath):" | Tee-Object -FilePath $LogPath -Append | Out-Host
-    Get-Content $SettingsPath -Raw -ErrorAction SilentlyContinue | Tee-Object -FilePath $LogPath -Append | Out-Host
-  } else {
-    "settings.json: missing ($SettingsPath)" | Tee-Object -FilePath $LogPath -Append | Out-Host
   }
 
   $pyvenvCfg = Join-Path $EnvDir 'pyvenv.cfg'
   if (Test-Path $pyvenvCfg) {
-    "engine-env pyvenv.cfg ($pyvenvCfg):" | Tee-Object -FilePath $LogPath -Append | Out-Host
-    Get-Content $pyvenvCfg -Raw -ErrorAction SilentlyContinue | Tee-Object -FilePath $LogPath -Append | Out-Host
-  } else {
-    "engine-env pyvenv.cfg: missing (env dir exists=$(Test-Path $EnvDir))" | Tee-Object -FilePath $LogPath -Append | Out-Host
+    Copy-Item $pyvenvCfg (Join-Path $OutDirPath 'studio-engine-pyvenv.cfg') -Force -ErrorAction SilentlyContinue
   }
 
-  $scriptsDir = Join-Path $EnvDir 'Scripts'
-  if (Test-Path $scriptsDir) {
-    $entries = (Get-ChildItem -Path $scriptsDir -Name -ErrorAction SilentlyContinue | Select-Object -First 40) -join ', '
-    "engine-env Scripts: $entries" | Tee-Object -FilePath $LogPath -Append | Out-Host
-  }
-
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
   if (Test-Path $ManagedExe) {
-    Invoke-Logged $LogPath $ManagedExe @('setup', '--plan-only', '--json') | Out-Null
+    $infoOut = & $ManagedExe info --json 2>&1 | ForEach-Object { "$_" }
+    $infoOut | Out-File -FilePath (Join-Path $OutDirPath 'studio-engine-info.json') -Encoding utf8
+    "> $ManagedExe info --json (exit $LASTEXITCODE)" | Tee-Object -FilePath $LogPath -Append | Out-Host
+    $infoOut | Tee-Object -FilePath $LogPath -Append | Out-Host
+
+    $planOut = & $ManagedExe setup --plan-only --json 2>&1 | ForEach-Object { "$_" }
+    $planOut | Out-File -FilePath (Join-Path $OutDirPath 'studio-setup-plan.json') -Encoding utf8
+    if (-not $Succeeded) {
+      "> $ManagedExe setup --plan-only --json (exit $LASTEXITCODE)" | Tee-Object -FilePath $LogPath -Append | Out-Host
+      $planOut | Tee-Object -FilePath $LogPath -Append | Out-Host
+    }
+  }
+  $ErrorActionPreference = $previous
+
+  $collectedLogsDir = Join-Path $OutDirPath 'studio-logs'
+  $logSources = @(
+    @{ Name = 'studio-appdata'; Dir = $DataDir },
+    @{ Name = 'neurobrix-logs'; Dir = (Join-Path $env:USERPROFILE '.neurobrix\logs') }
+  )
+  foreach ($src in $logSources) {
+    if (-not (Test-Path $src.Dir)) { continue }
+    $files = Get-ChildItem -Path $src.Dir -Filter '*.log' -File -ErrorAction SilentlyContinue
+    if ($files) {
+      $dest = Join-Path $collectedLogsDir $src.Name
+      New-Item -ItemType Directory -Force -Path $dest | Out-Null
+      foreach ($file in $files) {
+        Copy-Item $file.FullName (Join-Path $dest $file.Name) -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+  $daemonLog = Join-Path $env:USERPROFILE '.neurobrix\daemon.log'
+  if (Test-Path $daemonLog) {
+    New-Item -ItemType Directory -Force -Path $collectedLogsDir | Out-Null
+    Copy-Item $daemonLog (Join-Path $collectedLogsDir 'daemon.log') -Force -ErrorAction SilentlyContinue
   }
 
-  $logDirs = @($DataDir, (Join-Path $env:USERPROFILE '.neurobrix\logs'))
-  foreach ($dir in $logDirs) {
-    if (-not (Test-Path $dir)) { continue }
-    $files = Get-ChildItem -Path $dir -Filter '*.log' -File -ErrorAction SilentlyContinue
-    foreach ($file in $files) {
-      "--- tail $($file.FullName) ---" | Tee-Object -FilePath $LogPath -Append | Out-Host
-      Get-Content $file.FullName -Tail 80 -ErrorAction SilentlyContinue | Tee-Object -FilePath $LogPath -Append | Out-Host
+  if (-not $Succeeded) {
+    '--- Studio first-run failure diagnostics ---' | Tee-Object -FilePath $LogPath -Append | Out-Host
+    if (Test-Path $SettingsPath) {
+      "settings.json ($SettingsPath):" | Tee-Object -FilePath $LogPath -Append | Out-Host
+      Get-Content $SettingsPath -Raw -ErrorAction SilentlyContinue | Tee-Object -FilePath $LogPath -Append | Out-Host
+    } else {
+      "settings.json: missing ($SettingsPath)" | Tee-Object -FilePath $LogPath -Append | Out-Host
+    }
+
+    if (Test-Path $pyvenvCfg) {
+      "engine-env pyvenv.cfg ($pyvenvCfg):" | Tee-Object -FilePath $LogPath -Append | Out-Host
+      Get-Content $pyvenvCfg -Raw -ErrorAction SilentlyContinue | Tee-Object -FilePath $LogPath -Append | Out-Host
+    } else {
+      "engine-env pyvenv.cfg: missing (env dir exists=$(Test-Path $EnvDir))" | Tee-Object -FilePath $LogPath -Append | Out-Host
+    }
+
+    $scriptsDir = Join-Path $EnvDir 'Scripts'
+    if (Test-Path $scriptsDir) {
+      $entries = (Get-ChildItem -Path $scriptsDir -Name -ErrorAction SilentlyContinue | Select-Object -First 40) -join ', '
+      "engine-env Scripts: $entries" | Tee-Object -FilePath $LogPath -Append | Out-Host
+    }
+
+    if (Test-Path $collectedLogsDir) {
+      $collected = Get-ChildItem -Path $collectedLogsDir -Filter '*.log' -File -Recurse -ErrorAction SilentlyContinue
+      foreach ($file in $collected) {
+        "--- tail $($file.FullName) ---" | Tee-Object -FilePath $LogPath -Append | Out-Host
+        Get-Content $file.FullName -Tail 80 -ErrorAction SilentlyContinue | Tee-Object -FilePath $LogPath -Append | Out-Host
+      }
     }
   }
 }
@@ -71,6 +124,8 @@ $dataDir = Join-Path $env:APPDATA 'es.neurobrix.studio'
 $envDir = Join-Path $dataDir 'engine-env'
 $managed = Join-Path $envDir 'Scripts\neurobrix.exe'
 $settings = Join-Path $dataDir 'settings.json'
+$studioStdout = Join-Path $OutDir 'studio-stdout.log'
+$studioStderr = Join-Path $OutDir 'studio-stderr.log'
 
 "python on PATH: $((Get-Command python -ErrorAction SilentlyContinue).Source)" | Tee-Object -FilePath $log | Out-Host
 if ($env:NBX_E2E_ENGINE_WHEELS) {
@@ -83,7 +138,7 @@ $hadSettings = Test-Path $settings
 $initialSettingsMtime = if ($hadSettings) { (Get-Item $settings).LastWriteTimeUtc } else { [DateTime]::MinValue }
 
 $started = Get-Date
-$studio = Start-Process -FilePath $StudioExe -PassThru
+$studio = Start-Process -FilePath $StudioExe -RedirectStandardOutput $studioStdout -RedirectStandardError $studioStderr -PassThru
 $deadline = $started.AddMinutes($TimeoutMinutes)
 $stored = $null
 $setupAt = $null
@@ -118,13 +173,8 @@ $alive = -not $studio.HasExited
 "managed engine: $managed exists=$(Test-Path $managed)" | Tee-Object -FilePath $log -Append | Out-Host
 "stored engine path: $stored" | Tee-Object -FilePath $log -Append | Out-Host
 "engine setup completed at (unix s): $setupAt" | Tee-Object -FilePath $log -Append | Out-Host
-if (Test-Path $managed) {
-  Invoke-Logged $log $managed @('info', '--json') | Out-Null
-}
 $succeeded = $alive -and (Test-Path $managed) -and ($stored -eq $managed) -and ($null -ne $setupAt)
-if (-not $succeeded) {
-  Write-FailureDiagnostics -LogPath $log -DataDir $dataDir -EnvDir $envDir -SettingsPath $settings -ManagedExe $managed -OutDirPath $OutDir
-}
+Collect-FirstRunOutputs -LogPath $log -DataDir $dataDir -EnvDir $envDir -SettingsPath $settings -ManagedExe $managed -OutDirPath $OutDir -Succeeded $succeeded
 if ($alive) { Stop-Process -Id $studio.Id -Force -ErrorAction SilentlyContinue }
 Assert-True $alive 'Studio exited during its first run.'
 Assert-True (Test-Path $managed) "Studio did not install its engine within $TimeoutMinutes minutes."
