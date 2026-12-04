@@ -238,6 +238,9 @@ export const fr: Messages = {
       "Déchargez d’abord le modèle : le stockage ne peut pas être vidé pendant qu’un modèle est chargé.",
     blockedDownloading:
       "Attendez la fin du téléchargement : le stockage ne peut pas être vidé pendant un téléchargement.",
+    keepArchiveLabel: "Conserver les archives de modèles téléchargées (.nbx)",
+    keepArchiveHelp:
+      "Les conserver permet de réinstaller un modèle hors ligne ou de le copier sur une autre machine, et occupe deux fois plus d’espace. Décoché, chaque archive est supprimée après l’installation : une seule copie reste sur le disque.",
     reading: "Lecture…",
   },
 };

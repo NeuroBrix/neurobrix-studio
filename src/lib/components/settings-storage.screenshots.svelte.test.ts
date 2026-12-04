@@ -18,6 +18,8 @@ test("Settings > Storage, light and dark", async () => {
   vi.stubGlobal("isTauri", true);
   mockIPC((command, args) => {
     const part = (args as { part?: string }).part;
+    if (command === "keep_archive_get")
+      return { key: "keep_archive", value: false, default: false };
     if (command !== "storage_report") throw new Error(`Unexpected native command: ${command}`);
     return {
       dryRun: true,

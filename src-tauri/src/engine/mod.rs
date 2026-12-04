@@ -1,3 +1,4 @@
+pub mod archive_setting;
 pub mod catalog;
 pub mod cleanup;
 pub mod client;

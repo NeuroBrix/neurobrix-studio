@@ -632,6 +632,21 @@ export async function storageClear(part: StoragePart): Promise<StorageReport> {
   return invoke<StorageReport>("storage_clear", { part });
 }
 
+/** The engine's `keep_archive` setting: keep a model's .nbx archive after installing it. */
+export interface KeepArchiveSetting {
+  key: string;
+  value: boolean;
+  default: boolean;
+}
+
+export async function keepArchiveGet(): Promise<KeepArchiveSetting> {
+  return invoke<KeepArchiveSetting>("keep_archive_get");
+}
+
+export async function keepArchiveSet(value: boolean): Promise<KeepArchiveSetting> {
+  return invoke<KeepArchiveSetting>("keep_archive_set", { value });
+}
+
 export function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];

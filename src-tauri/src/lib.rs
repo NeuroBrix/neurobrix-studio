@@ -71,6 +71,31 @@ async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
     engine::catalog::fetch_catalog(configured).await
 }
 
+/// Settings > Storage: the engine's `keep_archive` setting.
+#[tauri::command]
+async fn keep_archive_get(app: AppHandle) -> Result<engine::archive_setting::KeepArchive, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::archive_setting::run_with_engine(configured.as_deref(), None)
+    })
+    .await
+    .map_err(|e| format!("Storage task join error: {e}"))?
+}
+
+/// Settings > Storage: write the engine's `keep_archive` setting.
+#[tauri::command]
+async fn keep_archive_set(
+    value: bool,
+    app: AppHandle,
+) -> Result<engine::archive_setting::KeepArchive, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::archive_setting::run_with_engine(configured.as_deref(), Some(value))
+    })
+    .await
+    .map_err(|e| format!("Storage task join error: {e}"))?
+}
+
 /// Settings > Storage: what `part` holds (the engine's dry run; nothing is deleted).
 #[tauri::command]
 async fn storage_report(
@@ -461,6 +486,8 @@ pub fn run() {
             catalog_fetch,
             storage_report,
             storage_clear,
+            keep_archive_get,
+            keep_archive_set,
             catalog_import_model,
             catalog_cancel_import,
             engine_check_release,

@@ -235,6 +235,9 @@ export const en: Messages = {
     blockedServing: "Unload the model first: storage cannot be cleared while a model is loaded.",
     blockedDownloading:
       "Wait for the download to finish: storage cannot be cleared during a download.",
+    keepArchiveLabel: "Keep downloaded model archives (.nbx)",
+    keepArchiveHelp:
+      "Keeping them lets you reinstall a model offline or copy it to another machine, and uses twice the space. Unchecked, each archive is deleted after install, so one copy stays on disk.",
     reading: "Reading…",
   },
 };

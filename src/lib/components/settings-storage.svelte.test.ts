@@ -18,6 +18,7 @@ const CACHE = { dir: "/home/u/.neurobrix/cache", models: 3, bytes: 12 * GB };
 type Call = { command: string; part: unknown };
 let calls: Call[] = [];
 let cleared = { store: false, cache: false };
+let keep = false;
 
 function report(part: "store" | "cache", dryRun: boolean) {
   const empty = cleared[part];
@@ -39,12 +40,18 @@ function report(part: "store" | "cache", dryRun: boolean) {
 beforeEach(() => {
   calls = [];
   cleared = { store: false, cache: false };
+  keep = false;
   vi.stubGlobal("isTauri", true);
   studio.downloading = false;
   studio.serveStatus = { state: "stopped", port: 8765 };
   mockIPC((command, args) => {
     const part = (args as { part?: "store" | "cache" })?.part;
     calls.push({ command, part });
+    if (command === "keep_archive_get") return { key: "keep_archive", value: keep, default: false };
+    if (command === "keep_archive_set") {
+      keep = (args as { value: boolean }).value;
+      return { key: "keep_archive", value: keep, default: false };
+    }
     if (command === "storage_report" && part) return report(part, true);
     if (command === "storage_clear" && part) {
       const out = report(part, false);
@@ -69,7 +76,7 @@ test("shows the store and cache sizes read from the engine (dry runs only)", asy
   await expect
     .poll(() => screen.getByTestId("storage-store-detail").element().textContent ?? "")
     .toContain("2 archives");
-  expect(calls.every((c) => c.command === "storage_report")).toBe(true);
+  expect(calls.some((c) => c.command === "storage_clear")).toBe(false);
 });
 
 test("Clear store asks first, naming what goes and the space freed, then clears only the store", async () => {
@@ -131,4 +138,34 @@ test("an engine too old to report its storage is named, never guessed at", async
     .element(screen.getByRole("alert").first())
     .toHaveTextContent("This engine cannot report its storage; update the engine.");
   await expect.element(screen.getByRole("button", { name: "Clear store" })).toBeDisabled();
+});
+
+test("the keep-archives box shows the engine's setting, unchecked by default, and writes it", async () => {
+  const screen = await render(SettingsStorage);
+  const box = screen.getByRole("checkbox", { name: "Keep downloaded model archives (.nbx)" });
+  await expect.element(box).toBeEnabled();
+  await expect.element(box).not.toBeChecked();
+  await expect
+    .poll(() => screen.getByTestId("storage-keep-archive-help").element().textContent ?? "")
+    .toContain("twice the space");
+  await userEvent.click(box);
+  await expect.element(box).toBeChecked();
+  expect(calls.filter((c) => c.command === "keep_archive_set")).toHaveLength(1);
+  expect(keep).toBe(true);
+});
+
+test("an engine without the setting shows the box disabled with the reason, never a guessed value", async () => {
+  clearMocks();
+  mockIPC((command) => {
+    if (command === "keep_archive_get")
+      throw "This engine cannot keep or delete archives on its own; update the engine.";
+    if (command === "storage_report") return report("store", true);
+    throw new Error(`Unexpected native command: ${command}`);
+  });
+  const screen = await render(SettingsStorage);
+  const box = screen.getByRole("checkbox", { name: "Keep downloaded model archives (.nbx)" });
+  await expect.element(box).toBeDisabled();
+  await expect
+    .poll(() => screen.getByTestId("storage-keep-archive-error").element().textContent ?? "")
+    .toContain("update the engine");
 });

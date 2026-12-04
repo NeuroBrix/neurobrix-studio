@@ -237,6 +237,9 @@ export const es: Messages = {
       "Descarga primero el modelo de la memoria: no se puede vaciar el almacenamiento con un modelo cargado.",
     blockedDownloading:
       "Espera a que termine la descarga: no se puede vaciar el almacenamiento durante una descarga.",
+    keepArchiveLabel: "Conservar los archivos de modelos descargados (.nbx)",
+    keepArchiveHelp:
+      "Conservarlos permite reinstalar un modelo sin conexión o copiarlo a otro equipo, y ocupa el doble de espacio. Si no se marca, cada archivo se elimina tras la instalación y queda una sola copia en el disco.",
     reading: "Leyendo…",
   },
 };

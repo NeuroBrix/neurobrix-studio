@@ -78,17 +78,24 @@ pub fn read(outcome: &ProcessOutcome) -> Result<CleanReport, String> {
     if outcome.exit_code == Some(0) {
         return serde_json::from_str::<CleanReport>(stdout).map_err(|_| ENGINE_TOO_OLD.to_owned());
     }
-    if let Ok(refusal) = serde_json::from_str::<Refusal>(stdout) {
-        return Err(refusal.error);
+    Err(refusal(outcome, ENGINE_TOO_OLD))
+}
+
+/// What a non-zero engine exit says: its JSON `error`, else the end of its stderr.
+/// An engine that did not understand the request (unknown flags or command) gets `too_old`.
+pub(crate) fn refusal(outcome: &ProcessOutcome, too_old: &str) -> String {
+    if let Ok(refusal) = serde_json::from_str::<Refusal>(outcome.stdout.trim()) {
+        return refusal.error;
     }
     let stderr = outcome.stderr.trim();
-    // the engine did not understand the request: its clean has no --json / --dry-run
-    if stderr.is_empty() || stderr.contains("unrecognized arguments") {
-        return Err(ENGINE_TOO_OLD.to_owned());
+    if stderr.is_empty()
+        || stderr.contains("unrecognized arguments")
+        || stderr.contains("invalid choice")
+    {
+        return too_old.to_owned();
     }
-    // a refusal in another shape: the end of what the engine said
     let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
-    Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
+    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 /// Run `neurobrix clean` for `part` with the engine program `engine`.

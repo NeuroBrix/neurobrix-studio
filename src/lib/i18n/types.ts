@@ -243,6 +243,8 @@ export interface Messages {
     freed: string;
     blockedServing: string;
     blockedDownloading: string;
+    keepArchiveLabel: string;
+    keepArchiveHelp: string;
     reading: string;
   };
 }

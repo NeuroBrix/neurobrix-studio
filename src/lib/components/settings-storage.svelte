@@ -3,6 +3,9 @@
   import { i18n } from "#lib/i18n/index.svelte.js";
   import {
     formatBytes,
+    type KeepArchiveSetting,
+    keepArchiveGet,
+    keepArchiveSet,
     type StoragePart,
     type StorageReport,
     storageClear,
@@ -18,6 +21,9 @@
   let clearing = $state(false);
   let confirming = $state<StoragePart | null>(null);
   let freedNote = $state<string | null>(null);
+  let keepArchive = $state<KeepArchiveSetting | null>(null);
+  let keepArchiveError = $state<string | null>(null);
+  let keepArchiveSaving = $state(false);
 
   /** `{key}` in a translated line, replaced by its value. */
   function fill(template: string, values: Record<string, string | number>): string {
@@ -86,8 +92,35 @@
     }
   }
 
+  function message(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  async function readKeepArchive(): Promise<void> {
+    try {
+      keepArchive = await keepArchiveGet();
+      keepArchiveError = null;
+    } catch (err: unknown) {
+      keepArchive = null;
+      keepArchiveError = message(err);
+    }
+  }
+
+  async function writeKeepArchive(value: boolean): Promise<void> {
+    keepArchiveSaving = true;
+    try {
+      keepArchive = await keepArchiveSet(value);
+      keepArchiveError = null;
+    } catch (err: unknown) {
+      keepArchiveError = message(err);
+    } finally {
+      keepArchiveSaving = false;
+    }
+  }
+
   onMount(() => {
     void readAll();
+    void readKeepArchive();
   });
 </script>
 
@@ -132,6 +165,27 @@
       </button>
     </div>
   {/each}
+
+  <div class="space-y-1 rounded-lg border bg-muted/30 p-3.5">
+    <label class="flex items-center gap-2 text-sm font-medium">
+      <input
+        type="checkbox"
+        class="size-4"
+        checked={keepArchive?.value ?? false}
+        disabled={keepArchive === null || keepArchiveSaving}
+        onchange={(e) => writeKeepArchive(e.currentTarget.checked)}
+      >
+      {i18n.t.storage.keepArchiveLabel}
+    </label>
+    <p class="text-xs text-muted-foreground" data-testid="storage-keep-archive-help">
+      {i18n.t.storage.keepArchiveHelp}
+    </p>
+    {#if keepArchiveError}
+      <p role="alert" class="text-xs text-destructive" data-testid="storage-keep-archive-error">
+        {keepArchiveError}
+      </p>
+    {/if}
+  </div>
 
   {#if blocked}
     <p data-testid="storage-blocked" class="text-xs text-muted-foreground">{blocked}</p>
