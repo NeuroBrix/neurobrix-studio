@@ -38,11 +38,11 @@ $consentAnswer = Read-Match 'consent.log' 'server answer without the consent hea
 
 $rows = [ordered]@{
   'Studio installer' = (Or-Missing $(if ($installer) { "$(Split-Path $installer -Leaf) ($installerSha)" }))
-  'Studio first-run engine (Studio installs the latest from PyPI by itself; not the RC)' = (Or-Missing $studioEngine)
+  'Studio first-run engine (installed by Studio via PIP_FIND_LINKS when set, else PyPI)' = (Or-Missing $studioEngine)
   'Studio ran the engine setup itself (neurobrix setup, unix s)' = (Or-Missing $studioSetupAt)
   'Engine under test (the RC, installed in the test venv with PIP_FIND_LINKS)' = (Or-Missing $rcEngine)
   'Update check against PyPI' = (Or-Missing $update)
-  "TinyLlama CPU answer ($env:MODEL)" = (Or-Missing $answer)
+  "CPU answer ($env:MODEL)" = (Or-Missing $answer)
   'nibux' = (Or-Missing $nibuxVersion)
   "nibux answer ($env:NIBUX_MODEL)" = (Or-Missing $nibuxAnswer)
   'CPU-only consent contract: run without --accept-slow, exit (0 expected, not 75)' = (Or-Missing $consentRun)

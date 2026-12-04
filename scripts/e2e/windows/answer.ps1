@@ -1,4 +1,4 @@
-# Import TinyLlama, serve it on the CPU and get one answer: printed, and
+# Import the model, serve it on the CPU and get one answer: printed, and
 # asserted non-empty. The server is stopped at the end.
 param(
   [Parameter(Mandatory)] [string]$Model,
