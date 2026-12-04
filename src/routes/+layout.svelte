@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AccountAvatar from "#lib/components/account-avatar.svelte";
   import EngineMaintenanceNotice from "#lib/components/engine-maintenance-notice.svelte";
   import "./layout.css";
   import { Loader2, Lock, LogIn, LogOut, UserPlus } from "@lucide/svelte";
@@ -44,12 +45,6 @@
 
   const signedInUser = $derived(
     studio.authStatus.state === "signed_in" ? studio.authStatus.user : null,
-  );
-
-  const userInitial = $derived(
-    (signedInUser?.name || signedInUser?.username || signedInUser?.email || "U")
-      .slice(0, 1)
-      .toUpperCase(),
   );
 
   onMount(() => {
@@ -105,19 +100,7 @@
     <div class="mt-6 border-t border-sidebar-border pt-3">
       {#if signedInUser}
         <div class="flex items-center gap-2.5">
-          {#if signedInUser.image}
-            <img
-              src={signedInUser.image}
-              alt={signedInUser.name || signedInUser.email || "User"}
-              class="size-8 shrink-0 rounded-full border border-sidebar-border object-cover"
-            >
-          {:else}
-            <div
-              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-xs font-semibold text-sidebar-primary-foreground"
-            >
-              {userInitial}
-            </div>
-          {/if}
+          <AccountAvatar user={signedInUser} />
           <div class="min-w-0 flex-1">
             <p class="truncate text-xs font-semibold">
               {signedInUser.name || signedInUser.username || i18n.t.auth.signedInAs}

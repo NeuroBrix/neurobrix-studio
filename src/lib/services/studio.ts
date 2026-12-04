@@ -282,6 +282,8 @@ export interface HubUser {
   email?: string | null;
   image?: string | null;
   role: string;
+  /** The hub's own copy of the account picture, the one the app loads. */
+  avatarUrl?: string | null;
 }
 
 export type AuthStatus = { state: "signed_out" } | { state: "signed_in"; user: HubUser };
