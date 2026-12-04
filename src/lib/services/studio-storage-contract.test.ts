@@ -22,6 +22,8 @@ const REPORT = {
   store: { dir: "/s", archives: 1, partials: 0, unverified: 0, bytes: 10 },
   cache: null,
   freedBytes: 0,
+  kept: [],
+  failed: [],
 };
 
 test("a well-formed storage report and setting are returned as read", async () => {

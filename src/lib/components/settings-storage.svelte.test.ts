@@ -13,12 +13,14 @@ const STORE = {
   unverified: 1,
   bytes: 31 * GB,
 };
-const CACHE = { dir: "/home/u/.neurobrix/cache", models: 3, bytes: 12 * GB };
+const CACHE = { dir: "/home/u/.neurobrix/cache", models: 3, leftovers: 0, bytes: 12 * GB };
 
 type Call = { command: string; part: unknown };
 let calls: Call[] = [];
 let cleared = { store: false, cache: false };
 let keep = false;
+/** What the next clear's record adds: items kept, items not removed, the engine's error. */
+let clearExtra: Record<string, unknown> = {};
 
 function report(part: "store" | "cache", dryRun: boolean) {
   const empty = cleared[part];
@@ -34,6 +36,8 @@ function report(part: "store" | "cache", dryRun: boolean) {
     store,
     cache,
     freedBytes: dryRun ? 0 : part === "store" ? STORE.bytes : CACHE.bytes,
+    kept: [],
+    failed: [],
   };
 }
 
@@ -41,6 +45,8 @@ beforeEach(() => {
   calls = [];
   cleared = { store: false, cache: false };
   keep = false;
+  clearExtra = {};
+  studio.serveStarting = false;
   vi.stubGlobal("isTauri", true);
   studio.downloading = false;
   studio.serveStatus = { state: "stopped", port: 8765 };
@@ -54,7 +60,7 @@ beforeEach(() => {
     }
     if (command === "storage_report" && part) return report(part, true);
     if (command === "storage_clear" && part) {
-      const out = report(part, false);
+      const out = { ...report(part, false), ...clearExtra };
       cleared[part] = true;
       return out;
     }
@@ -66,6 +72,7 @@ afterEach(() => {
   clearMocks();
   vi.unstubAllGlobals();
   studio.downloading = false;
+  studio.serveStarting = false;
   studio.serveStatus = { state: "stopped", port: 8765 };
 });
 
@@ -104,7 +111,7 @@ test("cancelling the dialog clears nothing", async () => {
   expect(calls.some((c) => c.command === "storage_clear")).toBe(false);
 });
 
-test("both buttons are disabled with the reason while a model is loaded", async () => {
+test("while a model is served only Clear cache is disabled, with its reason; the store can be cleared", async () => {
   studio.serveStatus = {
     state: "running_owned",
     model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
@@ -112,11 +119,39 @@ test("both buttons are disabled with the reason while a model is loaded", async 
     port: 8765,
   };
   const screen = await render(SettingsStorage);
-  await expect.element(screen.getByRole("button", { name: "Clear store" })).toBeDisabled();
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
   await expect.element(screen.getByRole("button", { name: "Clear cache" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Clear store" })).toBeEnabled();
   await expect
     .poll(() => screen.getByTestId("storage-blocked").element().textContent ?? "")
-    .toContain("loaded");
+    .toContain("cache");
+});
+
+test("Clear cache is disabled while a model is loading", async () => {
+  studio.serveStarting = true;
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByTestId("storage-cache-size")).toHaveTextContent("12.0 GB");
+  await expect.element(screen.getByRole("button", { name: "Clear cache" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Clear store" })).toBeEnabled();
+});
+
+test("a clear shows what the engine kept and what it could not remove, each with its reason", async () => {
+  clearExtra = {
+    kept: [{ path: "/home/u/.neurobrix/store/b.nbx.part", why: "an import is downloading it" }],
+    failed: [{ path: "/home/u/.neurobrix/store/c.nbx", error: "Permission denied" }],
+    error: "clean could not remove 1 item(s): /home/u/.neurobrix/store/c.nbx: Permission denied",
+  };
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+  await userEvent.click(screen.getByRole("button", { name: "Clear store" }));
+  await userEvent.click(screen.getByRole("dialog").getByRole("button", { name: "Clear store" }));
+  const outcome = screen.getByTestId("storage-store-outcome");
+  await expect.poll(() => outcome.element().textContent ?? "").toContain("b.nbx.part");
+  await expect
+    .poll(() => outcome.element().textContent ?? "")
+    .toContain("an import is downloading it");
+  await expect.poll(() => outcome.element().textContent ?? "").toContain("c.nbx");
+  await expect.poll(() => outcome.element().textContent ?? "").toContain("Permission denied");
 });
 
 test("both buttons are disabled with the reason while a model downloads", async () => {

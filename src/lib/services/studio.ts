@@ -622,8 +622,14 @@ export const storageReportSchema = v.object({
       bytes: count,
     }),
   ),
-  cache: v.nullable(v.object({ dir: v.string(), models: count, bytes: count })),
+  cache: v.nullable(v.object({ dir: v.string(), models: count, leftovers: count, bytes: count })),
   freedBytes: count,
+  /** Left in place on purpose (a download still running, a model in use), each with why. */
+  kept: v.array(v.object({ path: v.string(), why: v.string() })),
+  /** Could not be removed, each with the system's error. */
+  failed: v.array(v.object({ path: v.string(), error: v.string() })),
+  /** Set when anything failed; the counts still state what was done. */
+  error: v.optional(v.string()),
 });
 
 export type StorageReport = v.InferOutput<typeof storageReportSchema>;

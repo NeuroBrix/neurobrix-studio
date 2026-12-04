@@ -242,6 +242,8 @@ export interface Messages {
     cancel: string;
     freed: string;
     blockedServing: string;
+    keptItem: string;
+    notRemovedItem: string;
     blockedDownloading: string;
     keepArchiveLabel: string;
     keepArchiveHelp: string;

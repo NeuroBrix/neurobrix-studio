@@ -234,7 +234,9 @@ export const es: Messages = {
     cancel: "Cancelar",
     freed: "{size} liberados.",
     blockedServing:
-      "Descarga primero el modelo de la memoria: no se puede vaciar el almacenamiento con un modelo cargado.",
+      "Descarga primero el modelo de la memoria: no se puede vaciar la caché mientras un modelo se carga o está cargado.",
+    keptItem: "Conservado {name}: {why}",
+    notRemovedItem: "No eliminado {name}: {error}",
     blockedDownloading:
       "Espera a que termine la descarga: no se puede vaciar el almacenamiento durante una descarga.",
     keepArchiveLabel: "Conservar los archivos de modelos descargados (.nbx)",

@@ -235,7 +235,9 @@ export const fr: Messages = {
     cancel: "Annuler",
     freed: "{size} libérés.",
     blockedServing:
-      "Déchargez d’abord le modèle : le stockage ne peut pas être vidé pendant qu’un modèle est chargé.",
+      "Déchargez d’abord le modèle : le cache ne peut pas être vidé pendant qu’un modèle se charge ou est chargé.",
+    keptItem: "Conservé {name} : {why}",
+    notRemovedItem: "Non supprimé {name} : {error}",
     blockedDownloading:
       "Attendez la fin du téléchargement : le stockage ne peut pas être vidé pendant un téléchargement.",
     keepArchiveLabel: "Conserver les archives de modèles téléchargées (.nbx)",

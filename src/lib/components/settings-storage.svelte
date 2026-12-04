@@ -23,6 +23,8 @@
   let clearing = $state(false);
   let confirming = $state<StoragePart | null>(null);
   let freedNote = $state<string | null>(null);
+  /** What the last clear of each part kept and could not remove, as the engine said it. */
+  let outcomes = $state<Record<StoragePart, StorageReport | null>>({ store: null, cache: null });
   let keepArchive = $state<KeepArchiveSetting | null>(null);
   let keepArchiveError = $state<string | null>(null);
   let keepArchiveSaving = $state(false);
@@ -54,14 +56,23 @@
     return bytes > 0 ? formatBytes(bytes) : i18n.t.storage.empty;
   }
 
-  /** Why clearing is not possible now, or null. */
-  const blocked = $derived(
-    studio.serveStatus.state === "running_owned"
-      ? i18n.t.storage.blockedServing
-      : studio.downloading
-        ? i18n.t.storage.blockedDownloading
-        : null,
-  );
+  /**
+   * Why clearing `part` is not possible now, or null. A download blocks both parts; a model that is
+   * loading or served reads from the cache only, so it blocks the cache and leaves the store alone.
+   */
+  function blockedFor(part: StoragePart): string | null {
+    if (studio.downloading) return i18n.t.storage.blockedDownloading;
+    if (part === "cache" && studio.isServing) return i18n.t.storage.blockedServing;
+    return null;
+  }
+
+  /** Each reason that holds now, once. */
+  const blockedReasons = $derived([...new Set(PARTS.map(blockedFor).filter((r) => r !== null))]);
+
+  /** A path's last part: the file or folder the person recognises. */
+  function nameOf(path: string): string {
+    return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  }
 
   async function read(part: StoragePart): Promise<void> {
     try {
@@ -81,16 +92,18 @@
 
   async function clear(part: StoragePart): Promise<void> {
     // checked again at the click: a download or a load may have started since the dialog opened
-    if (blocked !== null) return;
+    if (blockedFor(part) !== null) return;
     // the Clear button is disabled while clearing (and stays so once its part is empty): the
     // focus goes to the section's heading, never back to a disabled button
     closeDialog(headingEl);
     clearing = true;
     freedNote = null;
     clearErrors[part] = null;
+    outcomes[part] = null;
     try {
       const done = await storageClear(part);
       freedNote = fill(i18n.t.storage.freed, { size: formatBytes(done.freedBytes) });
+      outcomes[part] = done.kept.length > 0 || done.failed.length > 0 ? done : null;
     } catch (err: unknown) {
       clearErrors[part] = message(err);
     } finally {
@@ -227,6 +240,21 @@
             {fill(i18n.t.storage.cacheDetail, r.cache)}
           </p>
         {/if}
+        {#if outcomes[part]}
+          {@const done = outcomes[part]}
+          <ul class="mt-1 space-y-0.5 text-xs" data-testid="storage-{part}-outcome">
+            {#each done.kept as item (item.path)}
+              <li class="text-muted-foreground" title={item.path}>
+                {fill(i18n.t.storage.keptItem, { name: nameOf(item.path), why: item.why })}
+              </li>
+            {/each}
+            {#each done.failed as item (item.path)}
+              <li class="text-destructive" title={item.path}>
+                {fill(i18n.t.storage.notRemovedItem, { name: nameOf(item.path), error: item.error })}
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if clearErrors[part]}
           <p role="alert" class="mt-1 text-xs text-destructive">{clearErrors[part]}</p>
         {/if}
@@ -237,7 +265,7 @@
       <button
         type="button"
         class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted disabled:opacity-40"
-        disabled={blocked !== null || reading || clearing || !r || countOf(part) === 0}
+        disabled={blockedFor(part) !== null || reading || clearing || !r || countOf(part) === 0}
         onclick={(e) => openDialog(part, e.currentTarget)}
       >
         {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}
@@ -266,8 +294,10 @@
     {/if}
   </div>
 
-  {#if blocked}
-    <p data-testid="storage-blocked" class="text-xs text-muted-foreground">{blocked}</p>
+  {#if blockedReasons.length > 0}
+    <p data-testid="storage-blocked" class="text-xs text-muted-foreground">
+      {blockedReasons.join(" ")}
+    </p>
   {/if}
   {#if freedNote}
     <p role="status" class="text-xs text-emerald-700 dark:text-emerald-300">{freedNote}</p>
@@ -292,8 +322,10 @@
         size: formatBytes(bytesOf(part)),
       })}
     </p>
-    {#if blocked}
-      <p class="mt-3 text-sm text-destructive" data-testid="storage-confirm-blocked">{blocked}</p>
+    {#if confirming && blockedFor(confirming)}
+      <p class="mt-3 text-sm text-destructive" data-testid="storage-confirm-blocked">
+        {blockedFor(confirming)}
+      </p>
     {/if}
     <div class="mt-5 flex justify-end gap-2">
       <button
@@ -308,7 +340,7 @@
         type="button"
         class="rounded-md bg-destructive px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-40"
         bind:this={confirmBtn}
-        disabled={blocked !== null}
+        disabled={confirming === null || blockedFor(confirming) !== null}
         onclick={() => clear(part)}
       >
         {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}

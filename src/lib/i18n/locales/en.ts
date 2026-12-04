@@ -232,7 +232,10 @@ export const en: Messages = {
       "Delete the {count} installed models and free {size}? Each is installed again from the store when you use it, or downloaded again if its archive is gone.",
     cancel: "Cancel",
     freed: "{size} freed.",
-    blockedServing: "Unload the model first: storage cannot be cleared while a model is loaded.",
+    blockedServing:
+      "Unload the model first: the cache cannot be cleared while a model is loading or loaded.",
+    keptItem: "Kept {name}: {why}",
+    notRemovedItem: "Not removed {name}: {error}",
     blockedDownloading:
       "Wait for the download to finish: storage cannot be cleared during a download.",
     keepArchiveLabel: "Keep downloaded model archives (.nbx)",

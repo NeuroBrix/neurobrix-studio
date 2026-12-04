@@ -27,8 +27,13 @@ test("Settings > Storage, light and dark", async () => {
         part === "store"
           ? { dir: "~/.neurobrix/store", archives: 2, partials: 1, unverified: 1, bytes: 31 * GB }
           : null,
-      cache: part === "cache" ? { dir: "~/.neurobrix/cache", models: 3, bytes: 12 * GB } : null,
+      cache:
+        part === "cache"
+          ? { dir: "~/.neurobrix/cache", models: 3, leftovers: 0, bytes: 12 * GB }
+          : null,
       freedBytes: 0,
+      kept: [],
+      failed: [],
     };
   });
   for (const theme of ["light", "dark"] as const) {

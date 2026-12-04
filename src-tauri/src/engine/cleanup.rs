@@ -44,7 +44,23 @@ pub struct StoreReport {
 pub struct CacheReport {
     pub dir: String,
     pub models: u64,
+    /// Folders in the cache that are not an installed model (an interrupted install).
+    pub leftovers: u64,
     pub bytes: u64,
+}
+
+/// Something `clean` left in place on purpose, and why (a download still running, a model in use).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Kept {
+    pub path: String,
+    pub why: String,
+}
+
+/// Something `clean` tried to remove and could not, with the system's error.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NotRemoved {
+    pub path: String,
+    pub error: String,
 }
 
 /// One `neurobrix clean --json` record.
@@ -55,6 +71,11 @@ pub struct CleanReport {
     pub store: Option<StoreReport>,
     pub cache: Option<CacheReport>,
     pub freed_bytes: u64,
+    pub kept: Vec<Kept>,
+    pub failed: Vec<NotRemoved>,
+    /// Set when anything failed; the counts above still state what was done.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// The engine's arguments: a dry run reads, `-y` clears.
@@ -72,13 +93,18 @@ struct Refusal {
     error: String,
 }
 
-/// Read the engine's answer.
+/// Read the engine's answer. A non-zero exit that still carries the whole record is a clear that
+/// failed on some items: it is returned, with its `error`, so what was done is shown. Any other
+/// non-zero exit is a refusal (nothing was deleted).
 pub fn read(outcome: &ProcessOutcome) -> Result<CleanReport, String> {
     let stdout = outcome.stdout.trim();
     if outcome.exit_code == Some(0) {
         return serde_json::from_str::<CleanReport>(stdout).map_err(|_| ENGINE_TOO_OLD.to_owned());
     }
-    Err(refusal(outcome, ENGINE_TOO_OLD))
+    match serde_json::from_str::<CleanReport>(stdout) {
+        Ok(partial) if partial.error.is_some() => Ok(partial),
+        _ => Err(refusal(outcome, ENGINE_TOO_OLD)),
+    }
 }
 
 /// What a non-zero engine exit says: its JSON `error`, else the end of its stderr.
@@ -152,7 +178,7 @@ mod tests {
 
     #[test]
     fn the_store_record_is_read_with_its_unfinished_and_broken_downloads() {
-        let json = r#"{"dry_run": true, "store": {"dir": "/h/.neurobrix/store", "archives": 2, "partials": 1, "unverified": 1, "bytes": 31000000000}, "cache": null, "freed_bytes": 0}"#;
+        let json = r#"{"dry_run": true, "store": {"dir": "/h/.neurobrix/store", "archives": 2, "partials": 1, "unverified": 1, "bytes": 31000000000}, "cache": null, "freed_bytes": 0, "kept": [], "failed": []}"#;
         let report = read(&outcome(0, json, "Store: 4 file(s)")).expect("read");
         assert!(report.dry_run);
         assert_eq!(
@@ -170,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_clear_reports_what_it_freed() {
-        let json = r#"{"dry_run": false, "store": null, "cache": {"dir": "/h/.neurobrix/cache", "models": 3, "bytes": 9000}, "freed_bytes": 9000}"#;
+        let json = r#"{"dry_run": false, "store": null, "cache": {"dir": "/h/.neurobrix/cache", "models": 3, "leftovers": 0, "bytes": 9000}, "freed_bytes": 9000, "kept": [], "failed": []}"#;
         let report = read(&outcome(0, json, "")).expect("read");
         assert_eq!(report.freed_bytes, 9000);
         assert_eq!(report.cache.map(|c| c.models), Some(3));
@@ -180,7 +206,7 @@ mod tests {
     /// beside the contract's, on a reading and on a refusal.
     #[test]
     fn the_engines_own_records_are_read_with_their_schema_and_version_keys() {
-        let json = r#"{"schema": "neurobrix.clean/1", "engine": "0.7.11", "dry_run": true, "store": {"dir": "/h/.neurobrix/store", "archives": 1, "partials": 1, "unverified": 0, "bytes": 913309696}, "cache": null, "freed_bytes": 0}"#;
+        let json = r#"{"schema": "neurobrix.clean/1", "engine": "0.7.11", "dry_run": true, "store": {"dir": "/h/.neurobrix/store", "archives": 1, "partials": 1, "unverified": 0, "bytes": 913309696}, "cache": null, "freed_bytes": 0, "kept": [], "failed": []}"#;
         let report = read(&outcome(0, json, "")).expect("read");
         assert_eq!(
             report.store.map(|s| (s.archives, s.partials, s.bytes)),
@@ -192,6 +218,32 @@ mod tests {
             err,
             "An import is downloading into the store: wait for it or stop it."
         );
+    }
+
+    /// A clear that removed some things and failed on others exits 1 with the whole record:
+    /// what it freed, what it kept and why, what it could not remove. All of it is shown.
+    #[test]
+    fn a_clear_that_failed_on_some_items_still_reports_what_it_did_kept_and_failed() {
+        let json = r#"{"schema": "neurobrix.clean/1", "engine": "0.7.11", "dry_run": false, "store": {"dir": "/h/.neurobrix/store", "archives": 1, "partials": 0, "unverified": 0, "bytes": 5000}, "cache": null, "freed_bytes": 5000, "kept": [{"path": "/h/.neurobrix/store/b.nbx.part", "why": "an import is downloading it"}], "failed": [{"path": "/h/.neurobrix/store/c.nbx", "error": "Permission denied"}], "error": "clean could not remove 1 item(s): /h/.neurobrix/store/c.nbx: Permission denied"}"#;
+        let report = read(&outcome(1, json, "")).expect("a partial clear is a report");
+        assert_eq!(report.freed_bytes, 5000);
+        assert_eq!(
+            report.kept,
+            vec![Kept {
+                path: "/h/.neurobrix/store/b.nbx.part".into(),
+                why: "an import is downloading it".into()
+            }]
+        );
+        assert_eq!(
+            report.failed,
+            vec![NotRemoved {
+                path: "/h/.neurobrix/store/c.nbx".into(),
+                error: "Permission denied".into()
+            }]
+        );
+        assert!(report
+            .error
+            .is_some_and(|e| e.contains("could not remove 1 item")));
     }
 
     #[test]
