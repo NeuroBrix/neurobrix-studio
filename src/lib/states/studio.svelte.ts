@@ -19,6 +19,7 @@ import {
   getNibuxStatus,
   getServeStatus,
   importHubModel,
+  installNbxCode,
   isNativeRuntime,
   listHistory,
   listProjects,
@@ -183,6 +184,10 @@ export class StudioState {
 
   // nibux (Code tab)
   nibuxStatus = $state.raw<NibuxAvailability>({ available: false });
+  /** NBX Code is being installed from the Code panel. */
+  nibuxInstalling = $state(false);
+  /** Why the last NBX Code install failed, with the tail of its output. */
+  nibuxInstallError = $state<string | null>(null);
   nibuxTaskId = $state<string | null>(null);
   nibuxRunning = $state(false);
   nibuxLogs = $state<NibuxLogLine[]>([]);
@@ -301,6 +306,24 @@ export class StudioState {
 
   async refreshNibuxStatus(): Promise<void> {
     this.nibuxStatus = await getNibuxStatus();
+  }
+
+  /** The Code panel's "Install NBX Code": installs it as its own uv tool, then looks again. */
+  async installNbxCode(): Promise<void> {
+    if (this.nibuxInstalling) return;
+    this.nibuxInstalling = true;
+    this.nibuxInstallError = null;
+    try {
+      const outcome = await installNbxCode();
+      if (!outcome.success) {
+        this.nibuxInstallError = [outcome.message, outcome.diagnostics].filter(Boolean).join("\n");
+      }
+      await this.refreshNibuxStatus();
+    } catch (err: unknown) {
+      this.nibuxInstallError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.nibuxInstalling = false;
+    }
   }
 
   selectModel(model: CatalogModel): void {

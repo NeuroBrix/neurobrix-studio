@@ -74,6 +74,8 @@ export interface Messages {
     mediaPending: string;
     codeAgentBanner: string;
     nibuxMissing: string;
+    nibuxInstall: string;
+    nibuxInstalling: string;
     nibuxRunning: string;
     nibuxIdle: string;
     projectLabel: string;

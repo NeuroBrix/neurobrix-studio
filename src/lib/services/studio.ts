@@ -602,6 +602,14 @@ export async function writeProjectInstructions(projectId: string, markdown: stri
   await invoke("projects_write_instructions", { projectId, markdown });
 }
 
+/** Install NBX Code (nibux) as its own uv tool, or bring it to its latest. */
+export async function installNbxCode(): Promise<UpgradeOutcome> {
+  if (!isTauri()) {
+    return { success: false, message: "Native Tauri runtime required to install NBX Code." };
+  }
+  return invoke<UpgradeOutcome>("nibux_install");
+}
+
 export async function getNibuxStatus(): Promise<NibuxAvailability> {
   if (!isTauri()) return { available: false };
   return invoke<NibuxAvailability>("nibux_status");
