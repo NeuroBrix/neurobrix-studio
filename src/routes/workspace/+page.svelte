@@ -322,11 +322,27 @@
         </div>
 
         {#if !studio.nibuxStatus.available}
-          <p
-            class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200"
+          <div
+            class="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200"
           >
-            {i18n.t.workspace.nibuxMissing}
-          </p>
+            <p class="min-w-0 flex-1">{i18n.t.workspace.nibuxMissing}</p>
+            <button
+              type="button"
+              class="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              onclick={() => studio.installNbxCode()}
+              disabled={studio.nibuxInstalling}
+            >
+              {studio.nibuxInstalling ? i18n.t.workspace.nibuxInstalling : i18n.t.workspace.nibuxInstall}
+            </button>
+          </div>
+          {#if studio.nibuxInstallError}
+            <p
+              role="alert"
+              class="whitespace-pre-wrap rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-xs text-destructive"
+            >
+              {studio.nibuxInstallError}
+            </p>
+          {/if}
         {/if}
 
         <div class="min-h-72 rounded-lg border bg-zinc-950 p-4 font-mono text-xs text-zinc-100">

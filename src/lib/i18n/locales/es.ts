@@ -43,7 +43,9 @@ export const es: Messages = {
     mediaPending: "Generando contenido multimedia en tu hardware local…",
     codeAgentBanner: "Agente de código en segundo plano impulsado por nibux (NBX Code).",
     nibuxMissing:
-      "No se encontró nibux en el PATH. Instala NBX Code (nibux) para ejecutar tareas en segundo plano.",
+      "NBX Code (nibux) ejecuta tareas de código en segundo plano. Studio lo instala junto al motor.",
+    nibuxInstall: "Instalar NBX Code",
+    nibuxInstalling: "Instalando NBX Code…",
     nibuxRunning: "Agente en ejecución…",
     nibuxIdle: "Listo",
     projectLabel: "Proyecto",

@@ -589,6 +589,14 @@ export async function writeProjectInstructions(projectId: string, markdown: stri
   await invoke("projects_write_instructions", { projectId, markdown });
 }
 
+/** Install NBX Code (nibux), or bring it to its latest, in the engine's environment. */
+export async function installNbxCode(): Promise<UpgradeOutcome> {
+  if (!isTauri()) {
+    return { success: false, message: "Native Tauri runtime required to install NBX Code." };
+  }
+  return invoke<UpgradeOutcome>("nibux_install");
+}
+
 export async function getNibuxStatus(): Promise<NibuxAvailability> {
   if (!isTauri()) return { available: false };
   return invoke<NibuxAvailability>("nibux_status");

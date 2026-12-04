@@ -11,8 +11,38 @@ use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 
+use super::interpreters::Platform;
 use super::process::hidden_command;
 use super::terminal::{stream_terminal_chunks, TerminalLogBuffer};
+
+/// The Python package that carries NBX Code's `nibux` program.
+pub const NBX_CODE_PACKAGE: &str = "nbx-code";
+
+/// Where Studio runs `nibux` from: the program beside the engine's (NBX Code is installed
+/// into the engine's environment), else one on PATH. An app started from the Finder or
+/// the Start menu has no shell PATH, so the absolute path beside the engine comes first.
+pub fn locate(
+    engine: Option<&std::path::Path>,
+    platform: Platform,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+    on_path: &dyn Fn() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    engine
+        .and_then(|program| beside(program, platform, "nibux"))
+        .filter(|path| exists(path))
+        .or_else(on_path)
+}
+
+/// The program `stem` in the folder of `program`, in `platform`'s naming.
+pub(crate) fn beside(program: &std::path::Path, platform: Platform, stem: &str) -> Option<PathBuf> {
+    // split on the program's own separators: a Windows path is read the same on every host
+    let text = program.to_string_lossy();
+    let cut = text.rfind(['/', '\\'])?;
+    Some(platform.join(
+        std::path::Path::new(&text[..cut]),
+        &[&platform.program(stem)],
+    ))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,17 +102,26 @@ impl NibuxManager {
         Self::default()
     }
 
-    pub fn availability() -> NibuxAvailability {
-        match which::which("nibux") {
-            Ok(path) => NibuxAvailability {
+    /// Whether `nibux` can run, and from where (see [`locate`]); `engine` is the engine
+    /// program Studio uses.
+    pub fn availability(engine: Option<&std::path::Path>) -> NibuxAvailability {
+        match Self::program(engine) {
+            Some(path) => NibuxAvailability {
                 available: true,
                 executable_path: Some(path.to_string_lossy().into_owned()),
             },
-            Err(_) => NibuxAvailability {
+            None => NibuxAvailability {
                 available: false,
                 executable_path: None,
             },
         }
+    }
+
+    /// The `nibux` program on this machine, by absolute path.
+    pub fn program(engine: Option<&std::path::Path>) -> Option<PathBuf> {
+        locate(engine, Platform::current(), &|p| p.is_file(), &|| {
+            which::which("nibux").ok()
+        })
     }
 
     pub fn build_args(req: &NibuxRunRequest) -> Result<Vec<String>, String> {
@@ -152,10 +191,11 @@ impl NibuxManager {
         &self,
         req: NibuxRunRequest,
         on_event: Channel<NibuxStreamEvent>,
+        engine: Option<&std::path::Path>,
     ) -> Result<(), String> {
         let args = Self::build_args(&req)?;
-        let executable = which::which("nibux").map_err(|_| {
-            "The nibux binary was not found in PATH. Install NBX Code (nibux) to run background coding agents.".to_owned()
+        let executable = Self::program(engine).ok_or_else(|| {
+            "NBX Code (nibux) is not installed. Install it from the Code panel.".to_owned()
         })?;
 
         let mut cmd = hidden_command(&executable);
@@ -283,6 +323,42 @@ impl Drop for NibuxManager {
 
 #[cfg(test)]
 mod tests {
+
+    mod nbx_code_install {
+        use super::super::*;
+        use std::path::{Path, PathBuf};
+
+        const ENGINE: &str = "/data/engine-env/bin/neurobrix";
+
+        #[test]
+        fn nibux_beside_the_engine_comes_before_the_path() {
+            let beside = |p: &Path| p == Path::new("/data/engine-env/bin/nibux");
+            let on_path = || Some(PathBuf::from("/usr/local/bin/nibux"));
+            assert_eq!(
+                locate(Some(Path::new(ENGINE)), Platform::MacOs, &beside, &on_path),
+                Some(PathBuf::from("/data/engine-env/bin/nibux"))
+            );
+            let nowhere = |_: &Path| false;
+            assert_eq!(
+                locate(Some(Path::new(ENGINE)), Platform::MacOs, &nowhere, &on_path),
+                Some(PathBuf::from("/usr/local/bin/nibux")),
+                "with none beside the engine, one on PATH is used"
+            );
+            assert_eq!(
+                locate(Some(Path::new(ENGINE)), Platform::MacOs, &nowhere, &|| None),
+                None
+            );
+            assert_eq!(
+                locate(
+                    Some(Path::new("C:\\Studio\\engine-env\\Scripts\\neurobrix.exe")),
+                    Platform::Windows,
+                    &|p: &Path| p == Path::new("C:\\Studio\\engine-env\\Scripts\\nibux.exe"),
+                    &|| None
+                ),
+                Some(PathBuf::from("C:\\Studio\\engine-env\\Scripts\\nibux.exe"))
+            );
+        }
+    }
     use super::*;
     #[cfg(unix)]
     use std::process::Command;

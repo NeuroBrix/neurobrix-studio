@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use super::interpreters::{Machine, Platform};
 use super::managed_env;
+use super::nibux;
 use super::process::{ProcessFailure, ProcessOutcome, ProcessRunner};
 use super::terminal::normalize_terminal_output;
 use super::uv_provision::Download;
@@ -156,7 +157,7 @@ pub fn plan(
 }
 
 /// The interpreter of the environment whose scripts directory is `bin_dir`.
-fn env_python(bin_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+pub(crate) fn env_python(bin_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let platform = Platform::current();
     let stems: &[&str] = if platform == Platform::Windows {
         &["python"]
@@ -224,6 +225,81 @@ pub fn execute(
             ))
         }),
     }
+}
+
+/// `pip install` arguments that bring NBX Code to its latest version.
+const NBX_CODE_PIP_ARGS: &[&str] = &[
+    "-m",
+    "pip",
+    "install",
+    "--upgrade",
+    "--disable-pip-version-check",
+    "--quiet",
+    nibux::NBX_CODE_PACKAGE,
+];
+
+/// Install NBX Code, or bring it to its latest version, in the engine's environment.
+pub fn install_nbx_code(
+    runner: &dyn ProcessRunner,
+    engine: &std::path::Path,
+    platform: Platform,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+    find_tool: &dyn Fn(&str) -> Option<PathBuf>,
+) -> InstallOutcome {
+    const DONE: &str = "NBX Code installed (latest version).";
+    let stems: &[&str] = if platform == Platform::Windows {
+        &["python"]
+    } else {
+        &["python3", "python"]
+    };
+    let Some(python) = stems
+        .iter()
+        .filter_map(|stem| nibux::beside(engine, platform, stem))
+        .find(|path| exists(path))
+    else {
+        return fail(
+            "Studio could not find the Python of the engine's environment, so it cannot install NBX Code there.",
+            None,
+        );
+    };
+    let installed = if pip_is_usable(runner, &python) {
+        run_step(
+            runner,
+            &python,
+            NBX_CODE_PIP_ARGS,
+            DONE,
+            "pip could not install NBX Code.",
+        )
+    } else if let Some(uv) = find_tool("uv") {
+        let python_arg = python.to_string_lossy().into_owned();
+        run_step(
+            runner,
+            &uv,
+            &[
+                "pip",
+                "install",
+                "--python",
+                &python_arg,
+                "--upgrade",
+                nibux::NBX_CODE_PACKAGE,
+            ],
+            DONE,
+            "uv could not install NBX Code.",
+        )
+    } else {
+        return fail(
+            "The engine's environment has no pip and uv is not on PATH, so Studio cannot install NBX Code.",
+            None,
+        );
+    };
+    if installed.success && !nibux::beside(engine, platform, "nibux").is_some_and(|p| exists(&p)) {
+        return fail(
+            "NBX Code was installed, but its nibux program is not beside the engine. \
+             A pip setting (PIP_TARGET, PIP_PREFIX, PIP_USER or pip.conf) redirected the install.",
+            None,
+        );
+    }
+    installed
 }
 
 /// Upgrade the engine inside the environment of `python`: with that
@@ -650,6 +726,57 @@ mod tests {
                 stderr: "boom".into(),
             })
         }
+    }
+
+    #[test]
+    fn nbx_code_is_installed_at_its_latest_in_the_engine_environment() {
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let exists = |p: &Path| {
+            p == Path::new("/data/engine-env/bin/python3")
+                || p == Path::new("/data/engine-env/bin/nibux")
+        };
+        let outcome = install_nbx_code(
+            &runner,
+            Path::new("/data/engine-env/bin/neurobrix"),
+            crate::engine::interpreters::Platform::MacOs,
+            &exists,
+            &|_| None,
+        );
+        assert!(outcome.success, "{outcome:?}");
+        let calls = runner.calls.lock().unwrap();
+        let python = PathBuf::from("/data/engine-env/bin/python3");
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0].0, python);
+        assert!(calls[0].1.join(" ").starts_with("-m pip --version"));
+        assert_eq!(calls[1].0, python);
+        assert_eq!(
+            calls[1].1.join(" "),
+            format!(
+                "-m pip install --upgrade --disable-pip-version-check --quiet {}",
+                crate::engine::nibux::NBX_CODE_PACKAGE
+            )
+        );
+    }
+
+    #[test]
+    fn an_install_that_leaves_no_nibux_beside_the_engine_is_a_failure() {
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let exists = |p: &Path| p == Path::new("/data/engine-env/bin/python3");
+        let outcome = install_nbx_code(
+            &runner,
+            Path::new("/data/engine-env/bin/neurobrix"),
+            crate::engine::interpreters::Platform::MacOs,
+            &exists,
+            &|_| None,
+        );
+        assert!(!outcome.success);
+        assert!(outcome.message.contains("nibux"), "{}", outcome.message);
     }
 
     #[test]

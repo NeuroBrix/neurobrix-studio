@@ -12,6 +12,7 @@ use engine::daemon::{DaemonManager, DaemonStatus, MutationFailure};
 use engine::inference::{
     ChatStreamRequest, GeneratedMedia, ImageGenRequest, InferenceManager, StreamEvent,
 };
+use engine::installer::InstallOutcome;
 use engine::nibux::{NibuxAvailability, NibuxManager, NibuxRunRequest, NibuxStreamEvent};
 use engine::serve::{ServeManager, ServeStartConfig, ServeStatus};
 use engine::EngineAvailability;
@@ -116,14 +117,29 @@ async fn engine_upgrade(
     let executed = {
         let data_dir = data_dir.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            engine::catalog::install_or_upgrade_engine_blocking(
+            let mut executed = engine::catalog::install_or_upgrade_engine_blocking(
                 configured.as_deref(),
                 &data_dir,
                 &|step| {
                     // the install notice shows the step; a closed channel (window gone) changes nothing
                     let _ = on_step.send(step);
                 },
-            )
+            );
+            // NBX Code, once installed beside the engine, is kept at its latest with it
+            let engine_now = executed.new_engine_path.clone().or(configured);
+            if let (true, Some(engine)) = (executed.outcome.success, engine_now) {
+                if NibuxManager::program(Some(&engine))
+                    .is_some_and(|p| p.parent() == engine.parent())
+                {
+                    let code = install_nbx_code(&engine);
+                    executed.outcome.message =
+                        format!("{} {}", executed.outcome.message, code.message);
+                    if !code.success {
+                        executed.outcome.diagnostics = code.diagnostics;
+                    }
+                }
+            }
+            executed
         })
         .await
     };
@@ -311,18 +327,54 @@ fn projects_write_instructions(
 }
 
 #[tauri::command]
-fn nibux_status() -> NibuxAvailability {
-    NibuxManager::availability()
+fn nibux_status(app: AppHandle) -> NibuxAvailability {
+    NibuxManager::availability(configured_engine_path(&app).as_deref())
+}
+
+/// Install NBX Code (or bring it to its latest) in the engine's environment, the Code
+/// panel's "Install NBX Code" action.
+#[tauri::command]
+async fn nibux_install(app: AppHandle) -> InstallOutcome {
+    let Some(engine) = configured_engine_path(&app) else {
+        return InstallOutcome {
+            success: false,
+            message:
+                "Install the NeuroBrix engine first (Settings): NBX Code is installed beside it."
+                    .into(),
+            diagnostics: None,
+            full_log: None,
+        };
+    };
+    tauri::async_runtime::spawn_blocking(move || install_nbx_code(&engine))
+        .await
+        .unwrap_or_else(|e| InstallOutcome {
+            success: false,
+            message: "The NBX Code install task failed to complete.".into(),
+            diagnostics: Some(e.to_string()),
+            full_log: None,
+        })
+}
+
+fn install_nbx_code(engine: &std::path::Path) -> InstallOutcome {
+    engine::installer::install_nbx_code(
+        &engine::process::SystemProcessRunner,
+        engine,
+        engine::interpreters::Platform::current(),
+        &|p| p.is_file(),
+        &|name| which::which(name).ok(),
+    )
 }
 
 #[tauri::command]
 async fn nibux_run(
     request: NibuxRunRequest,
+    app: AppHandle,
     on_event: Channel<NibuxStreamEvent>,
     manager: State<'_, Arc<NibuxManager>>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(manager.inner());
-    tauri::async_runtime::spawn_blocking(move || mgr.run_task(request, on_event))
+    let engine = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || mgr.run_task(request, on_event, engine.as_deref()))
         .await
         .map_err(|e| format!("nibux task join error: {e}"))?
 }
@@ -468,6 +520,7 @@ pub fn run() {
             projects_read_memory,
             projects_write_instructions,
             nibux_status,
+            nibux_install,
             nibux_run,
             nibux_stop
         ])
