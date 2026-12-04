@@ -214,6 +214,35 @@ test("the dialog takes the focus, keeps Tab inside, closes on Escape and gives t
   expect(calls.some((c) => c.command === "storage_clear")).toBe(false);
 });
 
+test("the dialog is modal for the whole page: nothing outside the Storage section takes the focus", async () => {
+  const outside = document.createElement("button");
+  outside.textContent = "Another setting";
+  document.body.append(outside);
+  try {
+    const screen = await render(SettingsStorage);
+    await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+    await userEvent.click(screen.getByRole("button", { name: "Clear store" }));
+    const dialog = screen.getByRole("dialog");
+    await expect.poll(() => dialog.element().matches(":modal")).toBe(true);
+    outside.focus();
+    expect(document.activeElement).not.toBe(outside);
+  } finally {
+    outside.remove();
+  }
+});
+
+test("a clear that empties its part leaves the focus on the section, never on a disabled button", async () => {
+  const screen = await render(SettingsStorage);
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");
+  await userEvent.click(screen.getByRole("button", { name: "Clear store" }));
+  await userEvent.click(screen.getByRole("dialog").getByRole("button", { name: "Clear store" }));
+  await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("Empty");
+  await expect
+    .poll(() => document.activeElement)
+    .toBe(screen.getByTestId("storage-heading").element());
+  expect((document.activeElement as HTMLButtonElement).disabled ?? false).toBe(false);
+});
+
 test("a download that starts while the dialog is open disables the confirmation and names why", async () => {
   const screen = await render(SettingsStorage);
   await expect.element(screen.getByTestId("storage-store-size")).toHaveTextContent("31.0 GB");

@@ -82,7 +82,9 @@
   async function clear(part: StoragePart): Promise<void> {
     // checked again at the click: a download or a load may have started since the dialog opened
     if (blocked !== null) return;
-    closeDialog();
+    // the Clear button is disabled while clearing (and stays so once its part is empty): the
+    // focus goes to the section's heading, never back to a disabled button
+    closeDialog(headingEl);
     clearing = true;
     freedNote = null;
     clearErrors[part] = null;
@@ -142,8 +144,11 @@
     }
   });
 
-  // The confirm dialog: focus moves in, Tab stays inside, Escape closes, focus goes back.
+  // The confirm dialog is the browser's own modal (showModal): the whole page behind it is inert.
+  // Focus moves to Cancel, Tab stays inside, Escape closes, and the focus goes back.
   let opener: HTMLElement | null = null;
+  let dialogEl = $state<HTMLDialogElement | null>(null);
+  let headingEl = $state<HTMLHeadingElement | null>(null);
   let cancelBtn = $state<HTMLButtonElement | null>(null);
   let confirmBtn = $state<HTMLButtonElement | null>(null);
 
@@ -152,24 +157,29 @@
     confirming = part;
   }
 
-  function closeDialog(): void {
-    confirming = null;
-    const back = opener;
+  /** Closes the dialog; the focus goes to `to`, else back to the button that opened it. */
+  function closeDialog(to: HTMLElement | null = null): void {
+    const back = to ?? opener;
     opener = null;
-    // the opener may be disabled while clearing; it is focused again once the dialog is gone
-    queueMicrotask(() => back?.focus());
+    dialogEl?.close();
+    confirming = null;
+    back?.focus();
   }
 
   $effect(() => {
-    if (confirming && cancelBtn) cancelBtn.focus();
+    if (confirming && dialogEl && !dialogEl.open) {
+      dialogEl.showModal();
+      cancelBtn?.focus();
+    }
   });
 
+  function dialogCancel(event: Event): void {
+    // Escape: closed here, so the state and the focus follow
+    event.preventDefault();
+    closeDialog();
+  }
+
   function dialogKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeDialog();
-      return;
-    }
     if (event.key !== "Tab" || !cancelBtn) return;
     const stops = [cancelBtn, confirmBtn].filter(
       (b): b is HTMLButtonElement => b !== null && !b.disabled,
@@ -181,12 +191,16 @@
   }
 </script>
 
-<section
-  class="max-w-3xl space-y-4 rounded-xl border bg-background p-5"
-  inert={confirming !== null}
->
+<section class="max-w-3xl space-y-4 rounded-xl border bg-background p-5">
   <div>
-    <h2 class="text-lg font-semibold">{i18n.t.storage.title}</h2>
+    <h2
+      bind:this={headingEl}
+      tabindex="-1"
+      data-testid="storage-heading"
+      class="text-lg font-semibold outline-none"
+    >
+      {i18n.t.storage.title}
+    </h2>
     <p class="mt-1 text-sm text-muted-foreground">{i18n.t.storage.description}</p>
   </div>
 
@@ -258,46 +272,43 @@
 
 {#if confirming}
   {@const part = confirming}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
-    role="dialog"
-    aria-modal="true"
+  <dialog
+    bind:this={dialogEl}
+    class="m-auto w-full max-w-md rounded-xl border bg-background p-6 text-foreground shadow-xl backdrop:bg-black/50 backdrop:backdrop-blur-xs"
     aria-labelledby="storage-confirm-title"
-    tabindex="-1"
+    oncancel={dialogCancel}
     onkeydown={dialogKeydown}
   >
-    <div class="w-full max-w-md rounded-xl border bg-background p-6 text-foreground shadow-xl">
-      <h3 id="storage-confirm-title" class="text-lg font-semibold">
+    <h3 id="storage-confirm-title" class="text-lg font-semibold">
+      {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}
+    </h3>
+    <p class="mt-3 text-sm text-muted-foreground">
+      {fill(part === "store" ? i18n.t.storage.confirmStore : i18n.t.storage.confirmCache, {
+        count: countOf(part),
+        size: formatBytes(bytesOf(part)),
+      })}
+    </p>
+    {#if blocked}
+      <p class="mt-3 text-sm text-destructive" data-testid="storage-confirm-blocked">{blocked}</p>
+    {/if}
+    <div class="mt-5 flex justify-end gap-2">
+      <button
+        type="button"
+        class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted"
+        bind:this={cancelBtn}
+        onclick={() => closeDialog()}
+      >
+        {i18n.t.storage.cancel}
+      </button>
+      <button
+        type="button"
+        class="rounded-md bg-destructive px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-40"
+        bind:this={confirmBtn}
+        disabled={blocked !== null}
+        onclick={() => clear(part)}
+      >
         {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}
-      </h3>
-      <p class="mt-3 text-sm text-muted-foreground">
-        {fill(part === "store" ? i18n.t.storage.confirmStore : i18n.t.storage.confirmCache, {
-          count: countOf(part),
-          size: formatBytes(bytesOf(part)),
-        })}
-      </p>
-      {#if blocked}
-        <p class="mt-3 text-sm text-destructive" data-testid="storage-confirm-blocked">{blocked}</p>
-      {/if}
-      <div class="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted"
-          bind:this={cancelBtn}
-          onclick={closeDialog}
-        >
-          {i18n.t.storage.cancel}
-        </button>
-        <button
-          type="button"
-          class="rounded-md bg-destructive px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-40"
-          bind:this={confirmBtn}
-          disabled={blocked !== null}
-          onclick={() => clear(part)}
-        >
-          {part === "store" ? i18n.t.storage.clearStore : i18n.t.storage.clearCache}
-        </button>
-      </div>
+      </button>
     </div>
-  </div>
+  </dialog>
 {/if}
