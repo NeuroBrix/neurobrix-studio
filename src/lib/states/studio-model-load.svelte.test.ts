@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
 }));
 
+import { i18n } from "#lib/i18n/index.svelte.js";
 import { studio } from "./studio.svelte.js";
 
 const TINY: CatalogModel = {
@@ -35,11 +36,12 @@ const QWEN: CatalogModel = {
 type Call = [string, Record<string, unknown> | undefined];
 
 /** The serve daemon Studio owns, as the native side answers it. */
-function nativeServe(opts: { startFails?: string } = {}): Call[] {
+function nativeServe(opts: { startFails?: string; startWaits?: Promise<void> } = {}): Call[] {
   const calls: Call[] = [];
   native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     calls.push([command, args]);
     if (command === "serve_start") {
+      if (opts.startWaits) await opts.startWaits;
       const model = (args?.config as { model: string } | undefined)?.model;
       if (opts.startFails) return { state: "failed", reason: opts.startFails };
       return { state: "running_owned", model, baseUrl: "http://127.0.0.1:8765/v1", port: 8765 };
@@ -65,6 +67,9 @@ describe("Loading and unloading a model", () => {
     studio.workspaceMode = "chat";
     studio.messages = [];
     studio.modelLoadLine = null;
+    studio.outdatedModel = null;
+    studio.engineOutdatedModel = null;
+    studio.inferenceError = null;
   });
   afterEach(() => {
     native.invoke.mockReset();
@@ -122,6 +127,52 @@ describe("Loading and unloading a model", () => {
     await studio.unloadModel();
     expect(calls.some(([c]) => c === "serve_stop")).toBe(true);
     expect(studio.modelState).toEqual({ state: "unloaded" });
+  });
+
+  test("two sends while the model loads give one message and one stream", async () => {
+    let release: () => void = () => {};
+    const calls = nativeServe({ startWaits: new Promise<void>((r) => (release = r)) });
+    studio.selectModel(TINY);
+    const first = studio.sendPrompt("What is the capital of France?");
+    await vi.waitFor(() => expect(started(calls)).toEqual([TINY.slug]));
+    expect(studio.generating).toBe(true);
+    expect(studio.sendLoading).toBe(true);
+    const second = studio.sendPrompt("What is the capital of France?");
+    release();
+    await Promise.all([first, second]);
+    expect(calls.filter(([c]) => c === "inference_chat_stream")).toHaveLength(1);
+    expect(studio.messages.filter((m) => m.role === "user")).toHaveLength(1);
+    expect(studio.sendLoading).toBe(false);
+  });
+
+  test("a send whose inline load fails leaves Send usable again", async () => {
+    nativeServe({ startFails: "Not enough memory for this plan." });
+    studio.selectModel(TINY);
+    await studio.sendPrompt("Hello");
+    expect(studio.generating).toBe(false);
+    expect(studio.sendLoading).toBe(false);
+    expect(studio.inferenceError).toBe("Not enough memory for this plan.");
+  });
+
+  test("a send whose model is older than the engine runs is offered its update, never served", async () => {
+    const calls = nativeServe();
+    studio.selectModel({ ...TINY, containerFit: { kind: "modelOlder", local: "0.1", min: "0.2" } });
+    await studio.sendPrompt("Hello");
+    expect(started(calls)).toEqual([]);
+    expect(studio.outdatedModel?.slug).toBe(TINY.slug);
+    expect(studio.inferenceError).toBe(i18n.t.workspace.outdatedModel);
+    expect(studio.generating).toBe(false);
+  });
+
+  test("a send the engine refuses for an outdated container is offered the model update", async () => {
+    nativeServe({
+      startFails:
+        "NBX CONTAINER VERSION: container uses outdated container format 0.1 (supported: 0.2)",
+    });
+    studio.selectModel(TINY);
+    await studio.sendPrompt("Hello");
+    expect(studio.outdatedModel?.slug).toBe(TINY.slug);
+    expect(studio.inferenceError).toContain(i18n.t.workspace.outdatedModel);
   });
 
   test("a load that fails shows the reason as the model state", async () => {

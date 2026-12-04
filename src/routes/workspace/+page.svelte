@@ -483,7 +483,7 @@
       {placeholder}
       class="min-h-[2.75rem] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none"
     ></textarea>
-    {#if studio.generating || studio.nibuxRunning}
+    {#if (studio.generating || studio.nibuxRunning) && !studio.sendLoading}
       <button
         type="button"
         onclick={() => studio.stopGeneration()}
@@ -495,7 +495,7 @@
     {:else}
       <button
         type="submit"
-        disabled={!promptDraft.trim()}
+        disabled={!promptDraft.trim() || studio.sendLoading}
         class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
       >
         <Send class="size-4" />

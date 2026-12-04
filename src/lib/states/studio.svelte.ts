@@ -150,6 +150,8 @@ export class StudioState {
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloading = $state(false);
+  /** A send is loading its model inline: Send stays disabled (never Stop) until it is ready. */
+  sendLoading = $state(false);
   /** The person stopped the last download; what was downloaded is kept for the next one. */
   downloadCancelled = $state(false);
   /** The dialog was closed while downloading: it closes once the download has stopped. */
@@ -693,15 +695,20 @@ export class StudioState {
         ? this.serveStatus.model
         : undefined;
     this.modelLoadLine = { model: model.name, replaced, phase: "loading" };
+    this.inferenceError = null;
     const ready = await this.loadModel(model);
-    const reason = this.serveStatus.state === "failed" ? this.serveStatus.reason : undefined;
-    this.modelLoadLine = ready
-      ? { model: model.name, replaced, phase: "ready" }
-      : { model: model.name, replaced, phase: "error", reason };
-    if (!ready) {
-      this.inferenceError = reason ?? "Engine is not ready to serve the selected model.";
+    if (ready) {
+      this.modelLoadLine = { model: model.name, replaced, phase: "ready" };
+      return true;
     }
-    return ready;
+    // The serve's own note first: an engine refusal (with the model update for an outdated
+    // container), or the update a container outside the engine's range was already offered.
+    if (this.inferenceError === null) this.noteServeFailure(model);
+    this.inferenceError ??= "Engine is not ready to serve the selected model.";
+    const reason =
+      this.serveStatus.state === "failed" ? this.serveStatus.reason : this.inferenceError;
+    this.modelLoadLine = { model: model.name, replaced, phase: "error", reason };
+    return false;
   }
 
   cancelSlowPlanConsent(): string | null {
@@ -732,11 +739,22 @@ export class StudioState {
       this.openDownloadModal(this.selectedModel);
       return;
     }
+    // One send, one stream: from here a second send is refused, through the model's load too.
+    this.inferenceError = null;
+    this.generating = true;
     if (!this.isModelCurrentlyServing(this.selectedModel)) {
-      if (!(await this.loadInline(this.selectedModel))) return;
+      this.sendLoading = true;
+      const ready = await this.loadInline(this.selectedModel).finally(() => {
+        this.sendLoading = false;
+      });
+      if (!ready) {
+        this.generating = false;
+        return;
+      }
     }
 
     if (this.workspaceMode === "code") {
+      this.generating = false;
       await this.launchNibux(trimmed);
       return;
     }
@@ -747,9 +765,6 @@ export class StudioState {
     const capturedProjectId = this.activeProjectId;
     const capturedInstructions = this.activeProjectMemory?.instructionsMarkdown.trim() ?? "";
     const messagesBeforeSend = this.messages;
-
-    this.inferenceError = null;
-    this.generating = true;
 
     try {
       const ready = await this.ensureModelReady(capturedModel);
