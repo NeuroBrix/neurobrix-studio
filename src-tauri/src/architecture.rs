@@ -108,7 +108,10 @@ mod guard {
     /// NBX Code is its own uv tool: updating the engine never installs or upgrades it.
     #[test]
     fn the_engine_update_never_touches_nbx_code() {
-        let lib = fs::read_to_string("src/lib.rs").expect("lib source");
+        // A Windows checkout ends lines with \r\n: the function's end is found on \n alone.
+        let lib = fs::read_to_string("src/lib.rs")
+            .expect("lib source")
+            .replace("\r\n", "\n");
         let start = lib
             .find("async fn engine_upgrade(")
             .expect("engine_upgrade");
