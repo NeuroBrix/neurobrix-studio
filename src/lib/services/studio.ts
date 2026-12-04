@@ -617,6 +617,78 @@ export async function stopNibuxTask(taskId: string): Promise<boolean> {
   return invoke<boolean>("nibux_stop", { taskId });
 }
 
+/** A part of the engine's storage (Settings > Storage). */
+export type StoragePart = "store" | "cache";
+
+const count = v.pipe(v.number(), v.integer(), v.minValue(0));
+
+export const storageReportSchema = v.object({
+  dryRun: v.boolean(),
+  store: v.nullable(
+    v.object({
+      dir: v.string(),
+      archives: count,
+      partials: count,
+      unverified: count,
+      bytes: count,
+    }),
+  ),
+  cache: v.nullable(v.object({ dir: v.string(), models: count, leftovers: count, bytes: count })),
+  freedBytes: count,
+  /** Left in place on purpose (a download still running, a model in use), each with why. */
+  kept: v.array(v.object({ path: v.string(), why: v.string() })),
+  /** Could not be removed, each with the system's error. */
+  failed: v.array(v.object({ path: v.string(), error: v.string() })),
+  /** Set when anything failed; the counts still state what was done. */
+  error: v.optional(v.string()),
+});
+
+export type StorageReport = v.InferOutput<typeof storageReportSchema>;
+
+/** The engine's `keep_archive` setting: keep a model's .nbx archive after installing it. */
+export const keepArchiveSettingSchema = v.object({
+  key: v.literal("keep_archive"),
+  value: v.boolean(),
+  default: v.boolean(),
+});
+
+export type KeepArchiveSetting = v.InferOutput<typeof keepArchiveSettingSchema>;
+
+/** A native reply checked against its schema; a mismatch is refused with what was wrong. */
+function parseReply<S extends v.GenericSchema>(
+  schema: S,
+  what: string,
+  raw: unknown,
+): v.InferOutput<S> {
+  const parsed = v.safeParse(schema, raw);
+  if (!parsed.success) {
+    throw new Error(`Invalid ${what} from the native side: ${v.summarize(parsed.issues)}.`);
+  }
+  return parsed.output;
+}
+
+/** What `part` holds, read by the engine's dry run (nothing deleted). */
+export async function storageReport(part: StoragePart): Promise<StorageReport> {
+  const raw = await invoke<unknown>("storage_report", { part });
+  return parseReply(storageReportSchema, "storage report", raw);
+}
+
+/** Clear `part` through the engine (after the person confirmed). */
+export async function storageClear(part: StoragePart): Promise<StorageReport> {
+  const raw = await invoke<unknown>("storage_clear", { part });
+  return parseReply(storageReportSchema, "storage report", raw);
+}
+
+export async function keepArchiveGet(): Promise<KeepArchiveSetting> {
+  const raw = await invoke<unknown>("keep_archive_get");
+  return parseReply(keepArchiveSettingSchema, "keep_archive setting", raw);
+}
+
+export async function keepArchiveSet(value: boolean): Promise<KeepArchiveSetting> {
+  const raw = await invoke<unknown>("keep_archive_set", { value });
+  return parseReply(keepArchiveSettingSchema, "keep_archive setting", raw);
+}
+
 export function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
