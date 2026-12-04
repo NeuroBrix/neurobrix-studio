@@ -35,6 +35,25 @@ pub struct HubUser {
     pub email: Option<String>,
     pub image: Option<String>,
     pub role: String,
+    /// The hub's own copy of the account's picture (`/api/avatar/<id>`), which the app
+    /// may load; set by Studio, never read from the hub's reply.
+    #[serde(default, skip_deserializing)]
+    pub avatar_url: Option<String>,
+}
+
+/// The URL of the account's picture as the hub serves it, for an id the hub accepts.
+fn hub_avatar_url(id: &str) -> Option<String> {
+    let accepted = (1..=64).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    accepted.then(|| format!("{HUB_BASE_URL}/api/avatar/{id}"))
+}
+
+/// The signed-in user as the app shows it: with the hub's own avatar URL.
+fn shown(mut user: HubUser) -> HubUser {
+    user.avatar_url = hub_avatar_url(&user.id);
+    user
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,7 +116,9 @@ impl AuthManager {
             .timeout(Duration::from_secs(10))
             .build()
         else {
-            return AuthStatus::SignedIn { user: stored.user };
+            return AuthStatus::SignedIn {
+                user: shown(stored.user),
+            };
         };
 
         let url = format!("{HUB_BASE_URL}/api/auth/desktop/me");
@@ -107,7 +128,9 @@ impl AuthManager {
                     stored.user = me.user;
                     let _ = save_stored_auth(app_data_dir, &stored);
                 }
-                AuthStatus::SignedIn { user: stored.user }
+                AuthStatus::SignedIn {
+                    user: shown(stored.user),
+                }
             }
             Ok(resp)
                 if resp.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -117,7 +140,9 @@ impl AuthManager {
                 AuthStatus::SignedOut
             }
             // Offline or transient Hub issue: keep existing signed-in session usable.
-            _ => AuthStatus::SignedIn { user: stored.user },
+            _ => AuthStatus::SignedIn {
+                user: shown(stored.user),
+            },
         }
     }
 
@@ -212,7 +237,7 @@ impl AuthManager {
         save_stored_auth(app_data_dir, &stored)?;
 
         Ok(AuthStatus::SignedIn {
-            user: exchanged.user,
+            user: shown(exchanged.user),
         })
     }
 
@@ -386,6 +411,37 @@ fn percent_decode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn user(id: &str) -> HubUser {
+        HubUser {
+            id: id.into(),
+            name: Some("Ada Lovelace".into()),
+            username: None,
+            email: None,
+            image: Some("https://lh3.googleusercontent.com/a/photo".into()),
+            role: "USER".into(),
+            avatar_url: None,
+        }
+    }
+
+    #[test]
+    fn the_shown_picture_is_the_hubs_own_copy_never_the_providers() {
+        let shown_user = shown(user("cmabc123_XYZ-9"));
+        assert_eq!(
+            shown_user.avatar_url.as_deref(),
+            Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9")
+        );
+        for bad in ["", "../me", "a b", &"x".repeat(65)] {
+            assert_eq!(shown(user(bad)).avatar_url, None, "id {bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_hub_reply_cannot_set_the_avatar_url() {
+        let json = r#"{"id":"u1","name":null,"username":null,"email":null,"image":null,"role":"USER","avatarUrl":"https://evil.example/x.png"}"#;
+        let user: HubUser = serde_json::from_str(json).expect("hub user");
+        assert_eq!(user.avatar_url, None);
+    }
 
     #[test]
     fn pkce_s256_matches_rfc7636_test_vector() {
