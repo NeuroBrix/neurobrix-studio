@@ -58,7 +58,7 @@ permissions:
   actions: read
 
 env:
-  MODEL: TinyLlama/TinyLlama-1.1B-Chat-v1.0
+  MODEL: ibm-granite/granite-3.1-1b-a400m-instruct
   # nibux declares tools: a small model whose chat template has a tool-call format
   NIBUX_MODEL: ibm-granite/granite-3.1-1b-a400m-instruct
   # the container version the imported models must carry, read from each one's own manifest (not the hub record)
@@ -262,7 +262,7 @@ jobs:
             Tee-Object -FilePath "$env:OUT\update-check.log"
           if ($LASTEXITCODE -ne 0) { throw 'The update check failed.' }
 
-      - name: TinyLlama answer on the CPU
+      - name: Model answer on the CPU
         run: ./scripts/e2e/windows/answer.ps1 -Model $env:MODEL -Port $env:PORT -OutDir $env:OUT
 
       - name: nibux install and one answer
@@ -290,5 +290,6 @@ jobs:
           path: |
             e2e-out/
             ~/.neurobrix/logs/
+            ~/.neurobrix/daemon.log
           if-no-files-found: warn
           retention-days: 30
