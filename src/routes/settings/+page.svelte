@@ -52,7 +52,18 @@
   );
 
   async function refreshEngine(): Promise<void> {
-    engineAvailability = await getEngineAvailability();
+    const availability = await getEngineAvailability();
+    engineAvailability = availability;
+    const detectedVersion =
+      availability.state === "compatible" || availability.state === "incompatible"
+        ? availability.engine_version
+        : null;
+    if (studio.releaseCheck && studio.releaseCheck.currentVersion !== detectedVersion) {
+      studio.releaseCheck = null;
+      if (availability.state !== "unsupported") {
+        await studio.checkUpdates(detectedVersion);
+      }
+    }
   }
 
   async function installOrUpgradeEngine(): Promise<void> {
@@ -64,7 +75,9 @@
       await tick();
       draft = { ...unsaved, engineExecutablePath: studio.settings.engineExecutablePath };
       await refreshEngine();
-      await studio.checkUpdates(currentEngineVersion);
+      if (!studio.releaseCheck || studio.releaseCheck.currentVersion !== currentEngineVersion) {
+        await studio.checkUpdates(currentEngineVersion);
+      }
     }
   }
 
@@ -255,9 +268,22 @@
           </button>
         </div>
       {:else}
+        {@const installedVersion =
+          engineAvailability?.state === "absent"
+            ? null
+            : (currentEngineVersion ?? studio.releaseCheck.currentVersion ?? null)}
+        {@const latestVersion = studio.releaseCheck.latestVersion ?? null}
+        {@const releaseMatchesInstalled = installedVersion === studio.releaseCheck.currentVersion}
+        {@const isAhead = releaseMatchesInstalled && studio.releaseCheck.installedAhead === true}
         <p class="text-emerald-700 dark:text-emerald-300">
-          {i18n.t.settings.upToDate}
-          ({studio.releaseCheck.latestVersion ?? "—"})
+          {#if isAhead && installedVersion !== null && latestVersion !== null}
+            {i18n.t.settings.upToDateAhead
+              .replace("{installed}", installedVersion)
+              .replace("{latest}", latestVersion)}
+          {:else}
+            {i18n.t.settings.upToDate}
+            ({installedVersion ?? latestVersion ?? "—"})
+          {/if}
         </p>
       {/if}
     </div>

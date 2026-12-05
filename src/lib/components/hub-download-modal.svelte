@@ -23,7 +23,7 @@
           type="button"
           class="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
           onclick={() => studio.closeDownloadModal()}
-          aria-label={i18n.t.hubModal.cancel}
+          aria-label={studio.downloadSuccess ? i18n.t.hubModal.close : i18n.t.hubModal.cancel}
         >
           <X class="size-4" />
         </button>
@@ -88,11 +88,15 @@
       <div class="mt-5 flex justify-end gap-2">
         <button
           type="button"
-          class="rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted disabled:opacity-40"
+          class={studio.downloadSuccess
+            ? "rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+            : "rounded-md border px-3.5 py-2 text-sm font-medium hover:bg-muted disabled:opacity-40"}
           onclick={() =>
-            studio.downloading ? studio.cancelHubDownload() : studio.closeDownloadModal()}
+            studio.downloadSuccess || !studio.downloading
+              ? studio.closeDownloadModal()
+              : studio.cancelHubDownload()}
         >
-          {i18n.t.hubModal.cancel}
+          {studio.downloadSuccess ? i18n.t.hubModal.done : i18n.t.hubModal.cancel}
         </button>
         {#if !studio.downloadSuccess}
           <button

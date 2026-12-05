@@ -91,6 +91,8 @@ export interface Messages {
     licenseLabel: string;
     confirmDownload: string;
     cancel: string;
+    done: string;
+    close: string;
     downloading: string;
     completed: string;
     failed: string;
@@ -171,6 +173,7 @@ export interface Messages {
     installEngine: string;
     upgradeNow: string;
     upToDate: string;
+    upToDateAhead: string;
     updateAvailable: string;
     engineFlagsSection: string;
     hardwareSection: string;
