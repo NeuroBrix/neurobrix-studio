@@ -308,14 +308,27 @@ jobs:
           STUDIO_SHA: ${{ github.sha }}
         run: ./scripts/e2e/windows/summary.ps1 -OutDir $env:OUT
 
+      - name: Collect engine logs into workspace output
+        if: always()
+        run: |
+          $engineLogsDir = Join-Path $env:OUT 'engine-logs'
+          New-Item -ItemType Directory -Force -Path $engineLogsDir | Out-Null
+          $nbxHome = Join-Path $HOME '.neurobrix'
+          $logsDir = Join-Path $nbxHome 'logs'
+          if (Test-Path $logsDir) {
+            Get-ChildItem -Path $logsDir -Filter '*.log' -File -ErrorAction SilentlyContinue |
+              Copy-Item -Destination $engineLogsDir -Force
+          }
+          $daemonLog = Join-Path $nbxHome 'daemon.log'
+          if (Test-Path $daemonLog) {
+            Copy-Item -Path $daemonLog -Destination $engineLogsDir -Force
+          }
+
       - name: Keep logs and outputs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-windows-${{ matrix.leg.arch }}-${{ github.run_id }}
-          path: |
-            e2e-out/
-            ~/.neurobrix/logs/
-            ~/.neurobrix/daemon.log
+          path: e2e-out/
           if-no-files-found: warn
           retention-days: 30
