@@ -109,13 +109,17 @@ function Wait-Serve($Process, [int]$Port, [int]$TimeoutSeconds) {
 }
 
 # POST a chat completion; returns @{ Status; Body } without throwing on 4xx/5xx.
-function Invoke-Chat([int]$Port, [string]$Model, [string]$Prompt, [int]$MaxTokens, [hashtable]$Headers = @{}) {
-  $body = @{
+function Invoke-Chat([int]$Port, [string]$Model, [string]$Prompt, [int]$MaxTokens, [hashtable]$Headers = @{}, [hashtable]$ResponseFormat = $null) {
+  $payload = @{
     model = $Model
     messages = @(@{ role = 'user'; content = $Prompt })
     max_tokens = $MaxTokens
     temperature = 0
-  } | ConvertTo-Json -Depth 5
+  }
+  if ($null -ne $ResponseFormat) {
+    $payload['response_format'] = $ResponseFormat
+  }
+  $body = $payload | ConvertTo-Json -Depth 10
   $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/chat/completions" -Method Post `
     -ContentType 'application/json' -Body $body -Headers $Headers -SkipHttpErrorCheck -TimeoutSec 1800
   return @{ Status = [int]$response.StatusCode; Body = [string]$response.Content }

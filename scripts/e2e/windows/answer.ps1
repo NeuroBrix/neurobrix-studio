@@ -32,6 +32,38 @@ $content = (($reply.Body | ConvertFrom-Json).choices[0].message.content).Trim()
 "answer ($seconds s): $content" | Tee-Object -FilePath $log -Append | Out-Host
 $content | Out-File -FilePath (Join-Path $OutDir 'answer.txt') -Encoding utf8
 Assert-True ($content.Length -gt 0) 'The model answered with an empty text.'
+
+$responseFormat = @{
+  type = 'json_schema'
+  json_schema = @{
+    name = 'capital'
+    strict = $true
+    schema = @{
+      type = 'object'
+      properties = @{
+        city = @{ type = 'string' }
+      }
+      required = @('city')
+      additionalProperties = $false
+    }
+  }
+}
+$constrainedStarted = Get-Date
+$constrainedReply = Invoke-Chat $Port $Model 'What is the capital of France?' 48 @{} $responseFormat
+$constrainedSeconds = [math]::Round(((Get-Date) - $constrainedStarted).TotalSeconds, 1)
+$constrainedReply.Body | Out-File -FilePath (Join-Path $OutDir 'answer-json-schema.json') -Encoding utf8
+Assert-True ($constrainedReply.Status -ne 501) "The constrained json_schema request returned HTTP 501 (nbxgrammar unavailable): $($constrainedReply.Body)"
+Assert-True ($constrainedReply.Status -eq 200) "The constrained json_schema request returned HTTP $($constrainedReply.Status): $($constrainedReply.Body)"
+$constrainedContent = (($constrainedReply.Body | ConvertFrom-Json).choices[0].message.content).Trim()
+"constrained json_schema answer ($constrainedSeconds s): $constrainedContent" | Tee-Object -FilePath $log -Append | Out-Host
+$constrainedContent | Out-File -FilePath (Join-Path $OutDir 'answer-json-schema.txt') -Encoding utf8
+try {
+  $parsed = $constrainedContent | ConvertFrom-Json
+} catch {
+  Fail "The constrained json_schema answer is not valid JSON: $constrainedContent"
+}
+Assert-True ($null -ne $parsed -and ($parsed.PSObject.Properties.Name -contains 'city')) "The constrained json_schema answer is missing the 'city' property: $constrainedContent"
+Assert-True ($parsed.city -is [string] -and $parsed.city.Trim().Length -gt 0) "The constrained json_schema 'city' property is not a non-empty string: $constrainedContent"
 } finally {
   Stop-Serve $neurobrix $server $Port $serveLog
 }
