@@ -229,6 +229,7 @@ jobs:
             $ErrorActionPreference = $prevPref
             if ($dlCode -ne 0) {
               Write-Host "No nbxgrammar wheel for $env:NBX_E2E_WHEEL_TAG in engine_find_links; pip will resolve nbxgrammar from PyPI."
+              $global:LASTEXITCODE = 0
             }
           }
           if (-not (Get-ChildItem $dir -Filter '*.whl')) { throw "No engine wheel in $dir." }

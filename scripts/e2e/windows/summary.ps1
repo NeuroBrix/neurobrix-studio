@@ -39,6 +39,8 @@ $consentRun = Read-Match 'consent.log' 'run without --accept-slow -> exit (\d+)'
 $consentHttp = Read-Match 'consent.log' '^(HTTP \d+):'
 $consentAnswer = Read-Match 'consent.log' 'server answer without the consent header: (.*)'
 
+$constrainedAnswerRow = if ($null -ne $constrainedAnswer) { $constrainedAnswer -replace '\r?\n', ' ' } else { $null }
+
 $rows = [ordered]@{
   'Studio installer' = (Or-Missing $(if ($installer) { "$(Split-Path $installer -Leaf) ($installerSha)" }))
   'Studio first-run engine (installed by Studio via PIP_FIND_LINKS when set, else PyPI)' = (Or-Missing $studioEngine)
@@ -47,7 +49,7 @@ $rows = [ordered]@{
   'nbxgrammar (installed in the test venv)' = (Or-Missing $nbxgrammarVersion)
   'Update check against PyPI' = (Or-Missing $update)
   "CPU answer ($env:MODEL)" = (Or-Missing $answer)
-  "CPU constrained json_schema answer ($env:MODEL)" = (Or-Missing $constrainedAnswer)
+  "CPU constrained json_schema answer ($env:MODEL)" = (Or-Missing $constrainedAnswerRow)
   'nibux' = (Or-Missing $nibuxVersion)
   "nibux answer ($env:NIBUX_MODEL)" = (Or-Missing $nibuxAnswer)
   'CPU-only consent contract: run without --accept-slow, exit (0 expected, not 75)' = (Or-Missing $consentRun)
