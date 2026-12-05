@@ -62,7 +62,9 @@ try {
 } catch {
   Fail "The constrained json_schema answer is not valid JSON: $constrainedContent"
 }
-Assert-True ($null -ne $parsed -and ($parsed.PSObject.Properties.Name -contains 'city')) "The constrained json_schema answer is missing the 'city' property: $constrainedContent"
+Assert-True ($null -ne $parsed -and $parsed -is [System.Management.Automation.PSCustomObject]) "The constrained json_schema answer is not a JSON object: $constrainedContent"
+$props = @($parsed.PSObject.Properties | ForEach-Object { $_.Name })
+Assert-True ($props.Count -eq 1 -and $props[0] -eq 'city') "The constrained json_schema answer must have strictly the 'city' property: $constrainedContent"
 Assert-True ($parsed.city -is [string] -and $parsed.city.Trim().Length -gt 0) "The constrained json_schema 'city' property is not a non-empty string: $constrainedContent"
 } finally {
   Stop-Serve $neurobrix $server $Port $serveLog
