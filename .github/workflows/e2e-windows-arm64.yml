@@ -30,6 +30,10 @@ on:
         description: 'NeuroBrix/nbxtensor commit or ref to build the library wheel from; empty = the engine pin from PyPI'
         required: false
         default: ''
+      nbxgrammar_run_id:
+        description: 'Or: id of a NeuroBrix/nbxgrammar wheels run whose artifacts hold the win_arm64 / win_amd64 nbxgrammar wheel'
+        required: false
+        default: ''
       nibux_find_links:
         description: 'pip find-links URL holding the nbx_code win_arm64 / win_amd64 wheels; empty = nibux_run_id or build from nibux_ref'
         required: false
@@ -109,7 +113,7 @@ jobs:
       fail-fast: false
       matrix:
         # One value per leg (input legs: both, arm64 or x64); each value carries the leg's runner and file names.
-        leg: ${{ fromJSON(format('[{0}]', inputs.legs == 'arm64' && '{"arch":"arm64","os":"windows-11-arm","python_arch":"arm64","installer_match":"arm64|aarch64","studio_artifact":"*windows-11-arm*","nibux_target":"aarch64-pc-windows-msvc","wheel_tag":"win_arm64","pe_machine":"0xAA64"}' || inputs.legs == 'x64' && '{"arch":"x64","os":"windows-latest","python_arch":"x64","installer_match":"x64","studio_artifact":"*windows-latest*","nibux_target":"x86_64-pc-windows-msvc","wheel_tag":"win_amd64","pe_machine":"0x8664"}' || '{"arch":"arm64","os":"windows-11-arm","python_arch":"arm64","installer_match":"arm64|aarch64","studio_artifact":"*windows-11-arm*","nibux_target":"aarch64-pc-windows-msvc","wheel_tag":"win_arm64","pe_machine":"0xAA64"},{"arch":"x64","os":"windows-latest","python_arch":"x64","installer_match":"x64","studio_artifact":"*windows-latest*","nibux_target":"x86_64-pc-windows-msvc","wheel_tag":"win_amd64","pe_machine":"0x8664"}')) }}
+        leg: ${{ fromJSON(format('[{0}]', inputs.legs == 'arm64' && '{"arch":"arm64","os":"windows-11-arm","python_arch":"arm64","installer_match":"arm64|aarch64","studio_artifact":"*windows-11-arm*","nibux_target":"aarch64-pc-windows-msvc","nbxgrammar_artifact":"wheel-windows-11-arm-ARM64","wheel_tag":"win_arm64","pe_machine":"0xAA64"}' || inputs.legs == 'x64' && '{"arch":"x64","os":"windows-latest","python_arch":"x64","installer_match":"x64","studio_artifact":"*windows-latest*","nibux_target":"x86_64-pc-windows-msvc","nbxgrammar_artifact":"wheel-windows-2022-AMD64","wheel_tag":"win_amd64","pe_machine":"0x8664"}' || '{"arch":"arm64","os":"windows-11-arm","python_arch":"arm64","installer_match":"arm64|aarch64","studio_artifact":"*windows-11-arm*","nibux_target":"aarch64-pc-windows-msvc","nbxgrammar_artifact":"wheel-windows-11-arm-ARM64","wheel_tag":"win_arm64","pe_machine":"0xAA64"},{"arch":"x64","os":"windows-latest","python_arch":"x64","installer_match":"x64","studio_artifact":"*windows-latest*","nibux_target":"x86_64-pc-windows-msvc","nbxgrammar_artifact":"wheel-windows-2022-AMD64","wheel_tag":"win_amd64","pe_machine":"0x8664"}')) }}
     runs-on: ${{ matrix.leg.os }}
     timeout-minutes: 240
     defaults:
@@ -199,12 +203,33 @@ jobs:
       - name: Engine wheels under test
         env:
           FIND_LINKS: ${{ inputs.engine_find_links }}
+          NBXGRAMMAR_RUN_ID: ${{ inputs.nbxgrammar_run_id }}
+          NBXGRAMMAR_ARTIFACT: ${{ matrix.leg.nbxgrammar_artifact }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'engine-wheels'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           if ($env:FIND_LINKS) {
             python -m pip download --disable-pip-version-check --no-deps --pre --only-binary ':all:' --no-index --find-links $env:FIND_LINKS neurobrix nbxtensor -d $dir
             if ($LASTEXITCODE -ne 0) { throw 'Could not obtain the engine wheels.' }
+          }
+          if ($env:NBXGRAMMAR_RUN_ID) {
+            $nbxgDir = Join-Path $env:RUNNER_TEMP 'nbxgrammar-wheels'
+            New-Item -ItemType Directory -Force -Path $nbxgDir | Out-Null
+            gh run download $env:NBXGRAMMAR_RUN_ID --repo NeuroBrix/nbxgrammar --name $env:NBXGRAMMAR_ARTIFACT --dir $nbxgDir
+            if ($LASTEXITCODE -ne 0) { throw "Could not download the nbxgrammar artifact ($env:NBXGRAMMAR_ARTIFACT) of NeuroBrix/nbxgrammar run $env:NBXGRAMMAR_RUN_ID." }
+            $nbxgWheels = Get-ChildItem $nbxgDir -Filter '*.whl'
+            if (-not $nbxgWheels) { throw "No nbxgrammar wheel in artifact $env:NBXGRAMMAR_ARTIFACT of NeuroBrix/nbxgrammar run $env:NBXGRAMMAR_RUN_ID." }
+            Copy-Item $nbxgWheels.FullName $dir
+          } elseif ($env:FIND_LINKS) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            python -m pip download --disable-pip-version-check --no-deps --pre --only-binary ':all:' --no-index --find-links $env:FIND_LINKS nbxgrammar --platform $env:NBX_E2E_WHEEL_TAG -d $dir 2>&1 | Out-Host
+            $dlCode = $LASTEXITCODE
+            $ErrorActionPreference = $prevPref
+            if ($dlCode -ne 0) {
+              Write-Host "No nbxgrammar wheel for $env:NBX_E2E_WHEEL_TAG in engine_find_links; pip will resolve nbxgrammar from PyPI."
+            }
           }
           if (-not (Get-ChildItem $dir -Filter '*.whl')) { throw "No engine wheel in $dir." }
           Get-ChildItem $dir | ForEach-Object { "engine wheel: $($_.Name)" } | Tee-Object -FilePath "$env:OUT\inputs.txt" -Append
