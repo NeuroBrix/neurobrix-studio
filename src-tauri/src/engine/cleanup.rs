@@ -74,7 +74,7 @@ pub struct CleanReport {
     pub kept: Vec<Kept>,
     pub failed: Vec<NotRemoved>,
     /// Set when anything failed; the counts above still state what was done.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -284,5 +284,35 @@ mod tests {
         // an engine that ignored --json and printed human lines with exit 0
         let err = read(&outcome(0, "  Store: 1 file(s), 2 GB", "")).expect_err("not json");
         assert_eq!(err, ENGINE_TOO_OLD);
+    }
+
+    #[test]
+    fn clean_report_omits_null_error_and_serializes_present_error() {
+        let without_error = CleanReport {
+            dry_run: true,
+            store: None,
+            cache: None,
+            freed_bytes: 0,
+            kept: vec![],
+            failed: vec![],
+            error: None,
+        };
+        let value = serde_json::to_value(&without_error).expect("serialize CleanReport");
+        let obj = value.as_object().expect("CleanReport JSON object");
+        assert!(
+            !obj.contains_key("error"),
+            "None error must be omitted instead of serialized as null: {value}"
+        );
+
+        let with_error = CleanReport {
+            error: Some("Permission denied".into()),
+            ..without_error
+        };
+        let value_err =
+            serde_json::to_value(&with_error).expect("serialize CleanReport with error");
+        assert_eq!(
+            value_err.get("error").and_then(|v| v.as_str()),
+            Some("Permission denied")
+        );
     }
 }

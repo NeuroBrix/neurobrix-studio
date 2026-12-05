@@ -147,13 +147,6 @@ export type ServeStatus =
   | { state: "running_external"; models: string[]; baseUrl: string; port: number }
   | { state: "failed"; reason: string; diagnostics?: string };
 
-export interface ReleaseCheck {
-  currentVersion: string | null;
-  latestVersion: string | null;
-  updateAvailable: boolean;
-  error?: string;
-}
-
 export interface UpgradeOutcome {
   success: boolean;
   message: string;
@@ -438,11 +431,22 @@ export async function stopServe(port: number): Promise<ServeStatus> {
   return invoke<ServeStatus>("serve_stop", { port });
 }
 
+export const releaseCheckSchema = v.object({
+  currentVersion: v.nullable(v.string()),
+  latestVersion: v.nullable(v.string()),
+  updateAvailable: v.boolean(),
+  installedAhead: v.optional(v.boolean()),
+  error: v.optional(v.string()),
+});
+
+export type ReleaseCheck = v.InferOutput<typeof releaseCheckSchema>;
+
 export async function checkEngineRelease(currentVersion: string | null): Promise<ReleaseCheck> {
   if (!isTauri()) {
     return { currentVersion, latestVersion: null, updateAvailable: false };
   }
-  return invoke<ReleaseCheck>("engine_check_release", { currentVersion });
+  const raw = await invoke<unknown>("engine_check_release", { currentVersion });
+  return parseReply(releaseCheckSchema, "engine release check", raw);
 }
 
 /** A step of an engine install or update, told by the native side as it starts. */
@@ -661,7 +665,7 @@ export const storageReportSchema = v.object({
   /** Could not be removed, each with the system's error. */
   failed: v.array(v.object({ path: v.string(), error: v.string() })),
   /** Set when anything failed; the counts still state what was done. */
-  error: v.optional(v.string()),
+  error: v.nullish(v.string()),
 });
 
 export type StorageReport = v.InferOutput<typeof storageReportSchema>;

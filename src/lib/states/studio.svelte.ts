@@ -485,7 +485,7 @@ export class StudioState {
   /** Stop the running download (Cancel, or the dialog's close button while it runs). */
   async cancelHubDownload(): Promise<void> {
     const target = this.pendingDownloadModel;
-    if (!target || !this.downloading) return;
+    if (!target || !this.downloading || this.downloadSuccess) return;
     // false: the download already ended, and its own ending (done, stopped or failed) is shown
     try {
       await cancelHubImport(target.slug);
@@ -495,7 +495,7 @@ export class StudioState {
   }
 
   async closeDownloadModal(): Promise<void> {
-    if (this.downloading) {
+    if (this.downloading && !this.downloadSuccess) {
       this.closeAfterCancel = true;
       await this.cancelHubDownload();
       return;

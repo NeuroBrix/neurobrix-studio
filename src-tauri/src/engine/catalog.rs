@@ -109,6 +109,8 @@ pub struct ReleaseCheck {
     pub current_version: Option<String>,
     pub latest_version: Option<String>,
     pub update_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_ahead: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -744,6 +746,7 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
                 current_version,
                 latest_version: None,
                 update_available: false,
+                installed_ahead: None,
                 error: Some(err.to_string()),
             };
         }
@@ -761,6 +764,7 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
                     current_version,
                     latest_version: None,
                     update_available: false,
+                    installed_ahead: None,
                     error: Some(format!("Invalid release payload: {err}")),
                 };
             }
@@ -770,6 +774,7 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
                 current_version,
                 latest_version: None,
                 update_available: false,
+                installed_ahead: None,
                 error: Some(format!("Release API returned HTTP {}.", resp.status())),
             };
         }
@@ -778,16 +783,19 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
                 current_version,
                 latest_version: None,
                 update_available: false,
+                installed_ahead: None,
                 error: Some(format!("Could not reach release API: {err}")),
             };
         }
     };
 
-    let (update_available, error) = compare_release(current_version.as_deref(), latest.as_deref());
+    let (update_available, installed_ahead, error) =
+        compare_release(current_version.as_deref(), latest.as_deref());
     ReleaseCheck {
         current_version,
         latest_version: latest,
         update_available,
+        installed_ahead,
         error,
     }
 }
@@ -795,17 +803,26 @@ pub async fn check_latest_release(current_version: Option<String>) -> ReleaseChe
 /// Whether `latest` (PyPI's) is newer than the installed engine, both read as
 /// PEP 440 versions. A version that cannot be read is said, never taken as
 /// "no update".
-fn compare_release(installed: Option<&str>, latest: Option<&str>) -> (bool, Option<String>) {
+fn compare_release(
+    installed: Option<&str>,
+    latest: Option<&str>,
+) -> (bool, Option<bool>, Option<String>) {
     match (installed, latest) {
         (_, None) => (
             false,
+            None,
             Some("The release API gave no engine version.".to_owned()),
         ),
-        (None, Some(_)) => (true, None),
+        (None, Some(_)) => (true, None, None),
         (Some(installed), Some(latest)) => match version::is_newer(latest, installed) {
-            Ok(newer) => (newer, None),
+            Ok(true) => (true, None, None),
+            Ok(false) => {
+                let ahead = version::is_newer(installed, latest).ok();
+                (false, ahead, None)
+            }
             Err(VersionError::Malformed) => (
                 false,
+                None,
                 Some(format!(
                     "Cannot compare engine versions: installed {installed:?}, latest {latest:?} \
                      (not PEP 440 versions)."
@@ -941,19 +958,19 @@ mod tests {
     fn a_release_candidate_or_post_release_on_pypi_is_an_update() {
         assert_eq!(
             compare_release(Some("0.7.10"), Some("0.7.11rc1")),
-            (true, None)
+            (true, None, None)
         );
         assert_eq!(
             compare_release(Some("0.7.11rc1"), Some("0.7.11")),
-            (true, None)
+            (true, None, None)
         );
         assert_eq!(
             compare_release(Some("0.7.11"), Some("0.7.11.post1")),
-            (true, None)
+            (true, None, None)
         );
         assert_eq!(
             compare_release(Some("0.7.11.dev2"), Some("0.7.11")),
-            (true, None)
+            (true, None, None)
         );
     }
 
@@ -961,30 +978,36 @@ mod tests {
     fn the_same_or_an_older_version_on_pypi_is_no_update() {
         assert_eq!(
             compare_release(Some("0.7.10"), Some("0.7.10")),
-            (false, None)
+            (false, Some(false), None)
         );
         assert_eq!(
             compare_release(Some("0.7.10+local"), Some("0.7.10")),
-            (false, None)
+            (false, Some(true), None)
         );
         assert_eq!(
             compare_release(Some("0.7.11rc1"), Some("0.7.10")),
-            (false, None)
+            (false, Some(true), None)
+        );
+        assert_eq!(
+            compare_release(Some("0.7.11"), Some("0.7.10")),
+            (false, Some(true), None)
         );
     }
 
     #[test]
     fn no_installed_engine_makes_the_latest_an_update() {
-        assert_eq!(compare_release(None, Some("0.7.10")), (true, None));
+        assert_eq!(compare_release(None, Some("0.7.10")), (true, None, None));
     }
 
     #[test]
     fn a_version_that_cannot_be_read_is_said_not_taken_as_no_update() {
-        let (update, error) = compare_release(Some("0.7.10"), Some("latest"));
+        let (update, ahead, error) = compare_release(Some("0.7.10"), Some("latest"));
         assert!(!update);
+        assert_eq!(ahead, None);
         assert!(error.expect("an error is reported").contains("\"latest\""));
-        let (update, error) = compare_release(Some("0.7.10"), None);
+        let (update, ahead, error) = compare_release(Some("0.7.10"), None);
         assert!(!update);
+        assert_eq!(ahead, None);
         assert!(error.is_some());
     }
 

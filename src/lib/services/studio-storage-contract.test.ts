@@ -40,6 +40,18 @@ test("a well-formed storage report and setting are returned as read", async () =
   await expect(keepArchiveSet(true)).resolves.toMatchObject({ value: true });
 });
 
+test("storage report accepts null, string, or omitted error", async () => {
+  const withNull = { ...REPORT, error: null };
+  mockIPC(() => withNull);
+  await expect(storageReport("store")).resolves.toEqual(withNull);
+  await expect(storageClear("store")).resolves.toEqual(withNull);
+
+  const withMessage = { ...REPORT, error: "Permission denied" };
+  mockIPC(() => withMessage);
+  await expect(storageReport("store")).resolves.toEqual(withMessage);
+  await expect(storageClear("store")).resolves.toEqual(withMessage);
+});
+
 test("a malformed storage report is refused, never passed on", async () => {
   mockIPC(() => ({ ...REPORT, store: { dir: "/s", bytes: "ten" } }));
   await expect(storageReport("store")).rejects.toThrow(/storage report/i);

@@ -129,4 +129,48 @@ describe("Stopping a model download", () => {
     expect(studio.downloading).toBe(false);
     expect(studio.pendingDownloadModel).toBeNull();
   });
+
+  test("closing after completion while catalog refresh is still running dismisses without cancelling", async () => {
+    studio.openDownloadModal(BIG_MODEL);
+    let finishCatalog!: () => void;
+    const cancelCalls: unknown[] = [];
+    native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "catalog_import_model") {
+        const channel = args?.onEvent as {
+          onmessage: ((ev: ImportProgressEvent) => void) | null;
+        };
+        channel.onmessage?.({ event: "started", slug: BIG_MODEL.slug });
+        channel.onmessage?.({ event: "completed", slug: BIG_MODEL.slug });
+        return undefined;
+      }
+      if (command === "catalog_fetch") {
+        await new Promise<void>((resolve) => {
+          finishCatalog = resolve;
+        });
+        return { families: [], totalModels: 0, installedCount: 0, hubReachable: true };
+      }
+      if (command === "catalog_cancel_import") {
+        cancelCalls.push(args);
+        return true;
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    const download = studio.confirmHubDownload();
+    await vi.waitFor(() => expect(studio.downloadSuccess).toBe(true));
+    expect(studio.downloading).toBe(true);
+
+    await studio.cancelHubDownload();
+    expect(cancelCalls).toEqual([]);
+
+    await studio.closeDownloadModal();
+    expect(cancelCalls).toEqual([]);
+    expect(studio.pendingDownloadModel).toBeNull();
+    expect(studio.downloadSuccess).toBe(false);
+
+    finishCatalog();
+    await download;
+    expect(studio.downloading).toBe(false);
+    expect(cancelCalls).toEqual([]);
+  });
 });

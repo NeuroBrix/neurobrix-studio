@@ -75,6 +75,8 @@ export const es: Messages = {
     licenseLabel: "Licencia",
     confirmDownload: "Aceptar licencia y descargar",
     cancel: "Cancelar",
+    done: "Listo",
+    close: "Cerrar",
     downloading: "Descargando desde el Hub…",
     completed: "Modelo descargado y listo.",
     failed: "Error en la descarga",
@@ -158,6 +160,8 @@ export const es: Messages = {
     installEngine: "Instalar el motor",
     upgradeNow: "Actualizar motor ahora",
     upToDate: "El motor está actualizado.",
+    upToDateAhead:
+      "El motor está actualizado ({installed} — más reciente que la versión publicada {latest}).",
     updateAvailable: "Nueva versión del motor disponible:",
     engineFlagsSection: "Configuración del motor (neurobrix serve --http)",
     hardwareSection: "Hardware y Ubicación Prism",
