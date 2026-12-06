@@ -72,6 +72,33 @@ async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
     engine::catalog::fetch_catalog(configured).await
 }
 
+/// Preview the engine's execution plan before downloading (`neurobrix.plan/1`).
+/// The `Result` wrapper satisfies Tauri's requirement for async commands with borrowed state;
+/// the error arm is never constructed (all unavailable states are returned in `ModelPlanOutcome`).
+#[tauri::command]
+async fn preview_model_plan(
+    model_slug: String,
+    force_hub: Option<bool>,
+    app: AppHandle,
+    serve_manager: State<'_, ServeManager>,
+) -> Result<engine::plan::ModelPlanOutcome, String> {
+    let configured = configured_engine_path(&app);
+    let settings = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| storage::load_settings(&dir))
+        .unwrap_or_default();
+    Ok(engine::plan::preview_model_plan(
+        &model_slug,
+        force_hub.unwrap_or(false),
+        configured.as_deref(),
+        &settings,
+        serve_manager.inner(),
+    )
+    .await)
+}
+
 /// Settings > Storage: the engine's `keep_archive` setting.
 #[tauri::command]
 async fn keep_archive_get(app: AppHandle) -> Result<engine::archive_setting::KeepArchive, String> {
@@ -574,6 +601,7 @@ pub fn run() {
             serve_start,
             serve_stop,
             catalog_fetch,
+            preview_model_plan,
             storage_report,
             storage_clear,
             keep_archive_get,

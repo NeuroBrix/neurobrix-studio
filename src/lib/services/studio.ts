@@ -740,6 +740,79 @@ export const keepArchiveSettingSchema = v.object({
 
 export type KeepArchiveSetting = v.InferOutput<typeof keepArchiveSettingSchema>;
 
+export const strategyTierSchema = v.picklist(["all_gpu", "partial_offload", "slow_consent", "cpu"]);
+
+export type StrategyTier = v.InferOutput<typeof strategyTierSchema>;
+
+export const plannedGpuSchema = v.object({
+  index: v.number(),
+  name: v.string(),
+  brand: v.optional(v.string(), ""),
+  architecture: v.optional(v.string(), ""),
+  unifiedMemory: v.nullish(v.boolean()),
+  totalMb: v.number(),
+  freeMb: v.nullish(v.number()),
+  memoryBytes: v.optional(v.number(), 0),
+});
+
+export type PlannedGpu = v.InferOutput<typeof plannedGpuSchema>;
+
+export const modelPlanPreviewSchema = v.object({
+  schema: v.string(),
+  model: v.string(),
+  family: v.nullish(v.string()),
+  gpus: v.optional(v.array(plannedGpuSchema), []),
+  cardMemoryMb: v.nullish(v.number()),
+  cardFreeMb: v.nullish(v.number()),
+  downloadSizeBytes: v.nullish(v.number()),
+  downloadSizeMb: v.nullish(v.number()),
+  totalWeightsBytes: v.nullish(v.number()),
+  totalWeightsMb: v.nullish(v.number()),
+  memoryNeedBytes: v.nullish(v.number()),
+  memoryNeedMb: v.nullish(v.number()),
+  strategy: v.string(),
+  strategyLabel: v.string(),
+  strategyTier: strategyTierSchema,
+  needsConsent: v.boolean(),
+  estimateS: v.nullish(v.number()),
+  estimateDisplay: v.nullish(v.string()),
+  why: v.nullish(v.string()),
+  dtype: v.nullish(v.string()),
+});
+
+export type ModelPlanPreview = v.InferOutput<typeof modelPlanPreviewSchema>;
+
+export const modelPlanOutcomeSchema = v.variant("state", [
+  v.object({ state: v.literal("available"), plan: modelPlanPreviewSchema }),
+  v.object({ state: v.literal("unavailable"), reason: v.string() }),
+]);
+
+export type ModelPlanOutcome = v.InferOutput<typeof modelPlanOutcomeSchema>;
+
+export async function previewModelPlan(
+  modelSlug: string,
+  forceHub = false,
+): Promise<ModelPlanOutcome> {
+  if (!isTauri()) {
+    return {
+      state: "unavailable",
+      reason: "Native Tauri runtime required to inspect the engine execution plan.",
+    };
+  }
+  const raw = await invoke<unknown>("preview_model_plan", { modelSlug, forceHub });
+  return parseReply(modelPlanOutcomeSchema, "model plan preview", raw);
+}
+
+/** Resolve a size reported in bytes or megabytes (MiB) into bytes for `formatBytes`. */
+export function resolvePlanBytes(
+  bytes: number | null | undefined,
+  mb: number | null | undefined,
+): number | null {
+  if (typeof bytes === "number" && Number.isFinite(bytes) && bytes > 0) return bytes;
+  if (typeof mb === "number" && Number.isFinite(mb) && mb > 0) return mb * 1024 * 1024;
+  return null;
+}
+
 /** A native reply checked against its schema; a mismatch is refused with what was wrong. */
 function parseReply<S extends v.GenericSchema>(
   schema: S,

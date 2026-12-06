@@ -88,6 +88,18 @@ export interface Messages {
     title: string;
     description: string;
     sizeLabel: string;
+    memoryNeedLabel: string;
+    cardMemoryLabel: string;
+    cardFreeSuffix: string;
+    cpuOnlyCard: string;
+    plannerStrategyLabel: string;
+    planLoading: string;
+    tierAllGpu: string;
+    tierPartialOffload: string;
+    tierSlowConsent: string;
+    tierCpu: string;
+    estimateLabel: string;
+    slowConsentNote: string;
     licenseLabel: string;
     confirmDownload: string;
     cancel: string;

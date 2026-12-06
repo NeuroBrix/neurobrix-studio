@@ -1,8 +1,58 @@
 <script lang="ts">
-  import { CloudDownload, X } from "@lucide/svelte";
+  import { CloudDownload, Loader2, X } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
-  import { formatBytes } from "#lib/services/studio.js";
+  import { formatBytes, resolvePlanBytes, type StrategyTier } from "#lib/services/studio.js";
   import { studio } from "#lib/states/studio.svelte.js";
+
+  const plan = $derived(studio.downloadPlan);
+
+  const downloadSizeBytes = $derived.by(() => {
+    const fromPlan = resolvePlanBytes(plan?.downloadSizeBytes, plan?.downloadSizeMb);
+    return fromPlan ?? studio.pendingDownloadModel?.fileSizeBytes ?? null;
+  });
+
+  const memoryNeedBytes = $derived(resolvePlanBytes(plan?.memoryNeedBytes, plan?.memoryNeedMb));
+
+  const cardMemoryBytes = $derived(resolvePlanBytes(null, plan?.cardMemoryMb));
+
+  const cardFreeBytes = $derived(resolvePlanBytes(null, plan?.cardFreeMb));
+
+  const primaryGpuName = $derived.by(() => {
+    if (!plan || plan.gpus.length === 0) return null;
+    const match =
+      plan.cardMemoryMb != null
+        ? plan.gpus.find((g) => g.totalMb === plan.cardMemoryMb)
+        : undefined;
+    return (match ?? plan.gpus[0])?.name || null;
+  });
+
+  function tierLabel(tier: StrategyTier): string {
+    switch (tier) {
+      case "all_gpu":
+        return i18n.t.hubModal.tierAllGpu;
+      case "partial_offload":
+        return i18n.t.hubModal.tierPartialOffload;
+      case "slow_consent":
+        return i18n.t.hubModal.tierSlowConsent;
+      case "cpu":
+        return i18n.t.hubModal.tierCpu;
+    }
+  }
+
+  function tierBadgeClass(tier: StrategyTier, needsConsent: boolean): string {
+    switch (tier) {
+      case "all_gpu":
+        return "border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+      case "partial_offload":
+        return "border-sky-500/30 bg-sky-500/15 text-sky-700 dark:text-sky-300";
+      case "slow_consent":
+        return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200";
+      case "cpu":
+        return needsConsent
+          ? "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200"
+          : "border-border bg-muted text-foreground";
+    }
+  }
 </script>
 
 {#if studio.pendingDownloadModel}
@@ -36,10 +86,6 @@
           <dt class="text-muted-foreground">{i18n.t.workspace.modelButton}</dt>
           <dd class="font-mono text-xs font-medium">{model.slug}</dd>
         </div>
-        <div class="flex justify-between gap-4">
-          <dt class="text-muted-foreground">{i18n.t.hubModal.sizeLabel}</dt>
-          <dd class="font-medium">{formatBytes(model.fileSizeBytes)}</dd>
-        </div>
         {#if model.license}
           <div class="flex justify-between gap-4">
             <dt class="text-muted-foreground">{i18n.t.hubModal.licenseLabel}</dt>
@@ -47,6 +93,103 @@
           </div>
         {/if}
       </dl>
+
+      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div class="rounded-lg border bg-muted/30 p-3" data-testid="plan-download-size">
+          <div class="text-xs text-muted-foreground">{i18n.t.hubModal.sizeLabel}</div>
+          <div class="mt-1 text-sm font-semibold">{formatBytes(downloadSizeBytes)}</div>
+        </div>
+
+        <div class="rounded-lg border bg-muted/30 p-3" data-testid="plan-memory-need">
+          <div class="text-xs text-muted-foreground">{i18n.t.hubModal.memoryNeedLabel}</div>
+          <div class="mt-1 text-sm font-semibold">
+            {#if studio.downloadPlanLoading && !plan}
+              <span class="text-muted-foreground">…</span>
+            {:else}
+              {formatBytes(memoryNeedBytes)}
+            {/if}
+          </div>
+          {#if plan?.dtype}
+            <div class="mt-0.5 text-[11px] text-muted-foreground">{plan.dtype}</div>
+          {/if}
+        </div>
+
+        <div class="rounded-lg border bg-muted/30 p-3" data-testid="plan-card-memory">
+          <div class="text-xs text-muted-foreground">{i18n.t.hubModal.cardMemoryLabel}</div>
+          <div class="mt-1 text-sm font-semibold">
+            {#if studio.downloadPlanLoading && !plan}
+              <span class="text-muted-foreground">…</span>
+            {:else if plan && cardMemoryBytes !== null}
+              {formatBytes(cardMemoryBytes)}
+            {:else if plan}
+              {i18n.t.hubModal.cpuOnlyCard}
+            {:else}
+              —
+            {/if}
+          </div>
+          {#if plan && cardFreeBytes !== null}
+            <div class="mt-0.5 text-[11px] text-muted-foreground">
+              {formatBytes(cardFreeBytes)} {i18n.t.hubModal.cardFreeSuffix}
+            </div>
+          {/if}
+          {#if primaryGpuName}
+            <div class="mt-0.5 truncate text-[11px] text-muted-foreground" title={primaryGpuName}>
+              {primaryGpuName}
+            </div>
+          {/if}
+        </div>
+      </div>
+
+      {#if studio.downloadPlanLoading && !plan}
+        <div
+          class="mt-3 flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="plan-loading"
+        >
+          <Loader2 class="size-3.5 animate-spin shrink-0" />
+          <span>{i18n.t.hubModal.planLoading}</span>
+        </div>
+      {:else if plan}
+        <div class="mt-3 space-y-2 rounded-lg border bg-muted/30 p-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-muted-foreground">{i18n.t.hubModal.plannerStrategyLabel}</span>
+            <span
+              data-testid="plan-strategy-tier"
+              class={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-medium ${tierBadgeClass(plan.strategyTier, plan.needsConsent)}`}
+            >
+              {tierLabel(plan.strategyTier)}
+            </span>
+          </div>
+          {#if plan.strategyLabel}
+            <div class="font-medium text-foreground">{plan.strategyLabel}</div>
+          {/if}
+          {#if plan.why}
+            <p class="text-muted-foreground">{plan.why}</p>
+          {/if}
+          {#if plan.estimateDisplay || plan.needsConsent}
+            <div class="text-muted-foreground">
+              {i18n.t.hubModal.estimateLabel}:
+              <span class="font-medium text-foreground">
+                {plan.estimateDisplay || i18n.t.slowPlanModal.noEstimate}
+              </span>
+            </div>
+          {/if}
+          {#if plan.needsConsent}
+            <p
+              data-testid="plan-slow-consent-note"
+              class="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-amber-900 dark:text-amber-200"
+            >
+              {i18n.t.hubModal.slowConsentNote}
+            </p>
+          {/if}
+        </div>
+      {:else if studio.downloadPlanUnavailableReason}
+        <p
+          data-testid="plan-unavailable-note"
+          class="mt-3 rounded-lg border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {studio.downloadPlanUnavailableReason}
+        </p>
+      {/if}
 
       {#if studio.downloadLogs.length > 0}
         <div

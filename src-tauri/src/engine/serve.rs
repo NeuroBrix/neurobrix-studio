@@ -184,6 +184,79 @@ impl Default for ServeManager {
     }
 }
 
+pub(crate) fn validate_hardware_profile(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(hw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if hw
+        .chars()
+        .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
+    {
+        return Err(format!("Rejected unsafe hardware profile ID: '{hw}'."));
+    }
+    Ok(Some(hw.to_owned()))
+}
+
+pub(crate) fn backend_cli_flag(raw: Option<&str>) -> Result<Option<&'static str>, String> {
+    let Some(backend) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    match backend {
+        "" | "auto" => Ok(None),
+        "triton" => Ok(Some("--triton")),
+        "triton_sequential" | "triton-sequential" => Ok(Some("--triton-sequential")),
+        "pytorch" | "compiled" => Ok(Some("--compiled")),
+        "sequential" => Ok(Some("--sequential")),
+        other => Err(format!(
+            "Unsupported execution mode '{other}'. Expected 'auto', 'triton', 'triton_sequential', 'compiled', or 'sequential'."
+        )),
+    }
+}
+
+pub(crate) fn build_gpu_visibility_env(
+    gpu_selection_mode: Option<&str>,
+    selected_gpu_indices: &[u32],
+    disable_update_check: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let mut envs = Vec::new();
+    let mode = gpu_selection_mode.map(str::trim).unwrap_or("all");
+
+    match mode {
+        "" | "all" => {}
+        "cpu_only" => {
+            envs.push(("CUDA_VISIBLE_DEVICES".to_owned(), String::new()));
+            envs.push(("HIP_VISIBLE_DEVICES".to_owned(), String::new()));
+            envs.push(("ROCR_VISIBLE_DEVICES".to_owned(), String::new()));
+        }
+        "selected" => {
+            if selected_gpu_indices.is_empty() {
+                return Err(
+                    "GPU selection mode is 'selected', but no GPU indices were chosen.".into(),
+                );
+            }
+            let joined = selected_gpu_indices
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            envs.push(("CUDA_VISIBLE_DEVICES".to_owned(), joined.clone()));
+            envs.push(("HIP_VISIBLE_DEVICES".to_owned(), joined.clone()));
+            envs.push(("ROCR_VISIBLE_DEVICES".to_owned(), joined));
+        }
+        other => {
+            return Err(format!(
+                "Unsupported GPU selection mode '{other}'. Expected 'all', 'selected', or 'cpu_only'."
+            ));
+        }
+    }
+
+    if disable_update_check {
+        envs.push(("NEUROBRIX_NO_UPDATE_CHECK".to_owned(), "1".to_owned()));
+    }
+
+    Ok(envs)
+}
+
 impl ServeManager {
     pub fn new() -> Self {
         Self::default()
@@ -240,37 +313,13 @@ impl ServeManager {
             config.port.to_string(),
         ];
 
-        if let Some(hw) = config
-            .hardware_profile
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if hw
-                .chars()
-                .any(|c| c.is_whitespace() || "|;&$><`".contains(c))
-            {
-                return Err(format!("Rejected unsafe hardware profile ID: '{hw}'."));
-            }
+        if let Some(hw) = validate_hardware_profile(config.hardware_profile.as_deref())? {
             args.push("--hardware".to_owned());
-            args.push(hw.to_owned());
+            args.push(hw);
         }
 
-        if let Some(backend) = config.backend.as_deref().map(str::trim) {
-            match backend {
-                "" | "auto" => {}
-                "triton" => args.push("--triton".to_owned()),
-                "triton_sequential" | "triton-sequential" => {
-                    args.push("--triton-sequential".to_owned())
-                }
-                "pytorch" | "compiled" => args.push("--compiled".to_owned()),
-                "sequential" => args.push("--sequential".to_owned()),
-                other => {
-                    return Err(format!(
-                        "Unsupported execution mode '{other}'. Expected 'auto', 'triton', 'triton_sequential', 'compiled', or 'sequential'."
-                    ));
-                }
-            }
+        if let Some(flag) = backend_cli_flag(config.backend.as_deref())? {
+            args.push(flag.to_owned());
         }
 
         if let Some(keep_alive) = config.keep_alive {
@@ -381,48 +430,11 @@ impl ServeManager {
 
     /// Build process environment overrides (e.g. GPU visibility for single-GPU / CPU-only Prism placement).
     pub fn build_env(config: &ServeStartConfig) -> Result<Vec<(String, String)>, String> {
-        let mut envs = Vec::new();
-        let mode = config
-            .gpu_selection_mode
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("all");
-
-        match mode {
-            "" | "all" => {}
-            "cpu_only" => {
-                envs.push(("CUDA_VISIBLE_DEVICES".to_owned(), String::new()));
-                envs.push(("HIP_VISIBLE_DEVICES".to_owned(), String::new()));
-                envs.push(("ROCR_VISIBLE_DEVICES".to_owned(), String::new()));
-            }
-            "selected" => {
-                if config.selected_gpu_indices.is_empty() {
-                    return Err(
-                        "GPU selection mode is 'selected', but no GPU indices were chosen.".into(),
-                    );
-                }
-                let joined = config
-                    .selected_gpu_indices
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                envs.push(("CUDA_VISIBLE_DEVICES".to_owned(), joined.clone()));
-                envs.push(("HIP_VISIBLE_DEVICES".to_owned(), joined.clone()));
-                envs.push(("ROCR_VISIBLE_DEVICES".to_owned(), joined));
-            }
-            other => {
-                return Err(format!(
-                    "Unsupported GPU selection mode '{other}'. Expected 'all', 'selected', or 'cpu_only'."
-                ));
-            }
-        }
-
-        if config.disable_update_check {
-            envs.push(("NEUROBRIX_NO_UPDATE_CHECK".to_owned(), "1".to_owned()));
-        }
-
-        Ok(envs)
+        build_gpu_visibility_env(
+            config.gpu_selection_mode.as_deref(),
+            &config.selected_gpu_indices,
+            config.disable_update_check,
+        )
     }
 
     pub fn base_url_for_host(host: Option<&str>, port: u16) -> String {
