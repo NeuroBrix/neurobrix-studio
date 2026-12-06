@@ -11,6 +11,7 @@ import {
   cancelHubSignIn,
   cancelInference,
   checkEngineRelease,
+  type DaemonChannelIssue,
   DEFAULT_SETTINGS,
   deleteHistoryItem,
   fetchCatalog,
@@ -26,10 +27,13 @@ import {
   loadHistoryItem,
   loadSettings,
   type ModelCatalog,
+  type ModelPlanPreview,
   type NibuxAvailability,
   OUTDATED_CONTAINER_REFUSAL,
+  type PlanUnavailableReason,
   type ProjectMemory,
   type ProjectRecord,
+  previewModelPlan,
   type ReleaseCheck,
   readProjectMemory,
   runNibuxTask,
@@ -150,6 +154,11 @@ export class StudioState {
 
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
+  downloadPlanLoading = $state(false);
+  downloadPlan = $state.raw<ModelPlanPreview | null>(null);
+  downloadPlanDaemonNote = $state.raw<DaemonChannelIssue | null>(null);
+  downloadPlanUnavailableReason = $state.raw<PlanUnavailableReason | string | null>(null);
+  private downloadPlanSeq = 0;
   downloading = $state(false);
   /** A send is loading its model inline: Send stays disabled (never Stop) until it is ready. */
   sendLoading = $state(false);
@@ -473,17 +482,49 @@ export class StudioState {
   updateOutdatedModel(): void {
     const model = this.outdatedModel;
     if (!model) return;
-    this.openDownloadModal(model);
-    this.downloadReplaces = true;
+    this.openDownloadModal(model, { replace: true });
   }
 
-  openDownloadModal(model: CatalogModel): void {
-    this.downloadReplaces = false;
+  openDownloadModal(model: CatalogModel, options?: { replace?: boolean }): void {
+    const replace = options?.replace === true;
+    const seq = ++this.downloadPlanSeq;
+    this.downloadReplaces = replace;
     this.pendingDownloadModel = model;
+    this.downloadPlan = null;
+    this.downloadPlanDaemonNote = null;
+    this.downloadPlanUnavailableReason = null;
+    this.downloadPlanLoading = true;
     this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
     this.downloadError = null;
     this.downloadSuccess = false;
+    void this.loadDownloadPlan(model.slug, replace, seq);
+  }
+
+  private async loadDownloadPlan(slug: string, forceHub: boolean, seq: number): Promise<void> {
+    try {
+      const outcome = await previewModelPlan(slug, forceHub);
+      if (seq !== this.downloadPlanSeq || this.pendingDownloadModel?.slug !== slug) return;
+      if (outcome.state === "available") {
+        this.downloadPlan = outcome.plan;
+        this.downloadPlanDaemonNote = outcome.daemonNote ?? null;
+        this.downloadPlanUnavailableReason = null;
+      } else {
+        this.downloadPlan = null;
+        this.downloadPlanDaemonNote = null;
+        this.downloadPlanUnavailableReason = outcome.reason;
+      }
+    } catch (err: unknown) {
+      if (seq !== this.downloadPlanSeq || this.pendingDownloadModel?.slug !== slug) return;
+      this.downloadPlan = null;
+      this.downloadPlanDaemonNote = null;
+      this.downloadPlanUnavailableReason =
+        err instanceof Error ? err.message : i18n.t.hubModal.planErrors.unavailableFallback;
+    } finally {
+      if (seq === this.downloadPlanSeq && this.pendingDownloadModel?.slug === slug) {
+        this.downloadPlanLoading = false;
+      }
+    }
   }
 
   /** Stop the running download (Cancel, or the dialog's close button while it runs). */
@@ -504,9 +545,14 @@ export class StudioState {
       await this.cancelHubDownload();
       return;
     }
+    this.downloadPlanSeq += 1;
     this.closeAfterCancel = false;
     this.downloadCancelled = false;
     this.pendingDownloadModel = null;
+    this.downloadPlanLoading = false;
+    this.downloadPlan = null;
+    this.downloadPlanDaemonNote = null;
+    this.downloadPlanUnavailableReason = null;
     this.downloadStreamLastIdx = {};
     this.downloadLogs = [];
     this.downloadError = null;

@@ -20,9 +20,10 @@ const MODEL: CatalogModel = {
 };
 
 describe("HubDownloadModal", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     i18n.setLocale("en");
     studio.openDownloadModal(MODEL);
+    await vi.waitFor(() => expect(studio.downloadPlanLoading).toBe(false));
   });
 
   afterEach(() => {
@@ -91,5 +92,316 @@ describe("HubDownloadModal", () => {
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(studio.pendingDownloadModel?.slug).toBe(MODEL.slug);
     studio.downloading = false;
+  });
+
+  test("displays download size, memory need, card memory, and planner strategy across tiers without refusal", async () => {
+    const makePlan = (
+      tier: "all_gpu" | "partial_offload" | "slow_consent" | "cpu",
+      overrides: Partial<import("#lib/services/studio.js").ModelPlanPreview> = {},
+    ): import("#lib/services/studio.js").ModelPlanPreview => ({
+      schema: "neurobrix.plan/1",
+      model: MODEL.slug,
+      family: "Granite",
+      gpus: [
+        {
+          index: 0,
+          name: "NVIDIA RTX 4090",
+          brand: "nvidia",
+          architecture: "ada",
+          unifiedMemory: false,
+          totalMb: 24576,
+          freeMb: 22528,
+          memoryBytes: 24576 * 1024 * 1024,
+        },
+      ],
+      cardMemoryMb: 24576,
+      cardFreeMb: 22528,
+      downloadSizeBytes: 2 * 1024 ** 3,
+      downloadSizeMb: 2048,
+      totalWeightsBytes: 2 * 1024 ** 3,
+      totalWeightsMb: 2048,
+      memoryNeedBytes: 3 * 1024 ** 3,
+      memoryNeedMb: 3072,
+      strategy: "single_gpu",
+      strategyLabel: "Single GPU",
+      strategyTier: tier,
+      needsConsent: tier === "slow_consent",
+      estimateS: null,
+      estimateDisplay: null,
+      why: "Fits comfortably on the card",
+      dtype: "bfloat16",
+      ...overrides,
+    });
+
+    studio.downloadPlanLoading = false;
+    studio.downloadPlanUnavailableReason = null;
+    studio.downloadPlan = makePlan("all_gpu");
+
+    const screen = await render(HubDownloadModal);
+    await expect
+      .poll(() => screen.getByTestId("plan-download-size").element().textContent ?? "")
+      .toContain("2.0 GB");
+    await expect
+      .poll(() => screen.getByTestId("plan-memory-need").element().textContent ?? "")
+      .toContain("3.0 GB");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("24.0 GB");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("NVIDIA RTX 4090");
+    await expect
+      .poll(() => screen.getByTestId("plan-strategy-tier").element().textContent ?? "")
+      .toContain("All on the GPU");
+    const tierClass = screen.getByTestId("plan-strategy-tier").element().className;
+    expect(tierClass).not.toContain("rounded-full");
+    expect(tierClass).not.toContain("bg-emerald-");
+    expect(tierClass).not.toContain("bg-sky-");
+    expect(tierClass).not.toContain("bg-amber-");
+    expect(screen.container.textContent?.toLowerCase()).not.toContain("will not run");
+    await expect
+      .element(screen.getByRole("button", { name: "Accept licence & download" }))
+      .toBeEnabled();
+
+    studio.downloadPlan = makePlan("partial_offload", {
+      strategy: "expert_store",
+      strategyLabel: "Expert offload",
+    });
+    await expect
+      .poll(() => screen.getByTestId("plan-strategy-tier").element().textContent ?? "")
+      .toContain("Part offloaded");
+    await expect
+      .element(screen.getByRole("button", { name: "Accept licence & download" }))
+      .toBeEnabled();
+
+    studio.downloadPlan = makePlan("slow_consent", {
+      strategy: "layer_streaming",
+      strategyLabel: "Layer streaming",
+      needsConsent: true,
+      estimateS: 5400,
+      estimateDisplay: "~1h 30m",
+    });
+    await expect
+      .poll(() => screen.getByTestId("plan-strategy-tier").element().textContent ?? "")
+      .toContain("Slow plan needing consent");
+    await expect.element(screen.getByTestId("plan-slow-consent-note")).toBeVisible();
+    expect(screen.container.textContent).toContain("~1h 30m");
+    expect(screen.container.textContent?.toLowerCase()).not.toContain("will not run");
+    await expect
+      .element(screen.getByRole("button", { name: "Accept licence & download" }))
+      .toBeEnabled();
+
+    studio.downloadPlan = makePlan("slow_consent", {
+      strategy: "layer_streaming",
+      strategyLabel: "Host streaming",
+      needsConsent: true,
+      estimateS: null,
+      estimateDisplay: null,
+    });
+    await expect.poll(() => screen.container.textContent ?? "").toContain("no estimate");
+    expect(screen.container.textContent?.toLowerCase()).not.toContain("judged");
+    expect(screen.container.textContent?.toLowerCase()).not.toContain("verified");
+
+    studio.downloadPlan = makePlan("cpu", {
+      gpus: [],
+      cardMemoryMb: null,
+      cardFreeMb: null,
+      strategy: "cpu_offload",
+      strategyLabel: "CPU execution",
+      needsConsent: false,
+    });
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("No GPU (CPU)");
+    await expect.element(screen.getByTestId("plan-slow-consent-note")).toBeVisible();
+    await expect.poll(() => screen.container.textContent ?? "").toContain("no estimate");
+    await expect
+      .element(screen.getByRole("button", { name: "Accept licence & download" }))
+      .toBeEnabled();
+  });
+
+  test("keeps Download enabled and shows non-fatal notice when plan preview is unavailable", async () => {
+    studio.downloadPlanLoading = false;
+    studio.downloadPlan = null;
+    studio.downloadPlanUnavailableReason =
+      "Pre-download plan inputs are not available for this model.";
+
+    const screen = await render(HubDownloadModal);
+    await expect
+      .poll(() => screen.getByTestId("plan-unavailable-note").element().textContent ?? "")
+      .toContain("Pre-download plan inputs are not available for this model.");
+    expect(screen.container.textContent?.toLowerCase()).not.toContain("will not run");
+    await expect
+      .element(screen.getByRole("button", { name: "Accept licence & download" }))
+      .toBeEnabled();
+  });
+
+  test("surfaces daemonNote beside CLI plan and localizes structured unavailable reasons across locales", async () => {
+    studio.downloadPlanLoading = false;
+    studio.downloadPlanUnavailableReason = null;
+    studio.downloadPlan = {
+      schema: "neurobrix.plan/1",
+      model: MODEL.slug,
+      family: "Granite",
+      gpus: [],
+      cardMemoryMb: null,
+      cardFreeMb: null,
+      downloadSizeBytes: 1_000_000_000,
+      downloadSizeMb: 953.67,
+      totalWeightsBytes: 1_000_000_000,
+      totalWeightsMb: 953.67,
+      memoryNeedBytes: 1_500_000_000,
+      memoryNeedMb: 1430.5,
+      strategy: "cpu_offload",
+      strategyLabel: "CPU execution",
+      strategyTier: "cpu",
+      needsConsent: false,
+      estimateS: null,
+      estimateDisplay: null,
+      why: null,
+      dtype: "bfloat16",
+    };
+    studio.downloadPlanDaemonNote = {
+      code: "http_error",
+      status: 500,
+      detail: "daemon worker busy",
+    };
+
+    const screen = await render(HubDownloadModal);
+    await expect
+      .poll(() => screen.getByTestId("plan-daemon-note").element().textContent ?? "")
+      .toContain("neurobrix plan");
+    expect(screen.getByTestId("plan-daemon-note").element().textContent).toContain("HTTP 500");
+
+    studio.downloadPlan = null;
+    studio.downloadPlanDaemonNote = null;
+    studio.downloadPlanUnavailableReason = {
+      code: "both_channels_failed",
+      daemon: { code: "not_running" },
+      cli: { code: "engine_not_installed" },
+    };
+
+    await expect
+      .poll(() => screen.getByTestId("plan-unavailable-note").element().textContent ?? "")
+      .toContain("Daemon /v1/plan is not running");
+    expect(screen.getByTestId("plan-unavailable-note").element().textContent).toContain(
+      "CLI neurobrix plan",
+    );
+    expect(
+      screen.getByTestId("plan-unavailable-note").element().textContent?.toLowerCase(),
+    ).not.toContain("cannot run");
+
+    i18n.setLocale("fr");
+    await expect
+      .poll(() => screen.getByTestId("plan-unavailable-note").element().textContent ?? "")
+      .toContain("n'est pas démarré");
+  });
+
+  test("preserves 0 B free when cardFreeMb is 0 instead of hiding the free-memory line", async () => {
+    studio.downloadPlanLoading = false;
+    studio.downloadPlanUnavailableReason = null;
+    studio.downloadPlan = {
+      schema: "neurobrix.plan/1",
+      model: MODEL.slug,
+      family: "Granite",
+      gpus: [
+        {
+          index: 0,
+          name: "NVIDIA GeForce RTX 4090",
+          brand: "nvidia",
+          architecture: "ada",
+          unifiedMemory: false,
+          totalMb: 8192,
+          freeMb: 0,
+          memoryBytes: 8192 * 1024 * 1024,
+        },
+      ],
+      cardMemoryMb: 8192,
+      cardFreeMb: 0,
+      downloadSizeBytes: 2 * 1024 ** 3,
+      downloadSizeMb: 2048,
+      totalWeightsBytes: 2 * 1024 ** 3,
+      totalWeightsMb: 2048,
+      memoryNeedBytes: 3 * 1024 ** 3,
+      memoryNeedMb: 3072,
+      strategy: "cpu_offload",
+      strategyLabel: "CPU offload",
+      strategyTier: "partial_offload",
+      needsConsent: false,
+      estimateS: null,
+      estimateDisplay: null,
+      why: "GPU memory currently full",
+      dtype: "bfloat16",
+    };
+
+    const screen = await render(HubDownloadModal);
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("8.0 GB");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("0 B free");
+  });
+
+  test("shows localized unknown capacity instead of No GPU (CPU) when a GPU is listed with null cardMemoryMb", async () => {
+    studio.downloadPlanLoading = false;
+    studio.downloadPlanUnavailableReason = null;
+    studio.downloadPlan = {
+      schema: "neurobrix.plan/1",
+      model: MODEL.slug,
+      family: "Granite",
+      gpus: [
+        {
+          index: 0,
+          name: "NVIDIA GeForce RTX 4090",
+          brand: "nvidia",
+          architecture: "ada",
+          unifiedMemory: false,
+          totalMb: 24576,
+          freeMb: null,
+          memoryBytes: 24576 * 1024 * 1024,
+        },
+      ],
+      cardMemoryMb: null,
+      cardFreeMb: null,
+      downloadSizeBytes: 2 * 1024 ** 3,
+      downloadSizeMb: 2048,
+      totalWeightsBytes: 2 * 1024 ** 3,
+      totalWeightsMb: 2048,
+      memoryNeedBytes: 3 * 1024 ** 3,
+      memoryNeedMb: 3072,
+      strategy: "single_gpu",
+      strategyLabel: "Single GPU",
+      strategyTier: "all_gpu",
+      needsConsent: false,
+      estimateS: null,
+      estimateDisplay: null,
+      why: "GPU selected with unreported total capacity",
+      dtype: "bfloat16",
+    };
+
+    const screen = await render(HubDownloadModal);
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("NVIDIA GeForce RTX 4090");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("Unknown capacity");
+    expect(screen.getByTestId("plan-card-memory").element().textContent).not.toContain(
+      "No GPU (CPU)",
+    );
+
+    i18n.setLocale("fr");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("Capacité inconnue");
+    i18n.setLocale("es");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("Capacidad desconocida");
+    i18n.setLocale("ar");
+    await expect
+      .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
+      .toContain("سعة غير معروفة");
   });
 });

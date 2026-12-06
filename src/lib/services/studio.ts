@@ -1,5 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
+import type { Messages } from "#lib/i18n/types.js";
 import {
   parseSlowPlanConsentFromError,
   SlowPlanConsentContractError,
@@ -739,6 +740,221 @@ export const keepArchiveSettingSchema = v.object({
 });
 
 export type KeepArchiveSetting = v.InferOutput<typeof keepArchiveSettingSchema>;
+
+export const strategyTierSchema = v.picklist(["all_gpu", "partial_offload", "slow_consent", "cpu"]);
+
+export type StrategyTier = v.InferOutput<typeof strategyTierSchema>;
+
+export const plannedGpuSchema = v.object({
+  index: v.number(),
+  name: v.string(),
+  brand: v.optional(v.string(), ""),
+  architecture: v.optional(v.string(), ""),
+  unifiedMemory: v.nullish(v.boolean()),
+  totalMb: v.number(),
+  freeMb: v.nullish(v.number()),
+  memoryBytes: v.optional(v.number(), 0),
+});
+
+export type PlannedGpu = v.InferOutput<typeof plannedGpuSchema>;
+
+export const modelPlanPreviewSchema = v.object({
+  schema: v.string(),
+  model: v.string(),
+  family: v.nullish(v.string()),
+  gpus: v.optional(v.array(plannedGpuSchema), []),
+  cardMemoryMb: v.nullish(v.number()),
+  cardFreeMb: v.nullish(v.number()),
+  downloadSizeBytes: v.nullish(v.number()),
+  downloadSizeMb: v.nullish(v.number()),
+  totalWeightsBytes: v.nullish(v.number()),
+  totalWeightsMb: v.nullish(v.number()),
+  memoryNeedBytes: v.nullish(v.number()),
+  memoryNeedMb: v.nullish(v.number()),
+  strategy: v.string(),
+  strategyLabel: v.string(),
+  strategyTier: strategyTierSchema,
+  needsConsent: v.boolean(),
+  estimateS: v.nullish(v.number()),
+  estimateDisplay: v.nullish(v.string()),
+  why: v.nullish(v.string()),
+  dtype: v.nullish(v.string()),
+});
+
+export type ModelPlanPreview = v.InferOutput<typeof modelPlanPreviewSchema>;
+
+export const daemonChannelIssueSchema = v.variant("code", [
+  v.object({ code: v.literal("not_running") }),
+  v.object({ code: v.literal("failed"), detail: v.string() }),
+  v.object({ code: v.literal("non_loopback_skipped") }),
+  v.object({ code: v.literal("unsupported_route") }),
+  v.object({ code: v.literal("unreachable"), detail: v.string() }),
+  v.object({
+    code: v.literal("http_error"),
+    status: v.number(),
+    detail: v.nullish(v.string()),
+  }),
+  v.object({ code: v.literal("unsupported_payload"), detail: v.string() }),
+  v.object({ code: v.literal("client_setup_failed"), detail: v.string() }),
+]);
+
+export type DaemonChannelIssue = v.InferOutput<typeof daemonChannelIssueSchema>;
+
+export const cliChannelIssueSchema = v.variant("code", [
+  v.object({ code: v.literal("engine_not_installed") }),
+  v.object({ code: v.literal("plan_command_unsupported") }),
+  v.object({ code: v.literal("invalid_settings"), detail: v.string() }),
+  v.object({ code: v.literal("spawn_failed"), detail: v.string() }),
+  v.object({ code: v.literal("timed_out") }),
+  v.object({ code: v.literal("exited_without_plan"), exitCode: v.string() }),
+  v.object({ code: v.literal("failed"), detail: v.string() }),
+  v.object({ code: v.literal("unsupported_payload"), detail: v.string() }),
+  v.object({ code: v.literal("task_failed") }),
+]);
+
+export type CliChannelIssue = v.InferOutput<typeof cliChannelIssueSchema>;
+
+export const planUnavailableReasonSchema = v.variant("code", [
+  v.object({ code: v.literal("tauri_runtime_required") }),
+  v.object({ code: v.literal("invalid_slug"), slug: v.string() }),
+  v.object({ code: v.literal("daemon_definitive"), issue: daemonChannelIssueSchema }),
+  v.object({
+    code: v.literal("both_channels_failed"),
+    daemon: daemonChannelIssueSchema,
+    cli: cliChannelIssueSchema,
+  }),
+]);
+
+export type PlanUnavailableReason = v.InferOutput<typeof planUnavailableReasonSchema>;
+
+export const modelPlanOutcomeSchema = v.variant("state", [
+  v.object({
+    state: v.literal("available"),
+    plan: modelPlanPreviewSchema,
+    daemonNote: v.nullish(daemonChannelIssueSchema),
+  }),
+  v.object({ state: v.literal("unavailable"), reason: planUnavailableReasonSchema }),
+]);
+
+export type ModelPlanOutcome = v.InferOutput<typeof modelPlanOutcomeSchema>;
+
+export async function previewModelPlan(
+  modelSlug: string,
+  forceHub = false,
+): Promise<ModelPlanOutcome> {
+  if (!isTauri()) {
+    return {
+      state: "unavailable",
+      reason: { code: "tauri_runtime_required" },
+    };
+  }
+  const raw = await invoke<unknown>("preview_model_plan", { modelSlug, forceHub });
+  return parseReply(modelPlanOutcomeSchema, "model plan preview", raw);
+}
+
+function fillPlanTemplate(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ""));
+}
+
+/** Localize a daemon channel issue using the active Studio dictionary. */
+export function formatDaemonChannelIssue(issue: DaemonChannelIssue, messages: Messages): string {
+  const e = messages.hubModal.planErrors;
+  switch (issue.code) {
+    case "not_running":
+      return e.daemonNotRunning;
+    case "failed":
+      return fillPlanTemplate(e.daemonFailed, { detail: issue.detail });
+    case "non_loopback_skipped":
+      return e.daemonNonLoopbackSkipped;
+    case "unsupported_route":
+      return e.daemonUnsupportedRoute;
+    case "unreachable":
+      return fillPlanTemplate(e.daemonUnreachable, { detail: issue.detail });
+    case "http_error":
+      return issue.detail
+        ? fillPlanTemplate(e.daemonHttpErrorWithDetail, {
+            status: issue.status,
+            detail: issue.detail,
+          })
+        : fillPlanTemplate(e.daemonHttpError, { status: issue.status });
+    case "unsupported_payload":
+      return fillPlanTemplate(e.daemonUnsupportedPayload, { detail: issue.detail });
+    case "client_setup_failed":
+      return fillPlanTemplate(e.daemonClientSetupFailed, { detail: issue.detail });
+  }
+}
+
+/** Localize a CLI channel issue using the active Studio dictionary. */
+export function formatCliChannelIssue(issue: CliChannelIssue, messages: Messages): string {
+  const e = messages.hubModal.planErrors;
+  switch (issue.code) {
+    case "engine_not_installed":
+      return e.cliEngineNotInstalled;
+    case "plan_command_unsupported":
+      return e.cliPlanCommandUnsupported;
+    case "invalid_settings":
+      return fillPlanTemplate(e.cliInvalidSettings, { detail: issue.detail });
+    case "spawn_failed":
+      return fillPlanTemplate(e.cliSpawnFailed, { detail: issue.detail });
+    case "timed_out":
+      return e.cliTimedOut;
+    case "exited_without_plan":
+      return fillPlanTemplate(e.cliExitedWithoutPlan, { exitCode: issue.exitCode });
+    case "failed":
+      return fillPlanTemplate(e.cliFailed, { detail: issue.detail });
+    case "unsupported_payload":
+      return fillPlanTemplate(e.cliUnsupportedPayload, { detail: issue.detail });
+    case "task_failed":
+      return e.cliTaskFailed;
+  }
+}
+
+/** Localize a structured unavailable plan reason using the active Studio dictionary. */
+export function formatPlanUnavailableReason(
+  reason: PlanUnavailableReason,
+  messages: Messages,
+): string {
+  const e = messages.hubModal.planErrors;
+  switch (reason.code) {
+    case "tauri_runtime_required":
+      return e.tauriRuntimeRequired;
+    case "invalid_slug":
+      return fillPlanTemplate(e.invalidSlug, { slug: reason.slug });
+    case "daemon_definitive":
+      return formatDaemonChannelIssue(reason.issue, messages);
+    case "both_channels_failed":
+      return fillPlanTemplate(e.bothChannels, {
+        daemon: formatDaemonChannelIssue(reason.daemon, messages),
+        cli: formatCliChannelIssue(reason.cli, messages),
+      });
+  }
+}
+
+/** Localize the non-blocking daemon diagnostic shown beside a CLI-computed plan. */
+export function formatDaemonChannelNote(issue: DaemonChannelIssue, messages: Messages): string {
+  return fillPlanTemplate(messages.hubModal.daemonCliNote, {
+    daemon: formatDaemonChannelIssue(issue, messages),
+  });
+}
+
+/** Resolve a size reported in bytes or megabytes (MiB) into bytes for `formatBytes`. */
+export function resolvePlanBytes(
+  bytes: number | null | undefined,
+  mb: number | null | undefined,
+  { allowZero = false }: { allowZero?: boolean } = {},
+): number | null {
+  const isValid = (val: unknown): val is number =>
+    typeof val === "number" && Number.isFinite(val) && (allowZero ? val >= 0 : val > 0);
+  if (isValid(bytes)) return bytes;
+  if (isValid(mb)) return mb * 1024 * 1024;
+  return null;
+}
+
+/** Format a byte count for plan tiles, preserving `0` as `"0 B"` rather than `"—"`. */
+export function formatPlanBytes(bytes: number | null | undefined): string {
+  if (bytes === 0) return "0 B";
+  return formatBytes(bytes);
+}
 
 /** A native reply checked against its schema; a mismatch is refused with what was wrong. */
 function parseReply<S extends v.GenericSchema>(

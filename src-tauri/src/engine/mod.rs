@@ -14,6 +14,7 @@ pub mod journal;
 pub mod lifecycle;
 pub mod managed_env;
 pub mod nibux;
+pub mod plan;
 pub mod process;
 pub mod serve;
 pub mod terminal;
