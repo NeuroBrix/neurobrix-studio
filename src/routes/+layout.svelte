@@ -112,12 +112,17 @@
         </div>
         <button
           type="button"
-          onclick={() => studio.signOut()}
+          onclick={() => void studio.signOut()}
           class="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1.5 text-xs font-medium hover:bg-sidebar-accent"
         >
           <LogOut class="size-3.5" />
           {i18n.t.auth.signOut}
         </button>
+        {#if studio.authError}
+          <p role="alert" class="mt-2 text-[11px] text-destructive">
+            {studio.authError}
+          </p>
+        {/if}
       {:else}
         <button
           type="button"

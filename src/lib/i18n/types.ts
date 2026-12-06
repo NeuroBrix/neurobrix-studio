@@ -241,6 +241,8 @@ export interface Messages {
     waitingForBrowser: string;
     cancelSignIn: string;
     signedInAs: string;
+    avatarAlt: string;
+    accountSection: string;
   };
   storage: {
     title: string;

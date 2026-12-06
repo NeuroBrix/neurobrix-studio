@@ -228,6 +228,8 @@ export const ar: Messages = {
     waitingForBrowser: "بانتظار إكمال تسجيل الدخول في المتصفح…",
     cancelSignIn: "إلغاء",
     signedInAs: "مسجل الدخول",
+    avatarAlt: "الصورة الرمزية للحساب",
+    accountSection: "حساب Hub",
   },
   storage: {
     title: "التخزين",

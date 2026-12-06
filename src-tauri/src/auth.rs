@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 const HUB_BASE_URL: &str = "https://neurobrix.org";
+const USER_AGENT: &str = concat!("neurobrix-studio/", env!("CARGO_PKG_VERSION"));
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,24 +36,39 @@ pub struct HubUser {
     pub email: Option<String>,
     pub image: Option<String>,
     pub role: String,
-    /// The hub's own copy of the account's picture (`/api/avatar/<id>`), which the app
-    /// may load; set by Studio, never read from the hub's reply.
-    #[serde(default, skip_deserializing)]
+    /// Hub-hosted avatar URL (`account.avatar_url` / `avatarUrl`), strictly scoped to the Hub origin.
+    #[serde(default, alias = "avatar_url", skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
 }
 
-/// The URL of the account's picture as the hub serves it, for an id the hub accepts.
-fn hub_avatar_url(id: &str) -> Option<String> {
-    let accepted = (1..=64).contains(&id.len())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    accepted.then(|| format!("{HUB_BASE_URL}/api/avatar/{id}"))
+/// Accept only URLs on the configured Hub origin (`https:` when the Hub is `https:`, or `http:`
+/// only when `hub_base_url` itself is `http:` with a matching origin for local/test). Rejects all
+/// third-party origins (e.g. Google/X provider URLs), mismatched ports/schemes, userinfo,
+/// relative paths, and untrusted schemes (`javascript:`, `data:`, `file:`, etc.).
+///
+/// Frontend defense-in-depth mirror: `safeAvatarUrl` in `src/lib/services/studio.ts`.
+pub fn sanitize_avatar_url(raw: Option<&str>, hub_base_url: &str) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let hub = reqwest::Url::parse(hub_base_url).ok()?;
+    match parsed.scheme() {
+        "https" | "http" => (parsed.scheme() == hub.scheme()
+            && parsed.origin().is_tuple()
+            && parsed.origin() == hub.origin())
+        .then(|| parsed.to_string()),
+        _ => None,
+    }
 }
 
-/// The signed-in user as the app shows it: with the hub's own avatar URL.
-fn shown(mut user: HubUser) -> HubUser {
-    user.avatar_url = hub_avatar_url(&user.id);
+/// Normalize the signed-in user for display and persistence, stripping any untrusted avatar URL.
+fn normalize_user(mut user: HubUser, hub_base_url: &str) -> HubUser {
+    user.avatar_url = sanitize_avatar_url(user.avatar_url.as_deref(), hub_base_url);
     user
 }
 
@@ -76,12 +92,46 @@ pub enum AuthStatus {
 struct ExchangeResponse {
     token: String,
     expires_at: Option<String>,
+    #[serde(alias = "account")]
     user: HubUser,
 }
 
 #[derive(Deserialize)]
 struct MeResponse {
+    #[serde(alias = "account")]
     user: HubUser,
+}
+
+#[derive(Deserialize)]
+struct WhoamiAccount {
+    #[serde(default, alias = "avatarUrl")]
+    avatar_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WhoamiResponse {
+    account: WhoamiAccount,
+}
+
+async fn enrich_avatar_from_whoami(
+    client: &reqwest::Client,
+    hub_base_url: &str,
+    token: &str,
+    user: &mut HubUser,
+) {
+    if user.avatar_url.is_some() {
+        return;
+    }
+    let base = hub_base_url.trim_end_matches('/');
+    let url = format!("{base}/api/auth/whoami");
+    if let Ok(resp) = client.get(&url).bearer_auth(token).send().await {
+        if resp.status().is_success() {
+            if let Ok(whoami) = resp.json::<WhoamiResponse>().await {
+                user.avatar_url =
+                    sanitize_avatar_url(whoami.account.avatar_url.as_deref(), hub_base_url);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -104,32 +154,40 @@ impl AuthManager {
         }
     }
 
-    /// Check stored session against `/api/auth/desktop/me`.
+    /// Check stored session against `/api/auth/desktop/me` (with `/api/auth/whoami` fallback for avatar).
     /// Clears local credentials on 401/403; preserves cached session if offline.
     pub async fn status(&self, app_data_dir: &Path) -> AuthStatus {
+        self.status_with_base(app_data_dir, HUB_BASE_URL).await
+    }
+
+    pub async fn status_with_base(&self, app_data_dir: &Path, hub_base_url: &str) -> AuthStatus {
         let Some(mut stored) = load_stored_auth(app_data_dir) else {
             return AuthStatus::SignedOut;
         };
 
         let Ok(client) = reqwest::Client::builder()
-            .user_agent("neurobrix-studio/0.0.5")
+            .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(10))
             .build()
         else {
             return AuthStatus::SignedIn {
-                user: shown(stored.user),
+                user: normalize_user(stored.user, hub_base_url),
             };
         };
 
-        let url = format!("{HUB_BASE_URL}/api/auth/desktop/me");
+        let base = hub_base_url.trim_end_matches('/');
+        let url = format!("{base}/api/auth/desktop/me");
         match client.get(&url).bearer_auth(&stored.token).send().await {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(me) = resp.json::<MeResponse>().await {
-                    stored.user = me.user;
+                    let mut user = normalize_user(me.user, hub_base_url);
+                    enrich_avatar_from_whoami(&client, hub_base_url, &stored.token, &mut user)
+                        .await;
+                    stored.user = user;
                     let _ = save_stored_auth(app_data_dir, &stored);
                 }
                 AuthStatus::SignedIn {
-                    user: shown(stored.user),
+                    user: normalize_user(stored.user, hub_base_url),
                 }
             }
             Ok(resp)
@@ -141,7 +199,7 @@ impl AuthManager {
             }
             // Offline or transient Hub issue: keep existing signed-in session usable.
             _ => AuthStatus::SignedIn {
-                user: shown(stored.user),
+                user: normalize_user(stored.user, hub_base_url),
             },
         }
     }
@@ -199,13 +257,24 @@ impl AuthManager {
             }
         };
 
+        Self::exchange_code_with_base(app_data_dir, HUB_BASE_URL, &code, &code_verifier).await
+    }
+
+    /// Exchange an authorization code + PKCE verifier against a Hub base URL and persist the session.
+    async fn exchange_code_with_base(
+        app_data_dir: &Path,
+        hub_base_url: &str,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<AuthStatus, String> {
         let client = reqwest::Client::builder()
-            .user_agent("neurobrix-studio/0.0.5")
+            .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
 
-        let exchange_url = format!("{HUB_BASE_URL}/api/auth/desktop/exchange");
+        let base = hub_base_url.trim_end_matches('/');
+        let exchange_url = format!("{base}/api/auth/desktop/exchange");
         let resp = client
             .post(&exchange_url)
             .json(&serde_json::json!({
@@ -229,16 +298,17 @@ impl AuthManager {
             .await
             .map_err(|e| format!("Invalid sign-in response from Hub: {e}"))?;
 
+        let mut user = normalize_user(exchanged.user, hub_base_url);
+        enrich_avatar_from_whoami(&client, hub_base_url, &exchanged.token, &mut user).await;
+
         let stored = StoredAuth {
             token: exchanged.token,
             expires_at: exchanged.expires_at,
-            user: exchanged.user.clone(),
+            user: user.clone(),
         };
         save_stored_auth(app_data_dir, &stored)?;
 
-        Ok(AuthStatus::SignedIn {
-            user: shown(exchanged.user),
-        })
+        Ok(AuthStatus::SignedIn { user })
     }
 
     /// Revoke the API token on the Hub and clear local session state.
@@ -246,7 +316,7 @@ impl AuthManager {
         let _ = self.cancel_sign_in();
         if let Some(stored) = load_stored_auth(app_data_dir) {
             if let Ok(client) = reqwest::Client::builder()
-                .user_agent("neurobrix-studio/0.0.5")
+                .user_agent(USER_AGENT)
                 .timeout(Duration::from_secs(8))
                 .build()
             {
@@ -425,22 +495,298 @@ mod tests {
     }
 
     #[test]
-    fn the_shown_picture_is_the_hubs_own_copy_never_the_providers() {
-        let shown_user = shown(user("cmabc123_XYZ-9"));
+    fn deserializes_and_serializes_hub_avatar_url_from_snake_or_camel_case() {
+        let snake_json = r#"{"id":"u1","name":"Ada Lovelace","username":"ada","email":"ada@example.org","image":"https://lh3.googleusercontent.com/a/photo","role":"USER","avatar_url":"https://neurobrix.org/api/avatar/u1?v=4"}"#;
+        let snake_user: HubUser = serde_json::from_str(snake_json).expect("snake_case user");
         assert_eq!(
-            shown_user.avatar_url.as_deref(),
+            snake_user.avatar_url.as_deref(),
+            Some("https://neurobrix.org/api/avatar/u1?v=4")
+        );
+
+        let camel_json = r#"{"id":"u1","name":null,"username":null,"email":null,"image":null,"role":"USER","avatarUrl":"https://neurobrix.org/api/avatar/u1?v=5"}"#;
+        let camel_user: HubUser = serde_json::from_str(camel_json).expect("camelCase user");
+        assert_eq!(
+            camel_user.avatar_url.as_deref(),
+            Some("https://neurobrix.org/api/avatar/u1?v=5")
+        );
+
+        let null_json = r#"{"id":"u1","name":null,"username":null,"email":null,"image":null,"role":"USER","avatar_url":null}"#;
+        let null_user: HubUser = serde_json::from_str(null_json).expect("null avatar user");
+        assert_eq!(null_user.avatar_url, None);
+        let serialized = serde_json::to_string(&null_user).expect("serialize");
+        assert!(!serialized.contains("avatarUrl"));
+    }
+
+    #[test]
+    fn the_shown_picture_is_the_hubs_own_copy_never_the_providers() {
+        let mut hub_user = user("cmabc123_XYZ-9");
+        hub_user.avatar_url = Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9".into());
+        let shown = normalize_user(hub_user, HUB_BASE_URL);
+        assert_eq!(
+            shown.avatar_url.as_deref(),
             Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9")
         );
-        for bad in ["", "../me", "a b", &"x".repeat(65)] {
-            assert_eq!(shown(user(bad)).avatar_url, None, "id {bad:?}");
+
+        // Missing avatar_url never falls back to the third-party provider `image` field.
+        assert_eq!(
+            normalize_user(user("cmabc123_XYZ-9"), HUB_BASE_URL).avatar_url,
+            None
+        );
+
+        // Third-party provider or external HTTPS URLs are stripped.
+        for external in [
+            "https://lh3.googleusercontent.com/a/photo.jpg",
+            "https://pbs.twimg.com/profile_images/1/avatar.jpg",
+            "https://evil.example/avatar.png",
+        ] {
+            let mut bad_user = user("cmabc123_XYZ-9");
+            bad_user.avatar_url = Some(external.into());
+            assert_eq!(
+                normalize_user(bad_user, HUB_BASE_URL).avatar_url,
+                None,
+                "expected provider/external URL {external:?} to be stripped"
+            );
         }
     }
 
     #[test]
-    fn a_hub_reply_cannot_set_the_avatar_url() {
-        let json = r#"{"id":"u1","name":null,"username":null,"email":null,"image":null,"role":"USER","avatarUrl":"https://evil.example/x.png"}"#;
-        let user: HubUser = serde_json::from_str(json).expect("hub user");
-        assert_eq!(user.avatar_url, None);
+    fn sanitize_avatar_url_allows_configured_hub_origin_only() {
+        assert_eq!(
+            sanitize_avatar_url(
+                Some("  https://neurobrix.org/api/avatar/cmabc123?v=2  "),
+                HUB_BASE_URL
+            )
+            .as_deref(),
+            Some("https://neurobrix.org/api/avatar/cmabc123?v=2")
+        );
+        assert_eq!(
+            sanitize_avatar_url(
+                Some("http://127.0.0.1:4100/api/avatar/u1?v=1"),
+                "http://127.0.0.1:4100"
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:4100/api/avatar/u1?v=1")
+        );
+        for bad in [
+            "",
+            "   ",
+            "/api/avatar/u1",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "file:///etc/passwd",
+            "https://lh3.googleusercontent.com/a/photo.jpg",
+            "https://pbs.twimg.com/profile_images/1/avatar.jpg",
+            "https://evil.example/avatar.png",
+            "https://neurobrix.org.evil.example/api/avatar/u1",
+            "https://user@neurobrix.org/api/avatar/u1",
+            "https://user:pass@neurobrix.org/api/avatar/u1",
+            "http://neurobrix.org/api/avatar/u1",
+            "http://evil.example/a.png",
+            "http://127.0.0.1:4100/api/avatar/u1?v=1",
+        ] {
+            assert_eq!(
+                sanitize_avatar_url(Some(bad), HUB_BASE_URL),
+                None,
+                "expected None for {bad:?}"
+            );
+        }
+        assert_eq!(
+            sanitize_avatar_url(
+                Some("http://127.0.0.1:4200/api/avatar/u1"),
+                "http://127.0.0.1:4100"
+            ),
+            None
+        );
+        assert_eq!(
+            sanitize_avatar_url(
+                Some("https://127.0.0.1:4100/api/avatar/u1"),
+                "http://127.0.0.1:4100"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn user_agent_uses_cargo_pkg_version() {
+        let expected = format!("neurobrix-studio/{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(USER_AGENT, expected);
+    }
+
+    #[tokio::test]
+    async fn status_reads_whoami_avatar_url_rejects_untrusted_and_persists() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "studio_auth_1601_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let me_calls = Arc::new(AtomicUsize::new(0));
+        let me_calls_srv = Arc::clone(&me_calls);
+        let base_srv = base_url.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body = if path == "/api/auth/desktop/me" {
+                    let idx = me_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    if idx == 0 {
+                        r#"{"user":{"id":"u1","name":"Ada Lovelace","username":"ada","email":"ada@example.org","image":"https://lh3.googleusercontent.com/a/photo","role":"USER"}}"#.to_string()
+                    } else {
+                        r#"{"user":{"id":"u1","name":"Ada Lovelace","username":"ada","email":"ada@example.org","image":"https://lh3.googleusercontent.com/a/photo","role":"USER","avatarUrl":"javascript:alert(1)"}}"#.to_string()
+                    }
+                } else if path == "/api/auth/whoami" {
+                    let count = me_calls_srv.load(Ordering::SeqCst);
+                    if count <= 1 {
+                        format!(
+                            r#"{{"account":{{"id":"u1","avatar_url":"{base_srv}/api/avatar/u1?v=7"}}}}"#
+                        )
+                    } else {
+                        r#"{"account":{"id":"u1","avatar_url":null}}"#.to_string()
+                    }
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        save_stored_auth(
+            &dir,
+            &StoredAuth {
+                token: "nbx_test_token".into(),
+                expires_at: None,
+                user: user("u1"),
+            },
+        )
+        .expect("save seed auth");
+
+        let mgr = AuthManager::new();
+        let status1 = mgr.status_with_base(&dir, &base_url).await;
+        match status1 {
+            AuthStatus::SignedIn { user } => {
+                assert_eq!(
+                    user.avatar_url.as_deref(),
+                    Some(format!("{base_url}/api/avatar/u1?v=7").as_str())
+                );
+            }
+            AuthStatus::SignedOut => panic!("expected SignedIn"),
+        }
+
+        // Persisted to auth.json for offline use
+        let persisted = load_stored_auth(&dir).expect("persisted auth");
+        assert_eq!(
+            persisted.user.avatar_url.as_deref(),
+            Some(format!("{base_url}/api/avatar/u1?v=7").as_str())
+        );
+
+        // Untrusted scheme in me + null in whoami clears avatar_url cleanly (never copies user.image)
+        let status2 = mgr.status_with_base(&dir, &base_url).await;
+        match status2 {
+            AuthStatus::SignedIn { user } => {
+                assert_eq!(user.avatar_url, None);
+            }
+            AuthStatus::SignedOut => panic!("expected SignedIn"),
+        }
+
+        drop(server);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn exchange_reads_account_avatar_url_and_persists_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "studio_exchange_1601_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let expected_avatar = format!("{base_url}/api/avatar/u99?v=12");
+        let expected_avatar_srv = expected_avatar.clone();
+
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = format!(
+                r#"{{"token":"nbx_tok_99","expiresAt":null,"account":{{"id":"u99","name":"Grace Hopper","username":"grace","email":"grace@example.org","image":null,"role":"USER","avatar_url":"{expected_avatar_srv}"}}}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let status = AuthManager::exchange_code_with_base(&dir, &base_url, "code_1", "verifier_1")
+            .await
+            .expect("exchange succeeds");
+        match status {
+            AuthStatus::SignedIn { user } => {
+                assert_eq!(user.id, "u99");
+                assert_eq!(user.avatar_url.as_deref(), Some(expected_avatar.as_str()));
+            }
+            AuthStatus::SignedOut => panic!("expected SignedIn"),
+        }
+
+        let persisted = load_stored_auth(&dir).expect("persisted");
+        assert_eq!(
+            persisted.user.avatar_url.as_deref(),
+            Some(expected_avatar.as_str())
+        );
+
+        drop(server);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tauri_conf_csp_permits_hub_avatar_origin() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let csp = conf["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp string");
+        let img_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("img-src "))
+            .expect("img-src directive");
+        assert!(
+            img_src.contains(HUB_BASE_URL),
+            "img-src must allow {HUB_BASE_URL}: {img_src}"
+        );
     }
 
     #[test]

@@ -289,18 +289,76 @@ export type NibuxStreamEvent =
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
 
-export interface HubUser {
-  id: string;
-  name?: string | null;
-  username?: string | null;
-  email?: string | null;
-  image?: string | null;
-  role: string;
-  /** The hub's own copy of the account picture, the one the app loads. */
-  avatarUrl?: string | null;
+export const HUB_ORIGIN = "https://neurobrix.org";
+
+export const hubUserSchema = v.object({
+  id: v.string(),
+  name: v.nullish(v.string()),
+  username: v.nullish(v.string()),
+  email: v.nullish(v.string()),
+  image: v.nullish(v.string()),
+  role: v.string(),
+  /** Hub-hosted copy of the account picture, the only avatar URL Studio loads. */
+  avatarUrl: v.nullish(v.string()),
+});
+
+export type HubUser = v.InferOutput<typeof hubUserSchema>;
+
+export const authStatusSchema = v.variant("state", [
+  v.object({ state: v.literal("signed_out") }),
+  v.object({ state: v.literal("signed_in"), user: hubUserSchema }),
+]);
+
+export type AuthStatus = v.InferOutput<typeof authStatusSchema>;
+
+/**
+ * Frontend defense-in-depth mirror of Rust's `sanitize_avatar_url` (`src-tauri/src/auth.rs`):
+ * Rust normalizes every `HubUser` before it crosses IPC, and this second gate protects against
+ * values supplied outside Rust (tests, local state, or future callers).
+ *
+ * Accept `https:` only when the parsed origin matches the configured Hub origin, and `http:`
+ * only when `hubOrigin` itself is `http:` with a matching origin (for local/test). Rejects
+ * third-party origins, credentials, relative paths, and untrusted schemes (`javascript:`,
+ * `data:`, `file:`, etc.).
+ */
+export function safeAvatarUrl(
+  raw: string | null | undefined,
+  hubOrigin = HUB_ORIGIN,
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  let hub: URL;
+  try {
+    parsed = new URL(trimmed);
+    hub = new URL(hubOrigin);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (hub.protocol !== "https:" && hub.protocol !== "http:") return null;
+  if (parsed.protocol !== hub.protocol || parsed.origin !== hub.origin) {
+    return null;
+  }
+  return parsed.toString();
 }
 
-export type AuthStatus = { state: "signed_out" } | { state: "signed_in"; user: HubUser };
+/** Compute up to two deterministic initials from display name, username, or email. */
+export function accountInitials(user: Pick<HubUser, "name" | "username" | "email">): string {
+  const words = (user.name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (words.length > 0) {
+    return words
+      .slice(0, 2)
+      .map((w) => Array.from(w)[0] ?? "")
+      .join("")
+      .toUpperCase();
+  }
+  const fallback = (user.username || user.email || "").trim();
+  const first = Array.from(fallback)[0];
+  return first ? first.toUpperCase() : "?";
+}
 
 export interface GeneratedMedia {
   dataUrl: string;
@@ -314,14 +372,16 @@ export function isNativeRuntime(): boolean {
 
 export async function getAuthStatus(): Promise<AuthStatus> {
   if (!isTauri()) return { state: "signed_out" };
-  return invoke<AuthStatus>("auth_status");
+  const raw = await invoke<unknown>("auth_status");
+  return parseReply(authStatusSchema, "auth status", raw);
 }
 
 export async function signInWithHub(mode: "login" | "register" = "login"): Promise<AuthStatus> {
   if (!isTauri()) {
     throw new Error("Native Tauri runtime required for Hub sign-in.");
   }
-  return invoke<AuthStatus>("auth_sign_in", { mode });
+  const raw = await invoke<unknown>("auth_sign_in", { mode });
+  return parseReply(authStatusSchema, "auth status", raw);
 }
 
 export async function cancelHubSignIn(): Promise<boolean> {
@@ -331,7 +391,8 @@ export async function cancelHubSignIn(): Promise<boolean> {
 
 export async function signOutFromHub(): Promise<AuthStatus> {
   if (!isTauri()) return { state: "signed_out" };
-  return invoke<AuthStatus>("auth_sign_out");
+  const raw = await invoke<unknown>("auth_sign_out");
+  return parseReply(authStatusSchema, "auth status", raw);
 }
 
 export function migrateSettings(settings: StudioSettings): StudioSettings {

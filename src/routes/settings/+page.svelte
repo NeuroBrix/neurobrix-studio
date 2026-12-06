@@ -2,6 +2,7 @@
   import {
     Cpu,
     Globe,
+    LogOut,
     Monitor,
     Moon,
     RefreshCw,
@@ -11,6 +12,7 @@
     Terminal,
   } from "@lucide/svelte";
   import { onMount, tick } from "svelte";
+  import AccountAvatar from "#lib/components/account-avatar.svelte";
   import AppInformation from "#lib/components/app-information.svelte";
   import EngineStatus from "#lib/components/engine-status.svelte";
   import SettingsStorage from "#lib/components/settings-storage.svelte";
@@ -31,6 +33,10 @@
   let draft = $state<StudioSettings>({ ...studio.settings });
   let savedNotice = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
+
+  const signedInUser = $derived(
+    studio.authStatus.state === "signed_in" ? studio.authStatus.user : null,
+  );
 
   const currentEngineVersion = $derived(
     engineAvailability &&
@@ -150,6 +156,48 @@
 </script>
 
 <h1 class="text-3xl font-semibold tracking-tight">{i18n.t.settings.title}</h1>
+
+{#if signedInUser}
+  <section
+    data-testid="settings-account-card"
+    class="max-w-3xl space-y-3 rounded-xl border bg-background p-5"
+  >
+    <h2 class="text-lg font-semibold">{i18n.t.auth.accountSection}</h2>
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div class="flex min-w-0 items-center gap-3.5">
+        <AccountAvatar user={signedInUser} size="lg" />
+        <div class="min-w-0 space-y-0.5">
+          <p class="truncate text-sm font-semibold">
+            {signedInUser.name || signedInUser.username || i18n.t.auth.signedInAs}
+          </p>
+          {#if signedInUser.username}
+            <p class="truncate text-xs text-muted-foreground">@{signedInUser.username}</p>
+          {/if}
+          {#if signedInUser.email}
+            <p class="truncate text-xs text-muted-foreground">{signedInUser.email}</p>
+          {/if}
+        </div>
+      </div>
+      <button
+        type="button"
+        onclick={() => void studio.signOut()}
+        class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:bg-accent"
+      >
+        <LogOut class="size-3.5" />
+        {i18n.t.auth.signOut}
+      </button>
+    </div>
+    {#if studio.authError}
+      <p
+        role="alert"
+        data-testid="settings-auth-error"
+        class="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+      >
+        {studio.authError}
+      </p>
+    {/if}
+  </section>
+{/if}
 
 <!-- Appearance / Theme selector (System / Light / Dark) -->
 <section class="max-w-3xl space-y-3 rounded-xl border bg-background p-5">

@@ -252,7 +252,11 @@ export class StudioState {
 
   async signOut(): Promise<void> {
     this.authError = null;
-    this.authStatus = await signOutFromHub();
+    try {
+      this.authStatus = await signOutFromHub();
+    } catch (err: unknown) {
+      this.authError = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async updateSettings(next: StudioSettings): Promise<void> {

@@ -232,6 +232,8 @@ export const en: Messages = {
     waitingForBrowser: "Waiting for sign-in in your browser…",
     cancelSignIn: "Cancel",
     signedInAs: "Signed in",
+    avatarAlt: "Account avatar",
+    accountSection: "Hub Account",
   },
   storage: {
     title: "Storage",

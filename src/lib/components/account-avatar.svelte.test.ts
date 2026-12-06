@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { render } from "vitest-browser-svelte";
+import { i18n } from "#lib/i18n/index.svelte.js";
 import type { HubUser } from "#lib/services/studio.js";
 import AccountAvatar from "./account-avatar.svelte";
 
@@ -14,15 +15,31 @@ const user = (over: Partial<HubUser> = {}): HubUser => ({
   ...over,
 });
 
-// A 1x1 PNG: a picture the hub has.
-const PICTURE =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const LOCAL_PICTURE = `${window.location.origin}/static/favicon.png`;
 
-test("shows the hub's picture when the account has one", async () => {
-  const screen = await render(AccountAvatar, { user: user({ avatarUrl: PICTURE }) });
-  const img = screen.getByRole("img", { name: "Ada Lovelace" });
+test("shows the hub's picture when the account has a safe URL", async () => {
+  const screen = await render(AccountAvatar, {
+    user: user({ avatarUrl: LOCAL_PICTURE }),
+    hubOrigin: window.location.origin,
+  });
+  const img = screen.getByRole("img", { name: /Ada Lovelace/ });
   await expect.element(img).toBeVisible();
-  await expect.element(img).toHaveAttribute("src", PICTURE);
+  await expect.element(img).toHaveAttribute("src", LOCAL_PICTURE);
+});
+
+test("rejects untrusted schemes and third-party origins and shows initials instead of rendering an img", async () => {
+  for (const badUrl of [
+    "javascript:alert(1)",
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "http://evil.example/avatar.png",
+    "https://lh3.googleusercontent.com/a/photo.jpg",
+    "https://evil.example/avatar.png",
+  ]) {
+    const screen = await render(AccountAvatar, { user: user({ avatarUrl: badUrl }) });
+    expect(screen.container.querySelector("img")).toBeNull();
+    await expect.element(screen.getByTestId("account-initials")).toHaveTextContent("AL");
+    await screen.unmount();
+  }
 });
 
 test("an account with no picture shows its initials on a coloured disc, never an empty circle", async () => {
@@ -34,11 +51,21 @@ test("an account with no picture shows its initials on a coloured disc, never an
   expect(colour).not.toBe("rgb(0, 0, 0)");
 });
 
-test("a picture that fails to load falls back to the initials", async () => {
+test("a picture that fails to load falls back to initials and retries when avatarUrl updates", async () => {
   const screen = await render(AccountAvatar, {
-    user: user({ avatarUrl: "https://neurobrix.org/api/avatar/does-not-exist.invalid" }),
+    user: user({ avatarUrl: `${window.location.origin}/missing-avatar-1601.png` }),
+    hubOrigin: window.location.origin,
   });
   await expect.element(screen.getByTestId("account-initials")).toHaveTextContent("AL");
+  expect(screen.container.querySelector("img")).toBeNull();
+
+  await screen.rerender({
+    user: user({ avatarUrl: LOCAL_PICTURE }),
+    hubOrigin: window.location.origin,
+  });
+  const img = screen.getByRole("img", { name: /Ada Lovelace/ });
+  await expect.element(img).toBeVisible();
+  await expect.element(img).toHaveAttribute("src", LOCAL_PICTURE);
 });
 
 test("the provider's picture URL is never loaded (only the hub's own copy)", async () => {
@@ -56,4 +83,22 @@ test("initials come from the name, else the username, else the email", async () 
     user: user({ name: null, username: null, email: "linus@x.org" }),
   });
   await expect.element(two.getByTestId("account-initials")).toHaveTextContent("L");
+});
+
+test("uses localized avatar alt label across all four locales when display name is absent", async () => {
+  const nameless = user({ name: null, username: null, email: null, avatarUrl: LOCAL_PICTURE });
+  const screen = await render(AccountAvatar, {
+    user: nameless,
+    hubOrigin: window.location.origin,
+  });
+  for (const [locale, expected] of [
+    ["en", "Account avatar"],
+    ["fr", "Avatar du compte"],
+    ["es", "Avatar de la cuenta"],
+    ["ar", "الصورة الرمزية للحساب"],
+  ] as const) {
+    i18n.setLocale(locale);
+    await expect.element(screen.getByRole("img", { name: expected })).toBeVisible();
+  }
+  i18n.setLocale("en");
 });
