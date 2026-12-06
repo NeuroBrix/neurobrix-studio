@@ -234,6 +234,8 @@ export const es: Messages = {
     waitingForBrowser: "Esperando inicio de sesión en tu navegador…",
     cancelSignIn: "Cancelar",
     signedInAs: "Conectado",
+    avatarAlt: "Avatar de la cuenta",
+    accountSection: "Cuenta de Hub",
   },
   storage: {
     title: "Almacenamiento",

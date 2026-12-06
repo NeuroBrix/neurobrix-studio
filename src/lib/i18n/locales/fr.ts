@@ -234,6 +234,8 @@ export const fr: Messages = {
     waitingForBrowser: "En attente de la connexion dans votre navigateur…",
     cancelSignIn: "Annuler",
     signedInAs: "Connecté",
+    avatarAlt: "Avatar du compte",
+    accountSection: "Compte Hub",
   },
   storage: {
     title: "Stockage",

@@ -289,18 +289,74 @@ export type NibuxStreamEvent =
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
 
-export interface HubUser {
-  id: string;
-  name?: string | null;
-  username?: string | null;
-  email?: string | null;
-  image?: string | null;
-  role: string;
-  /** The hub's own copy of the account picture, the one the app loads. */
-  avatarUrl?: string | null;
+export const HUB_ORIGIN = "https://neurobrix.org";
+
+export const hubUserSchema = v.object({
+  id: v.string(),
+  name: v.nullish(v.string()),
+  username: v.nullish(v.string()),
+  email: v.nullish(v.string()),
+  image: v.nullish(v.string()),
+  role: v.string(),
+  /** Hub-hosted copy of the account picture, the only avatar URL Studio loads. */
+  avatarUrl: v.nullish(v.string()),
+});
+
+export type HubUser = v.InferOutput<typeof hubUserSchema>;
+
+export const authStatusSchema = v.variant("state", [
+  v.object({ state: v.literal("signed_out") }),
+  v.object({ state: v.literal("signed_in"), user: hubUserSchema }),
+]);
+
+export type AuthStatus = v.InferOutput<typeof authStatusSchema>;
+
+/**
+ * Accept only `https:` URLs or `http:` URLs matching the configured Hub origin
+ * (for local/test). Untrusted schemes (`javascript:`, `data:`, `file:`, etc.) return `null`.
+ */
+export function safeAvatarUrl(
+  raw: string | null | undefined,
+  hubOrigin = HUB_ORIGIN,
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === "https:") {
+    return parsed.toString();
+  }
+  if (parsed.protocol === "http:") {
+    try {
+      const hub = new URL(hubOrigin);
+      if (hub.protocol === "http:" && parsed.origin === hub.origin) {
+        return parsed.toString();
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
-export type AuthStatus = { state: "signed_out" } | { state: "signed_in"; user: HubUser };
+/** Compute up to two deterministic initials from display name, username, or email. */
+export function accountInitials(user: Pick<HubUser, "name" | "username" | "email">): string {
+  const words = (user.name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (words.length > 0) {
+    return words
+      .slice(0, 2)
+      .map((w) => w[0])
+      .join("")
+      .toUpperCase();
+  }
+  const fallback = (user.username || user.email || "").trim();
+  return fallback ? fallback[0].toUpperCase() : "?";
+}
 
 export interface GeneratedMedia {
   dataUrl: string;
@@ -314,14 +370,16 @@ export function isNativeRuntime(): boolean {
 
 export async function getAuthStatus(): Promise<AuthStatus> {
   if (!isTauri()) return { state: "signed_out" };
-  return invoke<AuthStatus>("auth_status");
+  const raw = await invoke<unknown>("auth_status");
+  return parseReply(authStatusSchema, "auth status", raw);
 }
 
 export async function signInWithHub(mode: "login" | "register" = "login"): Promise<AuthStatus> {
   if (!isTauri()) {
     throw new Error("Native Tauri runtime required for Hub sign-in.");
   }
-  return invoke<AuthStatus>("auth_sign_in", { mode });
+  const raw = await invoke<unknown>("auth_sign_in", { mode });
+  return parseReply(authStatusSchema, "auth status", raw);
 }
 
 export async function cancelHubSignIn(): Promise<boolean> {
@@ -331,7 +389,8 @@ export async function cancelHubSignIn(): Promise<boolean> {
 
 export async function signOutFromHub(): Promise<AuthStatus> {
   if (!isTauri()) return { state: "signed_out" };
-  return invoke<AuthStatus>("auth_sign_out");
+  const raw = await invoke<unknown>("auth_sign_out");
+  return parseReply(authStatusSchema, "auth status", raw);
 }
 
 export function migrateSettings(settings: StudioSettings): StudioSettings {
