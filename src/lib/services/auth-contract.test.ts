@@ -83,7 +83,7 @@ test("authStatusSchema and hubUserSchema reject malformed auth payloads", async 
   await expect(signInWithHub("login")).rejects.toThrow(/auth status/i);
 });
 
-test("safeAvatarUrl accepts https and configured http Hub origin only", () => {
+test("safeAvatarUrl accepts configured Hub origin only", () => {
   expect(safeAvatarUrl("  https://neurobrix.org/api/avatar/u1?v=9  ")).toBe(
     "https://neurobrix.org/api/avatar/u1?v=9",
   );
@@ -101,6 +101,12 @@ test("safeAvatarUrl accepts https and configured http Hub origin only", () => {
     "data:text/html,<script>alert(1)</script>",
     "data:image/png;base64,iVBORw0KGgo=",
     "file:///etc/passwd",
+    "https://lh3.googleusercontent.com/a/photo.jpg",
+    "https://pbs.twimg.com/profile_images/1/avatar.jpg",
+    "https://evil.example/avatar.png",
+    "https://neurobrix.org.evil.example/api/avatar/u1",
+    "https://user@neurobrix.org/api/avatar/u1",
+    "https://user:pass@neurobrix.org/api/avatar/u1",
     "http://neurobrix.org/api/avatar/u1",
     "http://127.0.0.1:4100/api/avatar/u1",
   ]) {
@@ -108,6 +114,7 @@ test("safeAvatarUrl accepts https and configured http Hub origin only", () => {
   }
 
   expect(safeAvatarUrl("http://127.0.0.1:4200/api/avatar/u1", "http://127.0.0.1:4100")).toBeNull();
+  expect(safeAvatarUrl("https://127.0.0.1:4100/api/avatar/u1", "http://127.0.0.1:4100")).toBeNull();
 });
 
 test("accountInitials computes deterministic initials from name, username, or email", () => {
@@ -115,6 +122,8 @@ test("accountInitials computes deterministic initials from name, username, or em
   expect(
     accountInitials({ name: "  Grace   Brewster  Hopper ", username: null, email: null }),
   ).toBe("GB");
+  expect(accountInitials({ name: "𐐀 Lovelace", username: null, email: null })).toBe("𐐀L");
+  expect(accountInitials({ name: null, username: "𐐨ada", email: null })).toBe("𐐀");
   expect(accountInitials({ name: null, username: "grace", email: "g@x.org" })).toBe("G");
   expect(accountInitials({ name: "   ", username: null, email: "linus@x.org" })).toBe("L");
   expect(accountInitials({ name: null, username: null, email: null })).toBe("?");

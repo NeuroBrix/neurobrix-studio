@@ -6,6 +6,8 @@ import { DEFAULT_SETTINGS } from "#lib/services/studio.js";
 import { studio } from "#lib/states/studio.svelte.js";
 import SettingsPage from "./+page.svelte";
 
+let failSignOut = false;
+
 function setupMockIPC() {
   mockIPC((command) => {
     if (command === "engine_discovery") return { state: "compatible", engine_version: "0.7.10" };
@@ -29,6 +31,9 @@ function setupMockIPC() {
       return { version: "0.1.3", os: "Linux", architecture: "x86_64" };
     }
     if (command === "auth_sign_out") {
+      if (failSignOut) {
+        throw new Error("Could not revoke session");
+      }
       return { state: "signed_out" };
     }
     throw new Error(`Unexpected native command: ${command}`);
@@ -36,9 +41,11 @@ function setupMockIPC() {
 }
 
 beforeEach(() => {
+  failSignOut = false;
   i18n.setLocale("en");
   studio.settings = { ...DEFAULT_SETTINGS };
   studio.authStatus = { state: "signed_out" };
+  studio.authError = null;
   vi.stubGlobal("isTauri", true);
   setupMockIPC();
 });
@@ -47,6 +54,7 @@ afterEach(() => {
   clearMocks();
   vi.unstubAllGlobals();
   studio.authStatus = { state: "signed_out" };
+  studio.authError = null;
   i18n.setLocale("en");
 });
 
@@ -75,4 +83,29 @@ test("renders signed-in Hub account card with avatar, name, handle, and email in
 test("omits Settings account card when signed out", async () => {
   const screen = await render(SettingsPage);
   expect(screen.container.querySelector("[data-testid='settings-account-card']")).toBeNull();
+});
+
+test("displays sign-out error in Settings account card when sign-out fails", async () => {
+  failSignOut = true;
+  studio.authStatus = {
+    state: "signed_in",
+    user: {
+      id: "cmabc123",
+      name: "Ada Lovelace",
+      username: "ada",
+      email: "ada@example.org",
+      image: null,
+      role: "USER",
+      avatarUrl: null,
+    },
+  };
+
+  const screen = await render(SettingsPage);
+  await screen.getByRole("button", { name: "Sign out" }).click();
+
+  await expect.element(screen.getByTestId("settings-auth-error")).toBeVisible();
+  await expect
+    .element(screen.getByTestId("settings-auth-error"))
+    .toHaveTextContent("Could not revoke session");
+  await expect.element(screen.getByTestId("settings-account-card")).toBeVisible();
 });

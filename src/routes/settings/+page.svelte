@@ -180,13 +180,22 @@
       </div>
       <button
         type="button"
-        onclick={() => studio.signOut()}
+        onclick={() => void studio.signOut()}
         class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:bg-accent"
       >
         <LogOut class="size-3.5" />
         {i18n.t.auth.signOut}
       </button>
     </div>
+    {#if studio.authError}
+      <p
+        role="alert"
+        data-testid="settings-auth-error"
+        class="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+      >
+        {studio.authError}
+      </p>
+    {/if}
   </section>
 {/if}
 

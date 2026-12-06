@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 const HUB_BASE_URL: &str = "https://neurobrix.org";
+const USER_AGENT: &str = concat!("neurobrix-studio/", env!("CARGO_PKG_VERSION"));
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,28 +36,32 @@ pub struct HubUser {
     pub email: Option<String>,
     pub image: Option<String>,
     pub role: String,
-    /// Hub-hosted avatar URL (`account.avatar_url` / `avatarUrl`), validated for a safe scheme.
+    /// Hub-hosted avatar URL (`account.avatar_url` / `avatarUrl`), strictly scoped to the Hub origin.
     #[serde(default, alias = "avatar_url", skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
 }
 
-/// Accept only `https:` URLs or `http:` URLs matching the configured Hub origin (for local/test).
-/// Untrusted schemes (`javascript:`, `data:`, `file:`, etc.) and mismatched HTTP origins return `None`.
+/// Accept only URLs on the configured Hub origin (`https:` when the Hub is `https:`, or `http:`
+/// only when `hub_base_url` itself is `http:` with a matching origin for local/test). Rejects all
+/// third-party origins (e.g. Google/X provider URLs), mismatched ports/schemes, userinfo,
+/// relative paths, and untrusted schemes (`javascript:`, `data:`, `file:`, etc.).
+///
+/// Frontend defense-in-depth mirror: `safeAvatarUrl` in `src/lib/services/studio.ts`.
 pub fn sanitize_avatar_url(raw: Option<&str>, hub_base_url: &str) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
         return None;
     }
     let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let hub = reqwest::Url::parse(hub_base_url).ok()?;
     match parsed.scheme() {
-        "https" => parsed
-            .host_str()
-            .is_some_and(|h| !h.is_empty())
-            .then(|| parsed.to_string()),
-        "http" => {
-            let hub = reqwest::Url::parse(hub_base_url).ok()?;
-            (hub.scheme() == "http" && parsed.origin() == hub.origin()).then(|| parsed.to_string())
-        }
+        "https" | "http" => (parsed.scheme() == hub.scheme()
+            && parsed.origin().is_tuple()
+            && parsed.origin() == hub.origin())
+        .then(|| parsed.to_string()),
         _ => None,
     }
 }
@@ -161,7 +166,7 @@ impl AuthManager {
         };
 
         let Ok(client) = reqwest::Client::builder()
-            .user_agent("neurobrix-studio/0.1.3")
+            .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(10))
             .build()
         else {
@@ -263,7 +268,7 @@ impl AuthManager {
         code_verifier: &str,
     ) -> Result<AuthStatus, String> {
         let client = reqwest::Client::builder()
-            .user_agent("neurobrix-studio/0.1.3")
+            .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -311,7 +316,7 @@ impl AuthManager {
         let _ = self.cancel_sign_in();
         if let Some(stored) = load_stored_auth(app_data_dir) {
             if let Ok(client) = reqwest::Client::builder()
-                .user_agent("neurobrix-studio/0.0.5")
+                .user_agent(USER_AGENT)
                 .timeout(Duration::from_secs(8))
                 .build()
             {
@@ -513,7 +518,39 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_avatar_url_allows_https_and_configured_http_origin_only() {
+    fn the_shown_picture_is_the_hubs_own_copy_never_the_providers() {
+        let mut hub_user = user("cmabc123_XYZ-9");
+        hub_user.avatar_url = Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9".into());
+        let shown = normalize_user(hub_user, HUB_BASE_URL);
+        assert_eq!(
+            shown.avatar_url.as_deref(),
+            Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9")
+        );
+
+        // Missing avatar_url never falls back to the third-party provider `image` field.
+        assert_eq!(
+            normalize_user(user("cmabc123_XYZ-9"), HUB_BASE_URL).avatar_url,
+            None
+        );
+
+        // Third-party provider or external HTTPS URLs are stripped.
+        for external in [
+            "https://lh3.googleusercontent.com/a/photo.jpg",
+            "https://pbs.twimg.com/profile_images/1/avatar.jpg",
+            "https://evil.example/avatar.png",
+        ] {
+            let mut bad_user = user("cmabc123_XYZ-9");
+            bad_user.avatar_url = Some(external.into());
+            assert_eq!(
+                normalize_user(bad_user, HUB_BASE_URL).avatar_url,
+                None,
+                "expected provider/external URL {external:?} to be stripped"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_avatar_url_allows_configured_hub_origin_only() {
         assert_eq!(
             sanitize_avatar_url(
                 Some("  https://neurobrix.org/api/avatar/cmabc123?v=2  "),
@@ -537,6 +574,12 @@ mod tests {
             "javascript:alert(1)",
             "data:image/png;base64,AAAA",
             "file:///etc/passwd",
+            "https://lh3.googleusercontent.com/a/photo.jpg",
+            "https://pbs.twimg.com/profile_images/1/avatar.jpg",
+            "https://evil.example/avatar.png",
+            "https://neurobrix.org.evil.example/api/avatar/u1",
+            "https://user@neurobrix.org/api/avatar/u1",
+            "https://user:pass@neurobrix.org/api/avatar/u1",
             "http://neurobrix.org/api/avatar/u1",
             "http://evil.example/a.png",
             "http://127.0.0.1:4100/api/avatar/u1?v=1",
@@ -554,6 +597,19 @@ mod tests {
             ),
             None
         );
+        assert_eq!(
+            sanitize_avatar_url(
+                Some("https://127.0.0.1:4100/api/avatar/u1"),
+                "http://127.0.0.1:4100"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn user_agent_uses_cargo_pkg_version() {
+        let expected = format!("neurobrix-studio/{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(USER_AGENT, expected);
     }
 
     #[tokio::test]

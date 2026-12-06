@@ -312,8 +312,14 @@ export const authStatusSchema = v.variant("state", [
 export type AuthStatus = v.InferOutput<typeof authStatusSchema>;
 
 /**
- * Accept only `https:` URLs or `http:` URLs matching the configured Hub origin
- * (for local/test). Untrusted schemes (`javascript:`, `data:`, `file:`, etc.) return `null`.
+ * Frontend defense-in-depth mirror of Rust's `sanitize_avatar_url` (`src-tauri/src/auth.rs`):
+ * Rust normalizes every `HubUser` before it crosses IPC, and this second gate protects against
+ * values supplied outside Rust (tests, local state, or future callers).
+ *
+ * Accept `https:` only when the parsed origin matches the configured Hub origin, and `http:`
+ * only when `hubOrigin` itself is `http:` with a matching origin (for local/test). Rejects
+ * third-party origins, credentials, relative paths, and untrusted schemes (`javascript:`,
+ * `data:`, `file:`, etc.).
  */
 export function safeAvatarUrl(
   raw: string | null | undefined,
@@ -323,25 +329,20 @@ export function safeAvatarUrl(
   const trimmed = raw.trim();
   if (!trimmed) return null;
   let parsed: URL;
+  let hub: URL;
   try {
     parsed = new URL(trimmed);
+    hub = new URL(hubOrigin);
   } catch {
     return null;
   }
-  if (parsed.protocol === "https:") {
-    return parsed.toString();
+  if (parsed.username || parsed.password) return null;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (hub.protocol !== "https:" && hub.protocol !== "http:") return null;
+  if (parsed.protocol !== hub.protocol || parsed.origin !== hub.origin) {
+    return null;
   }
-  if (parsed.protocol === "http:") {
-    try {
-      const hub = new URL(hubOrigin);
-      if (hub.protocol === "http:" && parsed.origin === hub.origin) {
-        return parsed.toString();
-      }
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return parsed.toString();
 }
 
 /** Compute up to two deterministic initials from display name, username, or email. */
@@ -350,12 +351,13 @@ export function accountInitials(user: Pick<HubUser, "name" | "username" | "email
   if (words.length > 0) {
     return words
       .slice(0, 2)
-      .map((w) => w[0])
+      .map((w) => Array.from(w)[0] ?? "")
       .join("")
       .toUpperCase();
   }
   const fallback = (user.username || user.email || "").trim();
-  return fallback ? fallback[0].toUpperCase() : "?";
+  const first = Array.from(fallback)[0];
+  return first ? first.toUpperCase() : "?";
 }
 
 export interface GeneratedMedia {

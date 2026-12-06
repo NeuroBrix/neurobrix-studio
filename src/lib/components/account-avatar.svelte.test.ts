@@ -27,11 +27,13 @@ test("shows the hub's picture when the account has a safe URL", async () => {
   await expect.element(img).toHaveAttribute("src", LOCAL_PICTURE);
 });
 
-test("rejects untrusted schemes and shows initials instead of rendering an img", async () => {
+test("rejects untrusted schemes and third-party origins and shows initials instead of rendering an img", async () => {
   for (const badUrl of [
     "javascript:alert(1)",
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
     "http://evil.example/avatar.png",
+    "https://lh3.googleusercontent.com/a/photo.jpg",
+    "https://evil.example/avatar.png",
   ]) {
     const screen = await render(AccountAvatar, { user: user({ avatarUrl: badUrl }) });
     expect(screen.container.querySelector("img")).toBeNull();
