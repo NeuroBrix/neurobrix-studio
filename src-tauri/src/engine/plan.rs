@@ -12,7 +12,6 @@ use std::time::Duration;
 use crate::storage::StudioSettings;
 
 use super::discovery::EXECUTABLE_NAME;
-use super::non_empty_excerpt;
 use super::process::{
     locate_executable, ProcessFailure, ProcessOutcome, ProcessRunner, SystemProcessRunner,
 };
@@ -20,6 +19,7 @@ use super::serve::{
     backend_cli_flag, build_gpu_visibility_env, validate_hardware_profile, ServeManager,
     ServeStatus,
 };
+use super::terminal::normalize_terminal_output;
 
 pub const PLAN_SCHEMA: &str = "neurobrix.plan/1";
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -95,6 +95,72 @@ pub struct ModelPlanPreview {
     pub dtype: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "code",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum DaemonChannelIssue {
+    NotRunning,
+    Failed {
+        detail: String,
+    },
+    NonLoopbackSkipped,
+    UnsupportedRoute,
+    Unreachable {
+        detail: String,
+    },
+    HttpError {
+        status: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    UnsupportedPayload {
+        detail: String,
+    },
+    ClientSetupFailed {
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "code",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum CliChannelIssue {
+    EngineNotInstalled,
+    PlanCommandUnsupported,
+    InvalidSettings { detail: String },
+    SpawnFailed { detail: String },
+    TimedOut,
+    ExitedWithoutPlan { exit_code: String },
+    Failed { detail: String },
+    UnsupportedPayload { detail: String },
+    TaskFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "code",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlanUnavailableReason {
+    InvalidSlug {
+        slug: String,
+    },
+    DaemonDefinitive {
+        issue: DaemonChannelIssue,
+    },
+    BothChannelsFailed {
+        daemon: DaemonChannelIssue,
+        cli: CliChannelIssue,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "state",
@@ -102,8 +168,14 @@ pub struct ModelPlanPreview {
     rename_all_fields = "camelCase"
 )]
 pub enum ModelPlanOutcome {
-    Available { plan: Box<ModelPlanPreview> },
-    Unavailable { reason: String },
+    Available {
+        plan: Box<ModelPlanPreview>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon_note: Option<DaemonChannelIssue>,
+    },
+    Unavailable {
+        reason: PlanUnavailableReason,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,15 +195,64 @@ impl std::fmt::Display for PlanParseError {
     }
 }
 
+fn is_valid_slug_part(part: &str) -> bool {
+    if part.is_empty() || part.len() > 128 || part.contains("..") {
+        return false;
+    }
+    let mut chars = part.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Validate a strict `<org>/<name>` Hub slug matching the engine's `validate_hub_slug`.
 pub fn validate_slug(slug: &str) -> Result<&str, String> {
-    let trimmed = slug.trim();
-    if trimmed.is_empty() {
-        return Err("Model identifier must not be empty.".into());
+    if slug.is_empty() || slug != slug.trim() {
+        return Err("Rejected unsafe model identifier: expected <org>/<name>.".into());
     }
-    if trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(format!("Rejected unsafe model identifier: '{trimmed}'."));
+    if slug.contains("://")
+        || slug.contains('?')
+        || slug.contains('#')
+        || slug.contains('\\')
+        || slug.contains('\0')
+        || slug.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!("Rejected unsafe model identifier: '{slug}'."));
     }
-    Ok(trimmed)
+    let mut parts = slug.split('/');
+    let (Some(org), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("Rejected unsafe model identifier: '{slug}'."));
+    };
+    if !is_valid_slug_part(org) || !is_valid_slug_part(name) {
+        return Err(format!("Rejected unsafe model identifier: '{slug}'."));
+    }
+    Ok(slug)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    false
+}
+
+fn loopback_base_url_for_host(host: Option<&str>, port: u16) -> Option<String> {
+    let trimmed = host.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() || matches!(trimmed, "0.0.0.0" | "::" | "[::]") {
+        return Some(ServeManager::base_url(port));
+    }
+    if is_loopback_host(trimmed) {
+        return Some(ServeManager::base_url_for_host(Some(trimmed), port));
+    }
+    None
 }
 
 pub fn build_http_plan_url(base_url: &str, slug: &str) -> Result<reqwest::Url, String> {
@@ -139,6 +260,12 @@ pub fn build_http_plan_url(base_url: &str, slug: &str) -> Result<reqwest::Url, S
     let trimmed_base = base_url.trim().trim_end_matches('/');
     let mut url = reqwest::Url::parse(&format!("{trimmed_base}/plan"))
         .map_err(|e| format!("Invalid serving HTTP base URL '{base_url}': {e}"))?;
+    let host_ok = url.host_str().is_some_and(is_loopback_host);
+    if !matches!(url.scheme(), "http" | "https") || !host_ok {
+        return Err(format!(
+            "Refused non-loopback serving HTTP URL '{base_url}'."
+        ));
+    }
     url.query_pairs_mut().append_pair("target", slug);
     Ok(url)
 }
@@ -147,13 +274,15 @@ pub fn plan_args(
     slug: &str,
     hardware_profile: Option<&str>,
     backend: Option<&str>,
-    force_hub: bool,
+    _force_hub: bool,
 ) -> Result<Vec<String>, String> {
     let slug = validate_slug(slug)?;
-    let mut args = vec!["plan".to_owned(), slug.to_owned(), "--json".to_owned()];
-    if force_hub {
-        args.push("--hub".to_owned());
-    }
+    let mut args = vec![
+        "plan".to_owned(),
+        slug.to_owned(),
+        "--json".to_owned(),
+        "--hub".to_owned(),
+    ];
     if let Some(hw) = validate_hardware_profile(hardware_profile)? {
         args.push("--hardware".to_owned());
         args.push(hw);
@@ -173,33 +302,31 @@ pub fn parse_plan(stdout: &str) -> Result<ModelPlanPreview, PlanParseError> {
     Ok(record)
 }
 
-fn unavailable(reason: impl Into<String>) -> ModelPlanOutcome {
-    ModelPlanOutcome::Unavailable {
-        reason: reason.into(),
-    }
+#[derive(Debug, PartialEq)]
+pub enum CliPlanAttempt {
+    Available(Box<ModelPlanPreview>),
+    Failed(CliChannelIssue),
 }
 
-fn classify_cli_failure(outcome: &ProcessOutcome) -> ModelPlanOutcome {
-    if let Some(excerpt) = non_empty_excerpt(&outcome.stderr) {
-        if excerpt.contains("unrecognized arguments") || excerpt.contains("invalid choice") {
-            return unavailable(
-                "CLI `neurobrix plan` is not supported by this engine version; update the engine to preview placement.",
-            );
+fn classify_cli_failure(outcome: &ProcessOutcome) -> CliChannelIssue {
+    let normalized = normalize_terminal_output(&outcome.stderr);
+    if let Some(last_line) = normalized
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    {
+        if normalized.contains("unrecognized arguments") || normalized.contains("invalid choice") {
+            return CliChannelIssue::PlanCommandUnsupported;
         }
-        let last_line = excerpt
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or(&excerpt)
-            .trim();
-        return unavailable(format!("CLI `neurobrix plan` failed: {last_line}"));
+        return CliChannelIssue::Failed {
+            detail: super::excerpt(last_line),
+        };
     }
-    let code = outcome
+    let exit_code = outcome
         .exit_code
         .map_or_else(|| "signal".to_owned(), |c| c.to_string());
-    unavailable(format!(
-        "CLI `neurobrix plan` exited with {code} and produced no plan."
-    ))
+    CliChannelIssue::ExitedWithoutPlan { exit_code }
 }
 
 pub fn run_cli_plan(
@@ -210,26 +337,24 @@ pub fn run_cli_plan(
     backend: Option<&str>,
     envs: &[(String, String)],
     force_hub: bool,
-) -> ModelPlanOutcome {
+) -> CliPlanAttempt {
     let args = match plan_args(slug, hardware_profile, backend, force_hub) {
         Ok(args) => args,
-        Err(err) => return unavailable(err),
+        Err(detail) => return CliPlanAttempt::Failed(CliChannelIssue::InvalidSettings { detail }),
     };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     match runner.run(engine, &arg_refs, envs, PLAN_TIMEOUT) {
         Ok(outcome) if outcome.exit_code == Some(0) => match parse_plan(&outcome.stdout) {
-            Ok(plan) => ModelPlanOutcome::Available {
-                plan: Box::new(plan),
-            },
-            Err(err) => unavailable(format!(
-                "CLI `neurobrix plan` returned an unsupported plan payload ({err})."
-            )),
+            Ok(plan) => CliPlanAttempt::Available(Box::new(plan)),
+            Err(err) => CliPlanAttempt::Failed(CliChannelIssue::UnsupportedPayload {
+                detail: err.to_string(),
+            }),
         },
-        Ok(outcome) => classify_cli_failure(&outcome),
-        Err(ProcessFailure::Spawn(err)) => {
-            unavailable(format!("CLI `neurobrix plan` could not start: {err}"))
-        }
-        Err(ProcessFailure::Timeout { .. }) => unavailable("CLI `neurobrix plan` timed out."),
+        Ok(outcome) => CliPlanAttempt::Failed(classify_cli_failure(&outcome)),
+        Err(ProcessFailure::Spawn(err)) => CliPlanAttempt::Failed(CliChannelIssue::SpawnFailed {
+            detail: err.to_string(),
+        }),
+        Err(ProcessFailure::Timeout { .. }) => CliPlanAttempt::Failed(CliChannelIssue::TimedOut),
     }
 }
 
@@ -249,7 +374,10 @@ struct ApiErrorBody {
 #[derive(Debug, PartialEq)]
 pub enum HttpPlanAttempt {
     Definitive(ModelPlanOutcome),
-    FallbackToCli { http_error: String },
+    FallbackToCli {
+        issue: DaemonChannelIssue,
+        answered: bool,
+    },
 }
 
 fn read_api_key(path: &str) -> Option<String> {
@@ -263,17 +391,29 @@ fn read_api_key(path: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Query the running daemon's `GET /v1/plan?target=<slug>` endpoint.
+/// Query the running daemon's `GET /v1/plan?target=<slug>` endpoint on loopback only.
 ///
 /// Returns [`HttpPlanAttempt::Definitive`] when the HTTP server gave an
 /// authoritative answer (valid plan, missing Hub `plan-inputs`, or Hub
-/// unreachable), and [`HttpPlanAttempt::FallbackToCli`] with the named HTTP
-/// reason so the caller can try `neurobrix plan` and report both channels by
-/// name if both fail.
+/// unreachable), and [`HttpPlanAttempt::FallbackToCli`] with the structured
+/// daemon issue so the caller can try `neurobrix plan` and surface both
+/// channels cleanly.
 pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) -> HttpPlanAttempt {
     let url = match build_http_plan_url(base_url, slug) {
         Ok(u) => u,
-        Err(err) => return HttpPlanAttempt::Definitive(unavailable(err)),
+        Err(_) => {
+            if validate_slug(slug).is_err() {
+                return HttpPlanAttempt::Definitive(ModelPlanOutcome::Unavailable {
+                    reason: PlanUnavailableReason::InvalidSlug {
+                        slug: slug.trim().to_owned(),
+                    },
+                });
+            }
+            return HttpPlanAttempt::FallbackToCli {
+                issue: DaemonChannelIssue::NonLoopbackSkipped,
+                answered: false,
+            };
+        }
     };
     let client = match reqwest::Client::builder()
         .timeout(HTTP_PLAN_TIMEOUT)
@@ -282,7 +422,10 @@ pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) 
         Ok(client) => client,
         Err(err) => {
             return HttpPlanAttempt::FallbackToCli {
-                http_error: format!("Daemon `/v1/plan` client setup failed: {err}"),
+                issue: DaemonChannelIssue::ClientSetupFailed {
+                    detail: err.to_string(),
+                },
+                answered: false,
             };
         }
     };
@@ -294,7 +437,10 @@ pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) 
         Ok(resp) => resp,
         Err(err) => {
             return HttpPlanAttempt::FallbackToCli {
-                http_error: format!("Daemon `/v1/plan` could not be reached: {err}"),
+                issue: DaemonChannelIssue::Unreachable {
+                    detail: err.to_string(),
+                },
+                answered: false,
             };
         }
     };
@@ -303,7 +449,10 @@ pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) 
         Ok(body) => body,
         Err(err) => {
             return HttpPlanAttempt::FallbackToCli {
-                http_error: format!("Daemon `/v1/plan` returned an unreadable body: {err}"),
+                issue: DaemonChannelIssue::UnsupportedPayload {
+                    detail: err.to_string(),
+                },
+                answered: true,
             };
         }
     };
@@ -311,9 +460,13 @@ pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) 
         return match parse_plan(&body) {
             Ok(plan) => HttpPlanAttempt::Definitive(ModelPlanOutcome::Available {
                 plan: Box::new(plan),
+                daemon_note: None,
             }),
             Err(err) => HttpPlanAttempt::FallbackToCli {
-                http_error: format!("Daemon `/v1/plan` returned an unsupported payload ({err})"),
+                issue: DaemonChannelIssue::UnsupportedPayload {
+                    detail: err.to_string(),
+                },
+                answered: true,
             },
         };
     }
@@ -324,54 +477,69 @@ pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) 
             .message
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         if code == Some("unknown_route") {
             return HttpPlanAttempt::FallbackToCli {
-                http_error: "Daemon `/v1/plan` is not supported by the running daemon".into(),
+                issue: DaemonChannelIssue::UnsupportedRoute,
+                answered: true,
             };
         }
         if status == reqwest::StatusCode::NOT_FOUND
             || status == reqwest::StatusCode::BAD_GATEWAY
             || code == Some("hub_unavailable")
         {
-            let detail = msg.unwrap_or("pre-download plan inputs are not available for this model");
-            return HttpPlanAttempt::Definitive(unavailable(format!(
-                "Daemon `/v1/plan` failed (HTTP {}): {detail}",
-                status.as_u16()
-            )));
+            return HttpPlanAttempt::Definitive(ModelPlanOutcome::Unavailable {
+                reason: PlanUnavailableReason::DaemonDefinitive {
+                    issue: DaemonChannelIssue::HttpError {
+                        status: status.as_u16(),
+                        detail: msg,
+                    },
+                },
+            });
         }
-        if let Some(detail) = msg {
-            return HttpPlanAttempt::FallbackToCli {
-                http_error: format!(
-                    "Daemon `/v1/plan` failed (HTTP {}): {detail}",
-                    status.as_u16()
-                ),
-            };
-        }
+        return HttpPlanAttempt::FallbackToCli {
+            issue: DaemonChannelIssue::HttpError {
+                status: status.as_u16(),
+                detail: msg,
+            },
+            answered: true,
+        };
     }
     HttpPlanAttempt::FallbackToCli {
-        http_error: format!("Daemon `/v1/plan` failed (HTTP {})", status.as_u16()),
+        issue: DaemonChannelIssue::HttpError {
+            status: status.as_u16(),
+            detail: None,
+        },
+        answered: true,
     }
 }
 
-fn combine_channel_failures(
-    http_error: Option<&str>,
-    cli_outcome: ModelPlanOutcome,
+fn combine_channel_results(
+    daemon_issue: DaemonChannelIssue,
+    surface_note_on_success: bool,
+    cli_attempt: CliPlanAttempt,
 ) -> ModelPlanOutcome {
-    match (http_error, cli_outcome) {
-        (_, ok @ ModelPlanOutcome::Available { .. }) => ok,
-        (Some(http_err), ModelPlanOutcome::Unavailable { reason: cli_err }) => {
-            unavailable(format!("{http_err}; {cli_err}"))
-        }
-        (None, other) => other,
+    match cli_attempt {
+        CliPlanAttempt::Available(plan) => ModelPlanOutcome::Available {
+            plan,
+            daemon_note: surface_note_on_success.then_some(daemon_issue),
+        },
+        CliPlanAttempt::Failed(cli) => ModelPlanOutcome::Unavailable {
+            reason: PlanUnavailableReason::BothChannelsFailed {
+                daemon: daemon_issue,
+                cli,
+            },
+        },
     }
 }
 
 /// Preview the engine's execution plan for `slug` without downloading weights.
 ///
-/// Prefers the running serving HTTP API (`/v1/plan`) when available, otherwise
-/// runs `neurobrix plan <slug> --json`. When both fail, reports both channels by
-/// name and never refuses or blocks a download.
+/// Prefers the running serving HTTP API (`/v1/plan`, loopback only) when
+/// available, otherwise runs `neurobrix plan <slug> --json --hub`. Always
+/// names the daemon channel state alongside CLI results (both when CLI fails
+/// and when CLI succeeds after a daemon error), and never refuses a download.
 pub async fn preview_model_plan(
     slug: &str,
     force_hub: bool,
@@ -379,35 +547,58 @@ pub async fn preview_model_plan(
     settings: &StudioSettings,
     serve_manager: &ServeManager,
 ) -> ModelPlanOutcome {
-    if let Err(err) = validate_slug(slug) {
-        return unavailable(err);
+    if validate_slug(slug).is_err() {
+        return ModelPlanOutcome::Unavailable {
+            reason: PlanUnavailableReason::InvalidSlug {
+                slug: slug.trim().to_owned(),
+            },
+        };
     }
 
     let api_key = read_api_key(&settings.api_key_file);
-    let candidate_base_url = match serve_manager.status(settings.serve_port).await {
-        ServeStatus::RunningOwned { base_url, .. }
-        | ServeStatus::RunningExternal { base_url, .. } => Some(base_url),
-        ServeStatus::Stopped { .. } | ServeStatus::Failed { .. } => api_key.as_ref().map(|_| {
-            ServeManager::base_url_for_host(Some(&settings.serve_host), settings.serve_port)
-        }),
-    };
+    let (candidate_base_url, mut daemon_issue, mut surface_note_on_success) =
+        match serve_manager.status(settings.serve_port).await {
+            ServeStatus::RunningOwned { base_url, .. }
+            | ServeStatus::RunningExternal { base_url, .. } => (Some(base_url), None, true),
+            ServeStatus::Stopped { .. } => {
+                if api_key.is_some() {
+                    if let Some(loopback_url) =
+                        loopback_base_url_for_host(Some(&settings.serve_host), settings.serve_port)
+                    {
+                        (Some(loopback_url), None, false)
+                    } else {
+                        (None, Some(DaemonChannelIssue::NonLoopbackSkipped), false)
+                    }
+                } else {
+                    (None, Some(DaemonChannelIssue::NotRunning), false)
+                }
+            }
+            ServeStatus::Failed { reason, .. } => (
+                None,
+                Some(DaemonChannelIssue::Failed { detail: reason }),
+                true,
+            ),
+        };
 
-    let mut http_error: Option<String> = None;
     if let Some(base_url) = candidate_base_url {
         match fetch_http_plan(&base_url, slug, api_key.as_deref()).await {
             HttpPlanAttempt::Definitive(outcome) => return outcome,
-            HttpPlanAttempt::FallbackToCli { http_error: err } => {
-                http_error = Some(err);
+            HttpPlanAttempt::FallbackToCli { issue, answered } => {
+                if answered {
+                    surface_note_on_success = true;
+                }
+                daemon_issue = Some(issue);
             }
         }
     }
 
+    let daemon_issue = daemon_issue.unwrap_or(DaemonChannelIssue::NotRunning);
+
     let Some(engine) = locate_executable(EXECUTABLE_NAME, configured_path) else {
-        return combine_channel_failures(
-            http_error.as_deref(),
-            unavailable(
-                "CLI `neurobrix plan` cannot run because the NeuroBrix engine is not installed.",
-            ),
+        return combine_channel_results(
+            daemon_issue,
+            surface_note_on_success,
+            CliPlanAttempt::Failed(CliChannelIssue::EngineNotInstalled),
         );
     };
     let envs = match build_gpu_visibility_env(
@@ -416,13 +607,19 @@ pub async fn preview_model_plan(
         settings.disable_update_check,
     ) {
         Ok(envs) => envs,
-        Err(err) => return combine_channel_failures(http_error.as_deref(), unavailable(err)),
+        Err(detail) => {
+            return combine_channel_results(
+                daemon_issue,
+                surface_note_on_success,
+                CliPlanAttempt::Failed(CliChannelIssue::InvalidSettings { detail }),
+            )
+        }
     };
     let slug_owned = slug.to_owned();
     let hw_owned = settings.hardware_profile.clone();
     let backend_owned = settings.backend.clone();
 
-    let cli_outcome = tokio::task::spawn_blocking(move || {
+    let cli_attempt = tokio::task::spawn_blocking(move || {
         run_cli_plan(
             &SystemProcessRunner,
             &engine,
@@ -434,9 +631,9 @@ pub async fn preview_model_plan(
         )
     })
     .await
-    .unwrap_or_else(|_| unavailable("CLI `neurobrix plan` did not complete."));
+    .unwrap_or(CliPlanAttempt::Failed(CliChannelIssue::TaskFailed));
 
-    combine_channel_failures(http_error.as_deref(), cli_outcome)
+    combine_channel_results(daemon_issue, surface_note_on_success, cli_attempt)
 }
 
 #[cfg(test)]
@@ -627,14 +824,21 @@ mod tests {
 
     #[test]
     fn encodes_target_slug_safely_in_http_plan_url() {
-        let url = build_http_plan_url("http://127.0.0.1:8765/v1", "org/model+v1&test=1")
+        let url = build_http_plan_url("http://127.0.0.1:8765/v1", "org/model_v1.0-rc")
             .expect("valid url");
         assert_eq!(
             url.as_str(),
-            "http://127.0.0.1:8765/v1/plan?target=org%2Fmodel%2Bv1%26test%3D1"
+            "http://127.0.0.1:8765/v1/plan?target=org%2Fmodel_v1.0-rc"
         );
         assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "--bad").is_err());
         assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "   ").is_err());
+        assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "https://evil.test/a/b").is_err());
+        assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "~/x.json").is_err());
+        assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "singleword").is_err());
+        assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "org/a/b").is_err());
+        assert!(build_http_plan_url("http://127.0.0.1:8765/v1", "org/..").is_err());
+        assert!(build_http_plan_url("http://192.168.1.50:8765/v1", "org/model").is_err());
+        assert!(build_http_plan_url("http://example.com:8765/v1", "org/model").is_err());
     }
 
     #[test]
@@ -664,7 +868,7 @@ mod tests {
             &[],
             false,
         );
-        assert!(matches!(ok_outcome, ModelPlanOutcome::Available { .. }));
+        assert!(matches!(ok_outcome, CliPlanAttempt::Available(_)));
         let calls = runner.recorded.lock().expect("lock");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].program, PathBuf::from("/usr/bin/neurobrix"));
@@ -673,12 +877,13 @@ mod tests {
             vec![
                 "plan",
                 "ibm-granite/granite-3.1-1b-a400m-instruct",
-                "--json"
+                "--json",
+                "--hub",
             ]
         );
 
         let older_engine = FakeRunner::ok(2, "", "error: invalid choice: 'plan'");
-        let unavailable = run_cli_plan(
+        let unsupported = run_cli_plan(
             &older_engine,
             Path::new("/usr/bin/neurobrix"),
             "ibm-granite/granite-3.1-1b-a400m-instruct",
@@ -687,18 +892,15 @@ mod tests {
             &[],
             false,
         );
-        match unavailable {
-            ModelPlanOutcome::Unavailable { reason } => {
-                assert!(!reason.to_lowercase().contains("will not run"));
-                assert!(reason.contains("neurobrix plan"));
-            }
-            other => panic!("expected Unavailable, got {other:?}"),
-        }
+        assert_eq!(
+            unsupported,
+            CliPlanAttempt::Failed(CliChannelIssue::PlanCommandUnsupported)
+        );
 
         let timed_out = FakeRunner::fail(ProcessFailure::Timeout {
             stderr: String::new(),
         });
-        assert!(matches!(
+        assert_eq!(
             run_cli_plan(
                 &timed_out,
                 Path::new("/usr/bin/neurobrix"),
@@ -708,8 +910,8 @@ mod tests {
                 &[],
                 false,
             ),
-            ModelPlanOutcome::Unavailable { .. }
-        ));
+            CliPlanAttempt::Failed(CliChannelIssue::TimedOut)
+        );
     }
 
     #[tokio::test]
@@ -748,27 +950,172 @@ mod tests {
         let ok = fetch_http_plan(&base_url, "Qwen/Qwen3-8B", Some("secret-key")).await;
         assert!(matches!(
             ok,
-            HttpPlanAttempt::Definitive(ModelPlanOutcome::Available { .. })
+            HttpPlanAttempt::Definitive(ModelPlanOutcome::Available {
+                daemon_note: None,
+                ..
+            })
         ));
 
         let fallback = fetch_http_plan(&base_url, "Qwen/Qwen3-8B", None).await;
-        let HttpPlanAttempt::FallbackToCli { http_error } = fallback else {
+        let HttpPlanAttempt::FallbackToCli { issue, answered } = fallback else {
             panic!("expected FallbackToCli, got {fallback:?}");
         };
-        assert!(http_error.contains("/v1/plan"), "{http_error}");
+        assert_eq!(issue, DaemonChannelIssue::UnsupportedRoute);
+        assert!(answered);
 
-        let both_failed = combine_channel_failures(
-            Some(&http_error),
-            unavailable("CLI `neurobrix plan` failed: Hub unreachable"),
+        let both_failed = combine_channel_results(
+            issue.clone(),
+            answered,
+            CliPlanAttempt::Failed(CliChannelIssue::Failed {
+                detail: "Hub unreachable".into(),
+            }),
         );
-        match both_failed {
-            ModelPlanOutcome::Unavailable { reason } => {
-                assert!(reason.contains("/v1/plan"), "{reason}");
-                assert!(reason.contains("neurobrix plan"), "{reason}");
+        assert_eq!(
+            both_failed,
+            ModelPlanOutcome::Unavailable {
+                reason: PlanUnavailableReason::BothChannelsFailed {
+                    daemon: DaemonChannelIssue::UnsupportedRoute,
+                    cli: CliChannelIssue::Failed {
+                        detail: "Hub unreachable".into(),
+                    },
+                },
             }
-            other => panic!("expected Unavailable, got {other:?}"),
+        );
+
+        let cli_ok_after_http_error = combine_channel_results(
+            DaemonChannelIssue::HttpError {
+                status: 500,
+                detail: Some("daemon error".into()),
+            },
+            true,
+            CliPlanAttempt::Available(Box::new(parse_plan(ALL_GPU_JSON).expect("plan"))),
+        );
+        match cli_ok_after_http_error {
+            ModelPlanOutcome::Available { daemon_note, .. } => {
+                assert_eq!(
+                    daemon_note,
+                    Some(DaemonChannelIssue::HttpError {
+                        status: 500,
+                        detail: Some("daemon error".into()),
+                    })
+                );
+            }
+            other => panic!("expected Available with daemon_note, got {other:?}"),
         }
 
+        let stopped_and_cli_failed = combine_channel_results(
+            DaemonChannelIssue::NotRunning,
+            false,
+            CliPlanAttempt::Failed(CliChannelIssue::EngineNotInstalled),
+        );
+        assert_eq!(
+            stopped_and_cli_failed,
+            ModelPlanOutcome::Unavailable {
+                reason: PlanUnavailableReason::BothChannelsFailed {
+                    daemon: DaemonChannelIssue::NotRunning,
+                    cli: CliChannelIssue::EngineNotInstalled,
+                },
+            }
+        );
+
         server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn preview_model_plan_never_sends_bearer_token_to_non_loopback_host_when_stopped() {
+        let dir = std::env::temp_dir().join(format!("nbx-studio-plan-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let key_path = dir.join("api.key");
+        std::fs::write(&key_path, "super-secret-token").expect("write key");
+
+        let settings = StudioSettings {
+            serve_host: "192.0.2.10".into(),
+            serve_port: 65500,
+            api_key_file: key_path.to_string_lossy().into_owned(),
+            ..StudioSettings::default()
+        };
+
+        let outcome = preview_model_plan(
+            "Qwen/Qwen3-8B",
+            true,
+            Some(Path::new("/nonexistent/neurobrix")),
+            &settings,
+            &ServeManager::new(),
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            outcome,
+            ModelPlanOutcome::Unavailable {
+                reason: PlanUnavailableReason::BothChannelsFailed {
+                    daemon: DaemonChannelIssue::NonLoopbackSkipped,
+                    cli: CliChannelIssue::EngineNotInstalled,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn cli_failure_surfaces_final_stderr_line_even_after_long_startup_warnings() {
+        let warnings = "WARNING: slow startup probe\n".repeat(25);
+        assert!(warnings.len() > 450);
+        let stderr = format!("{warnings}RuntimeError: model manifest missing\n");
+        let runner = FakeRunner::ok(1, "", &stderr);
+
+        let outcome = run_cli_plan(
+            &runner,
+            Path::new("/usr/bin/neurobrix"),
+            "Qwen/Qwen3-8B",
+            None,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(
+            outcome,
+            CliPlanAttempt::Failed(CliChannelIssue::Failed {
+                detail: "RuntimeError: model manifest missing".into(),
+            })
+        );
+
+        let long_usage = format!(
+            "usage: neurobrix {}\nneurobrix: error: invalid choice: 'plan'\n",
+            "cmd ".repeat(140)
+        );
+        assert!(long_usage.len() > 450);
+        let older = FakeRunner::ok(2, "", &long_usage);
+        assert_eq!(
+            run_cli_plan(
+                &older,
+                Path::new("/usr/bin/neurobrix"),
+                "Qwen/Qwen3-8B",
+                None,
+                None,
+                &[],
+                false,
+            ),
+            CliPlanAttempt::Failed(CliChannelIssue::PlanCommandUnsupported)
+        );
+
+        let huge_error = format!("{warnings}{}", "x".repeat(500));
+        let huge_runner = FakeRunner::ok(1, "", &huge_error);
+        match run_cli_plan(
+            &huge_runner,
+            Path::new("/usr/bin/neurobrix"),
+            "Qwen/Qwen3-8B",
+            None,
+            None,
+            &[],
+            false,
+        ) {
+            CliPlanAttempt::Failed(CliChannelIssue::Failed { detail }) => {
+                assert!(
+                    detail.ends_with('…'),
+                    "expected bounded excerpt, got: {detail}"
+                );
+                assert_eq!(detail.chars().count(), crate::engine::DIAGNOSTIC_LIMIT + 1);
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
     }
 }

@@ -76,6 +76,7 @@ export const fr: Messages = {
     cardMemoryLabel: "Mémoire de la carte",
     cardFreeSuffix: "libre",
     cpuOnlyCard: "Aucun GPU (CPU)",
+    unknownCardMemory: "Capacité inconnue",
     plannerStrategyLabel: "Stratégie du planificateur",
     planLoading: "Calcul du plan d'exécution avec le moteur…",
     tierAllGpu: "Tout sur le GPU",
@@ -85,6 +86,39 @@ export const fr: Messages = {
     estimateLabel: "Temps / vitesse estimé",
     slowConsentNote:
       "Sur votre matériel actuel, l'exécution de ce modèle utilise un plan plus lent et demandera votre confirmation avant de démarrer la génération.",
+    slowPlanNotice:
+      "Plan d'exécution lent — l'exécution sur votre matériel actuel sera plus lente que sur GPU.",
+    daemonCliNote: "Plan calculé via le CLI neurobrix plan ({daemon}).",
+    planErrors: {
+      unavailableFallback: "Le plan pré-téléchargement est actuellement indisponible.",
+      tauriRuntimeRequired:
+        "Le runtime natif Tauri est requis pour consulter le plan d'exécution du moteur.",
+      invalidSlug: "Identifiant de modèle invalide '{slug}' ; format attendu <org>/<nom>.",
+      bothChannels: "{daemon} ; {cli}.",
+      daemonNotRunning: "Le démon /v1/plan n'est pas démarré",
+      daemonFailed: "Échec du démon /v1/plan : {detail}",
+      daemonNonLoopbackSkipped: "Démon /v1/plan ignoré pour un hôte non local",
+      daemonUnsupportedRoute: "La route /v1/plan est absente du démon en cours d'exécution",
+      daemonUnreachable: "Le démon /v1/plan est injoignable : {detail}",
+      daemonHttpError: "Le démon /v1/plan a répondu HTTP {status}",
+      daemonHttpErrorWithDetail: "Le démon /v1/plan a répondu HTTP {status} : {detail}",
+      daemonUnsupportedPayload:
+        "Le démon /v1/plan a renvoyé un format non pris en charge : {detail}",
+      daemonClientSetupFailed: "Impossible d'initialiser le client /v1/plan du démon : {detail}",
+      cliEngineNotInstalled:
+        "Le CLI neurobrix plan est indisponible car le moteur NeuroBrix n'est pas installé",
+      cliPlanCommandUnsupported:
+        "La commande CLI neurobrix plan est absente de cette version du moteur (mettez à jour le moteur)",
+      cliInvalidSettings: "Paramètres invalides pour le CLI neurobrix plan : {detail}",
+      cliSpawnFailed: "Échec du lancement du CLI neurobrix plan : {detail}",
+      cliTimedOut: "Délai dépassé pour le CLI neurobrix plan",
+      cliExitedWithoutPlan:
+        "Le CLI neurobrix plan s'est terminé avec le code {exitCode} sans produire de plan",
+      cliFailed: "Échec du CLI neurobrix plan : {detail}",
+      cliUnsupportedPayload:
+        "Le CLI neurobrix plan a renvoyé un format non pris en charge : {detail}",
+      cliTaskFailed: "Le CLI neurobrix plan ne s'est pas terminé",
+    },
     licenseLabel: "Licence",
     confirmDownload: "Accepter la licence et télécharger",
     cancel: "Annuler",

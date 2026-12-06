@@ -11,6 +11,7 @@ import {
   cancelHubSignIn,
   cancelInference,
   checkEngineRelease,
+  type DaemonChannelIssue,
   DEFAULT_SETTINGS,
   deleteHistoryItem,
   fetchCatalog,
@@ -29,6 +30,7 @@ import {
   type ModelPlanPreview,
   type NibuxAvailability,
   OUTDATED_CONTAINER_REFUSAL,
+  type PlanUnavailableReason,
   type ProjectMemory,
   type ProjectRecord,
   previewModelPlan,
@@ -154,7 +156,8 @@ export class StudioState {
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
   downloadPlanLoading = $state(false);
   downloadPlan = $state.raw<ModelPlanPreview | null>(null);
-  downloadPlanUnavailableReason = $state<string | null>(null);
+  downloadPlanDaemonNote = $state.raw<DaemonChannelIssue | null>(null);
+  downloadPlanUnavailableReason = $state.raw<PlanUnavailableReason | string | null>(null);
   private downloadPlanSeq = 0;
   downloading = $state(false);
   /** A send is loading its model inline: Send stays disabled (never Stop) until it is ready. */
@@ -488,6 +491,7 @@ export class StudioState {
     this.downloadReplaces = replace;
     this.pendingDownloadModel = model;
     this.downloadPlan = null;
+    this.downloadPlanDaemonNote = null;
     this.downloadPlanUnavailableReason = null;
     this.downloadPlanLoading = true;
     this.downloadStreamLastIdx = {};
@@ -503,16 +507,19 @@ export class StudioState {
       if (seq !== this.downloadPlanSeq || this.pendingDownloadModel?.slug !== slug) return;
       if (outcome.state === "available") {
         this.downloadPlan = outcome.plan;
+        this.downloadPlanDaemonNote = outcome.daemonNote ?? null;
         this.downloadPlanUnavailableReason = null;
       } else {
         this.downloadPlan = null;
+        this.downloadPlanDaemonNote = null;
         this.downloadPlanUnavailableReason = outcome.reason;
       }
     } catch (err: unknown) {
       if (seq !== this.downloadPlanSeq || this.pendingDownloadModel?.slug !== slug) return;
       this.downloadPlan = null;
+      this.downloadPlanDaemonNote = null;
       this.downloadPlanUnavailableReason =
-        err instanceof Error ? err.message : "Pre-download plan is currently unavailable.";
+        err instanceof Error ? err.message : i18n.t.hubModal.planErrors.unavailableFallback;
     } finally {
       if (seq === this.downloadPlanSeq && this.pendingDownloadModel?.slug === slug) {
         this.downloadPlanLoading = false;
@@ -544,6 +551,7 @@ export class StudioState {
     this.pendingDownloadModel = null;
     this.downloadPlanLoading = false;
     this.downloadPlan = null;
+    this.downloadPlanDaemonNote = null;
     this.downloadPlanUnavailableReason = null;
     this.downloadStreamLastIdx = {};
     this.downloadLogs = [];

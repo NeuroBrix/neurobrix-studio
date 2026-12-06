@@ -1,6 +1,14 @@
 import * as v from "valibot";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { ar } from "#lib/i18n/locales/ar.js";
+import { en } from "#lib/i18n/locales/en.js";
+import { es } from "#lib/i18n/locales/es.js";
+import { fr } from "#lib/i18n/locales/fr.js";
 import {
+  formatBytes,
+  formatDaemonChannelNote,
+  formatPlanBytes,
+  formatPlanUnavailableReason,
   type ModelPlanPreview,
   modelPlanOutcomeSchema,
   modelPlanPreviewSchema,
@@ -97,9 +105,22 @@ describe("modelPlanPreviewSchema & previewModelPlan", () => {
 
     const outcome = v.safeParse(modelPlanOutcomeSchema, {
       state: "unavailable",
-      reason: "Plan inputs not published on Hub.",
+      reason: {
+        code: "daemon_definitive",
+        issue: { code: "http_error", status: 404, detail: "Plan inputs not published on Hub." },
+      },
     });
     expect(outcome.success).toBe(true);
+
+    const bothFailed = v.safeParse(modelPlanOutcomeSchema, {
+      state: "unavailable",
+      reason: {
+        code: "both_channels_failed",
+        daemon: { code: "not_running" },
+        cli: { code: "engine_not_installed" },
+      },
+    });
+    expect(bothFailed.success).toBe(true);
   });
 
   test("rejects unknown strategyTier values", () => {
@@ -123,10 +144,45 @@ describe("modelPlanPreviewSchema & previewModelPlan", () => {
     expect(result.state).toBe("unavailable");
   });
 
-  test("resolvePlanBytes prefers positive bytes and converts MB cleanly", () => {
+  test("resolvePlanBytes prefers positive bytes and converts MB cleanly, preserving 0 only with allowZero", () => {
     expect(resolvePlanBytes(1_048_576, 2)).toBe(1_048_576);
     expect(resolvePlanBytes(null, 512)).toBe(512 * 1024 * 1024);
     expect(resolvePlanBytes(null, null)).toBeNull();
     expect(resolvePlanBytes(0, 0)).toBeNull();
+    expect(resolvePlanBytes(null, 0, { allowZero: true })).toBe(0);
+    expect(resolvePlanBytes(0, null, { allowZero: true })).toBe(0);
+    expect(formatBytes(0)).toBe("—");
+    expect(formatPlanBytes(0)).toBe("0 B");
+    expect(formatPlanBytes(null)).toBe("—");
+  });
+
+  test("localizes structured unavailable reasons and daemon CLI notes across all locales without 'cannot run'", () => {
+    const bothFailed = {
+      code: "both_channels_failed" as const,
+      daemon: { code: "not_running" as const },
+      cli: { code: "engine_not_installed" as const },
+    };
+    const unsupported = {
+      code: "both_channels_failed" as const,
+      daemon: { code: "http_error" as const, status: 500, detail: "internal" },
+      cli: { code: "plan_command_unsupported" as const },
+    };
+    for (const dict of [en, fr, es, ar]) {
+      const msg1 = formatPlanUnavailableReason(bothFailed, dict);
+      const msg2 = formatPlanUnavailableReason(unsupported, dict);
+      expect(msg1.toLowerCase()).not.toContain("cannot run");
+      expect(msg2.toLowerCase()).not.toContain("cannot run");
+      expect(msg1).toContain("/v1/plan");
+      expect(msg1).toContain("neurobrix plan");
+      expect(msg2).toContain("500");
+      expect(msg2).toContain("neurobrix plan");
+      const note = formatDaemonChannelNote(
+        { code: "http_error", status: 502, detail: "bad gateway" },
+        dict,
+      );
+      expect(note).toContain("neurobrix plan");
+      expect(note).toContain("/v1/plan");
+      expect(note).toContain("502");
+    }
   });
 });

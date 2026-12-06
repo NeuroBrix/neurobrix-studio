@@ -140,5 +140,32 @@ describe("StudioState download plan preview", () => {
 
     expect(studio.downloadPlan).toBeNull();
     expect(studio.downloadPlanLoading).toBe(false);
+    expect(studio.downloadPlanDaemonNote).toBeNull();
+  });
+
+  test("preserves daemonNote from CLI fallback and clears it when switching models", async () => {
+    native.invoke.mockResolvedValueOnce({
+      state: "available",
+      plan: makePlanRecord(MODEL_A.slug, "all_gpu"),
+      daemonNote: { code: "http_error", status: 500, detail: "worker failed" },
+    });
+
+    studio.openDownloadModal(MODEL_A);
+    await vi.waitFor(() => expect(studio.downloadPlanLoading).toBe(false));
+    expect(studio.downloadPlanDaemonNote).toEqual({
+      code: "http_error",
+      status: 500,
+      detail: "worker failed",
+    });
+
+    native.invoke.mockResolvedValueOnce({
+      state: "available",
+      plan: makePlanRecord(MODEL_B.slug, "partial_offload"),
+      daemonNote: null,
+    });
+    studio.openDownloadModal(MODEL_B);
+    expect(studio.downloadPlanDaemonNote).toBeNull();
+    await vi.waitFor(() => expect(studio.downloadPlanLoading).toBe(false));
+    expect(studio.downloadPlanDaemonNote).toBeNull();
   });
 });
