@@ -52,8 +52,8 @@ Download the installer for your platform from the [Releases](https://github.com/
 
 Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
-- **Windows (Microsoft Store — recommended):** Install directly from the [Microsoft Store](https://apps.microsoft.com/detail/9PN7J2XD0BV1) (Store-signed, no SmartScreen warning, automatic updates).
-- **Windows (direct download — SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. Verify the download against `SHA256SUMS.txt` (`Get-FileHash .\NeuroBrix-Studio_<version>_x64-setup.exe -Algorithm SHA256`), then when Windows Defender SmartScreen prompts on the installer, click **More info** → **Run anyway**.
+- **Windows (Microsoft Store — recommended when published):** Install from the [Microsoft Store](https://apps.microsoft.com/detail/9PN7J2XD0BV1) (Store-signed, no SmartScreen warning, automatic updates).
+- **Windows (direct download — SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. Verify the downloaded `x64` or `arm64` installer against its matching entry in `SHA256SUMS.txt` (`Get-FileHash .\<installer>.exe -Algorithm SHA256`) and do not install it if the hashes differ; when Windows Defender SmartScreen prompts on the verified installer, click **More info** → **Run anyway**.
 - **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`. The packages declare their glibc 2.35 floor. Continuous integration builds the `.deb` on Ubuntu 22.04, checks the glibc symbols it needs, and installs and starts it on clean Ubuntu 22.04 and Debian 12 images; release builds run the same glibc check.
 - **macOS (Gatekeeper):** The `.dmg` and the app are signed with a Developer ID, notarized and stapled; check the downloaded disk image with `spctl -a -t open --context context:primary-signature -v NeuroBrix-Studio*.dmg`.
 
