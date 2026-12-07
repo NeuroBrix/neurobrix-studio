@@ -159,6 +159,7 @@ export const ar: Messages = {
     hubBadge: "المركز",
     useModel: "تحميل",
     downloadAction: "تنزيل",
+    runCommandsLabel: "أوامر التشغيل",
   },
   history: {
     title: "السجل",

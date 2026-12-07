@@ -65,9 +65,15 @@ jobs:
 
       - name: Locate pnpm store
         id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        run: |
+          store_path="$(pnpm store path --silent 2>/dev/null || true)"
+          if [ -z "$store_path" ]; then
+            store_path="$(pnpm config get store-dir 2>/dev/null || true)"
+          fi
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
 
       - name: Cache pnpm store
+        if: steps.pnpm-store.outputs.path != ''
         uses: actions/cache@v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
@@ -140,9 +146,15 @@ jobs:
 
       - name: Locate pnpm store
         id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        run: |
+          store_path="$(pnpm store path --silent 2>/dev/null || true)"
+          if [ -z "$store_path" ]; then
+            store_path="$(pnpm config get store-dir 2>/dev/null || true)"
+          fi
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
 
       - name: Cache pnpm store
+        if: steps.pnpm-store.outputs.path != ''
         uses: actions/cache@v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}

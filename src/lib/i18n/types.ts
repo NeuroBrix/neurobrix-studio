@@ -174,6 +174,7 @@ export interface Messages {
     hubBadge: string;
     useModel: string;
     downloadAction: string;
+    runCommandsLabel: string;
   };
   history: {
     title: string;

@@ -163,6 +163,7 @@ export const en: Messages = {
     hubBadge: "Hub",
     useModel: "Load",
     downloadAction: "Download",
+    runCommandsLabel: "Run commands",
   },
   history: {
     title: "History",

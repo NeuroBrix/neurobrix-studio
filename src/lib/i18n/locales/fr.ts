@@ -138,7 +138,7 @@ export const fr: Messages = {
     strategyLabel: "Stratégie d'exécution",
     estimateLabel: "Temps / vitesse estimé",
     noEstimate: "pas d'estimation",
-    accept: "Accepter",
+    accept: "J'accepte",
     cancel: "Annuler",
   },
   families: {
@@ -167,6 +167,7 @@ export const fr: Messages = {
     hubBadge: "Hub",
     useModel: "Charger",
     downloadAction: "Télécharger",
+    runCommandsLabel: "Commandes d'exécution",
   },
   history: {
     title: "Historique",

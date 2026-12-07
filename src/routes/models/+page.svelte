@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CloudDownload, HardDrive, RefreshCw } from "@lucide/svelte";
+  import { CloudDownload, RefreshCw } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { formatBytes } from "#lib/services/studio.js";
   import { isWorkspaceSupportedCategory, studio } from "#lib/states/studio.svelte.js";
@@ -55,11 +55,6 @@
   </div>
 
   <div class="flex flex-wrap items-center gap-3 text-xs">
-    <span
-      class="rounded-full bg-emerald-500/15 px-3 py-1 font-medium text-emerald-700 dark:text-emerald-300"
-    >
-      {i18n.t.models.installedCount}: {studio.catalog.installedCount}
-    </span>
     <span class="rounded-full bg-muted px-3 py-1 font-medium text-muted-foreground">
       {i18n.t.models.totalCount}: {studio.catalog.totalModels}
     </span>
@@ -122,28 +117,20 @@
               class="flex flex-col justify-between rounded-xl border bg-background p-4 shadow-2xs"
             >
               <div class="space-y-1.5">
-                <div class="flex items-start justify-between gap-2">
-                  <h3 class="truncate font-semibold">{model.name}</h3>
-                  {#if model.installed}
-                    <span
-                      class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
-                    >
-                      <HardDrive class="size-3" />
-                      {i18n.t.models.installedBadge}
-                    </span>
-                  {:else}
-                    <span
-                      class="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
-                    >
-                      <CloudDownload class="size-3" />
-                      {i18n.t.models.hubBadge}
-                    </span>
-                  {/if}
-                </div>
+                <h3 class="truncate font-semibold">{model.name}</h3>
                 <p class="font-mono text-xs text-muted-foreground">{model.slug}</p>
                 {#if model.description}
                   <p class="line-clamp-2 text-xs text-muted-foreground">{model.description}</p>
                 {/if}
+                <div class="mt-2 space-y-1 rounded-md bg-muted/50 p-2 font-mono text-[11px]">
+                  <div
+                    class="text-[10px] font-sans font-medium uppercase tracking-wide text-muted-foreground"
+                  >
+                    {i18n.t.models.runCommandsLabel}
+                  </div>
+                  <div class="truncate select-all">neurobrix run --model {model.slug}</div>
+                  <div class="truncate select-all">neurobrix serve --model {model.slug}</div>
+                </div>
               </div>
 
               <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs">

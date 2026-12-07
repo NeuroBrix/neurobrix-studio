@@ -112,7 +112,7 @@ describe("SlowPlanConsentModal", () => {
       .element(screen.getByText("Cette opération peut prendre beaucoup de temps."))
       .toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Annuler" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Accepter" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "J'accepte" })).toBeVisible();
 
     i18n.setLocale("ar");
     await expect.element(screen.getByText("قد يستغرق هذا وقتاً طويلاً جداً.")).toBeVisible();
