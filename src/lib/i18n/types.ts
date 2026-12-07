@@ -167,7 +167,6 @@ export interface Messages {
     subtitle: string;
     refresh: string;
     searchPlaceholder: string;
-    installedCount: string;
     totalCount: string;
     hubOffline: string;
     installedBadge: string;

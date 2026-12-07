@@ -160,7 +160,6 @@ export const fr: Messages = {
     subtitle: "Parcourez le catalogue NeuroBrix Hub et gérez vos modèles en cache local.",
     refresh: "Actualiser",
     searchPlaceholder: "Filtrer par nom, organisation ou famille…",
-    installedCount: "Installés en local",
     totalCount: "Total catalogue",
     hubOffline: "NeuroBrix Hub injoignable — affichage des modèles locaux uniquement.",
     installedBadge: "Local",

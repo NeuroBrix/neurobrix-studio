@@ -157,7 +157,6 @@ export const es: Messages = {
     subtitle: "Explora los contenedores de NeuroBrix Hub y gestiona tus modelos locales.",
     refresh: "Actualizar",
     searchPlaceholder: "Filtrar por nombre, organización o familia…",
-    installedCount: "Instalados localmente",
     totalCount: "Total del catálogo",
     hubOffline: "No se puede conectar con NeuroBrix Hub — mostrando solo modelos locales.",
     installedBadge: "Local",

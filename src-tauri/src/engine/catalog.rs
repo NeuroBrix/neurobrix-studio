@@ -50,7 +50,6 @@ pub struct FamilyGroup {
 pub struct ModelCatalog {
     pub families: Vec<FamilyGroup>,
     pub total_models: usize,
-    pub installed_count: usize,
     pub hub_reachable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -371,13 +370,11 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
     }
 
     let mut total_models = 0usize;
-    let mut installed_count = 0usize;
     let families = grouped
         .into_iter()
         .map(|(id, mut models)| {
             models.sort_by(|a, b| b.installed.cmp(&a.installed).then(a.name.cmp(&b.name)));
             total_models += models.len();
-            installed_count += models.iter().filter(|m| m.installed).count();
             FamilyGroup { id, models }
         })
         .collect();
@@ -385,7 +382,6 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
     ModelCatalog {
         families,
         total_models,
-        installed_count,
         hub_reachable: true,
         warning: None,
     }
@@ -423,7 +419,6 @@ fn offline_catalog(local: &LocalModels, warning: String) -> ModelCatalog {
     ModelCatalog {
         families,
         total_models: count,
-        installed_count: count,
         hub_reachable: false,
         warning: Some(warning),
     }

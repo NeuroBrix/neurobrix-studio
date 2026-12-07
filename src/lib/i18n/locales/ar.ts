@@ -152,7 +152,6 @@ export const ar: Messages = {
     subtitle: "تصفح حاويات مركز NeuroBrix وأدِر النماذج المحفوظة محلياً.",
     refresh: "تحديث",
     searchPlaceholder: "تصفية حسب الاسم أو الجهة أو العائلة…",
-    installedCount: "مثبّتة محلياً",
     totalCount: "إجمالي الكتالوج",
     hubOffline: "تعذر الوصول إلى مركز NeuroBrix — يتم عرض النماذج المحلية فقط.",
     installedBadge: "محلي",

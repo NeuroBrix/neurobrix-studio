@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CloudDownload, RefreshCw } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
+  import type { CatalogModel } from "#lib/services/studio.js";
   import { formatBytes } from "#lib/services/studio.js";
   import { isWorkspaceSupportedCategory, studio } from "#lib/states/studio.svelte.js";
   import { goto } from "$app/navigation";
@@ -26,6 +27,32 @@
       }))
       .filter((f) => f.models.length > 0);
   });
+
+  function runCommandFor(model: CatalogModel): string {
+    const fam = (model.family || model.category || "").toLowerCase();
+    if (fam.includes("upscal")) {
+      return `neurobrix run --model ${model.slug} --input image.png --output out.png`;
+    }
+    if (fam.includes("video")) {
+      return `neurobrix run --model ${model.slug} --prompt "A calm river flowing through a forest" --output out.mp4`;
+    }
+    if (fam.includes("image")) {
+      return `neurobrix run --model ${model.slug} --prompt "A serene mountain landscape at sunrise" --output out.png`;
+    }
+    if (fam.includes("stt") || fam.includes("speech_to_text") || fam.includes("speech-to-text")) {
+      return `neurobrix run --model ${model.slug} --input audio.wav`;
+    }
+    if (fam.includes("tts") || fam.includes("text_to_speech") || fam.includes("text-to-speech")) {
+      return `neurobrix run --model ${model.slug} --prompt "Hello from NeuroBrix." --output speech.wav`;
+    }
+    if (fam.includes("audio")) {
+      return `neurobrix run --model ${model.slug} --input audio.wav --prompt "Describe this audio."`;
+    }
+    if (fam.includes("vlm") || fam.includes("vision")) {
+      return `neurobrix run --model ${model.slug} --input image.png --prompt "Describe this image."`;
+    }
+    return `neurobrix run --model ${model.slug} --prompt "Hello!"`;
+  }
 
   async function loadAndOpen(slug: string): Promise<void> {
     const model = studio.catalog.families.flatMap((f) => f.models).find((m) => m.slug === slug);
@@ -128,7 +155,7 @@
                   >
                     {i18n.t.models.runCommandsLabel}
                   </div>
-                  <div class="truncate select-all">neurobrix run --model {model.slug}</div>
+                  <div class="truncate select-all">{runCommandFor(model)}</div>
                   <div class="truncate select-all">neurobrix serve --model {model.slug}</div>
                 </div>
               </div>

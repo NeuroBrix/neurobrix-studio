@@ -156,7 +156,6 @@ export const en: Messages = {
     subtitle: "Browse NeuroBrix Hub containers and manage locally cached models.",
     refresh: "Refresh",
     searchPlaceholder: "Filter by name, organization, or family…",
-    installedCount: "Installed locally",
     totalCount: "Catalogue total",
     hubOffline: "NeuroBrix Hub is unreachable — showing locally cached models only.",
     installedBadge: "Local",

@@ -82,7 +82,6 @@ describe("StudioStore terminal log updates", () => {
         return {
           families: [{ id: "Qwen3", models: [{ ...SAMPLE_MODEL, installed: true }] }],
           totalModels: 1,
-          installedCount: 1,
           hubReachable: true,
         };
       }
