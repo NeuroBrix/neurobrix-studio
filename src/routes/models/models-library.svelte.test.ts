@@ -87,7 +87,7 @@ describe("Models library page", () => {
       .toBeVisible();
     await expect
       .element(
-        screen.getByText("neurobrix run --model openai/whisper-large-v3-turbo --input audio.wav"),
+        screen.getByText("neurobrix run --model openai/whisper-large-v3-turbo --audio audio.wav"),
       )
       .toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Download" }).first()).toBeVisible();

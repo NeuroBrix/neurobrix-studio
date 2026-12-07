@@ -31,7 +31,7 @@
   function runCommandFor(model: CatalogModel): string {
     const fam = (model.family || model.category || "").toLowerCase();
     if (fam.includes("upscal")) {
-      return `neurobrix run --model ${model.slug} --input image.png --output out.png`;
+      return `neurobrix upscale --model ${model.slug} --input-image image.png --output out.png`;
     }
     if (fam.includes("video")) {
       return `neurobrix run --model ${model.slug} --prompt "A calm river flowing through a forest" --output out.mp4`;
@@ -40,16 +40,16 @@
       return `neurobrix run --model ${model.slug} --prompt "A serene mountain landscape at sunrise" --output out.png`;
     }
     if (fam.includes("stt") || fam.includes("speech_to_text") || fam.includes("speech-to-text")) {
-      return `neurobrix run --model ${model.slug} --input audio.wav`;
+      return `neurobrix run --model ${model.slug} --audio audio.wav`;
     }
     if (fam.includes("tts") || fam.includes("text_to_speech") || fam.includes("text-to-speech")) {
       return `neurobrix run --model ${model.slug} --prompt "Hello from NeuroBrix." --output speech.wav`;
     }
     if (fam.includes("audio")) {
-      return `neurobrix run --model ${model.slug} --input audio.wav --prompt "Describe this audio."`;
+      return `neurobrix run --model ${model.slug} --audio audio.wav --prompt "Describe this audio."`;
     }
     if (fam.includes("vlm") || fam.includes("vision")) {
-      return `neurobrix run --model ${model.slug} --input image.png --prompt "Describe this image."`;
+      return `neurobrix run --model ${model.slug} --input-image image.png --prompt "Describe this image."`;
     }
     return `neurobrix run --model ${model.slug} --prompt "Hello!"`;
   }
