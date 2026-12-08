@@ -17,7 +17,15 @@ export default defineConfig({
         },
       },
       {
-        resolve: { alias: { "#lib": fileURLToPath(new URL("./src/lib", import.meta.url)) } },
+        resolve: {
+          alias: {
+            "#lib": fileURLToPath(new URL("./src/lib", import.meta.url)),
+            "$app/navigation": fileURLToPath(
+              new URL("./test/stubs/app-navigation.ts", import.meta.url),
+            ),
+            "$app/paths": fileURLToPath(new URL("./test/stubs/app-paths.ts", import.meta.url)),
+          },
+        },
         test: {
           name: "unit",
           environment: "node",
@@ -31,7 +39,15 @@ export default defineConfig({
         optimizeDeps: {
           include: ["@tauri-apps/api/core", "@tauri-apps/api/mocks", "valibot"],
         },
-        resolve: { alias: { "#lib": fileURLToPath(new URL("./src/lib", import.meta.url)) } },
+        resolve: {
+          alias: {
+            "#lib": fileURLToPath(new URL("./src/lib", import.meta.url)),
+            "$app/navigation": fileURLToPath(
+              new URL("./test/stubs/app-navigation.ts", import.meta.url),
+            ),
+            "$app/paths": fileURLToPath(new URL("./test/stubs/app-paths.ts", import.meta.url)),
+          },
+        },
         test: {
           name: "component",
           include: ["src/**/*.svelte.test.ts"],

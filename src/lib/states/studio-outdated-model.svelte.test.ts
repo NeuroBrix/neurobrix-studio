@@ -87,7 +87,6 @@ describe("A model whose container is outside the engine's range", () => {
         return {
           families: [{ id: "LLM", models: [{ ...OLD_MODEL, containerFit: null }] }],
           totalModels: 1,
-          installedCount: 1,
           hubReachable: true,
         };
       }
@@ -156,7 +155,6 @@ describe("A model whose container is outside the engine's range", () => {
         return {
           families: [{ id: "LLM", models: [OLD_MODEL] }],
           totalModels: 1,
-          installedCount: 1,
           hubReachable: true,
         };
       }

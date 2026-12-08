@@ -138,7 +138,7 @@ export const fr: Messages = {
     strategyLabel: "Stratégie d'exécution",
     estimateLabel: "Temps / vitesse estimé",
     noEstimate: "pas d'estimation",
-    accept: "Accepter",
+    accept: "J'accepte",
     cancel: "Annuler",
   },
   families: {
@@ -160,13 +160,13 @@ export const fr: Messages = {
     subtitle: "Parcourez le catalogue NeuroBrix Hub et gérez vos modèles en cache local.",
     refresh: "Actualiser",
     searchPlaceholder: "Filtrer par nom, organisation ou famille…",
-    installedCount: "Installés en local",
     totalCount: "Total catalogue",
     hubOffline: "NeuroBrix Hub injoignable — affichage des modèles locaux uniquement.",
     installedBadge: "Local",
     hubBadge: "Hub",
     useModel: "Charger",
     downloadAction: "Télécharger",
+    runCommandsLabel: "Commandes d'exécution",
   },
   history: {
     title: "Historique",

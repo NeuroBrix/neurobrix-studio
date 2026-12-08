@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { CloudDownload, HardDrive, RefreshCw } from "@lucide/svelte";
+  import { CloudDownload, RefreshCw } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
+  import type { CatalogModel } from "#lib/services/studio.js";
   import { formatBytes } from "#lib/services/studio.js";
   import { isWorkspaceSupportedCategory, studio } from "#lib/states/studio.svelte.js";
   import { goto } from "$app/navigation";
@@ -26,6 +27,32 @@
       }))
       .filter((f) => f.models.length > 0);
   });
+
+  function runCommandFor(model: CatalogModel): string {
+    const fam = (model.family || model.category || "").toLowerCase();
+    if (fam.includes("upscal")) {
+      return `neurobrix upscale --model ${model.slug} --input-image image.png --output out.png`;
+    }
+    if (fam.includes("video")) {
+      return `neurobrix run --model ${model.slug} --prompt "A calm river flowing through a forest" --output out.mp4`;
+    }
+    if (fam.includes("image")) {
+      return `neurobrix run --model ${model.slug} --prompt "A serene mountain landscape at sunrise" --output out.png`;
+    }
+    if (fam.includes("stt") || fam.includes("speech_to_text") || fam.includes("speech-to-text")) {
+      return `neurobrix run --model ${model.slug} --audio audio.wav`;
+    }
+    if (fam.includes("tts") || fam.includes("text_to_speech") || fam.includes("text-to-speech")) {
+      return `neurobrix run --model ${model.slug} --prompt "Hello from NeuroBrix." --output speech.wav`;
+    }
+    if (fam.includes("audio")) {
+      return `neurobrix run --model ${model.slug} --audio audio.wav --prompt "Describe this audio."`;
+    }
+    if (fam.includes("vlm") || fam.includes("vision")) {
+      return `neurobrix run --model ${model.slug} --input-image image.png --prompt "Describe this image."`;
+    }
+    return `neurobrix run --model ${model.slug} --prompt "Hello!"`;
+  }
 
   async function loadAndOpen(slug: string): Promise<void> {
     const model = studio.catalog.families.flatMap((f) => f.models).find((m) => m.slug === slug);
@@ -55,11 +82,6 @@
   </div>
 
   <div class="flex flex-wrap items-center gap-3 text-xs">
-    <span
-      class="rounded-full bg-emerald-500/15 px-3 py-1 font-medium text-emerald-700 dark:text-emerald-300"
-    >
-      {i18n.t.models.installedCount}: {studio.catalog.installedCount}
-    </span>
     <span class="rounded-full bg-muted px-3 py-1 font-medium text-muted-foreground">
       {i18n.t.models.totalCount}: {studio.catalog.totalModels}
     </span>
@@ -122,28 +144,20 @@
               class="flex flex-col justify-between rounded-xl border bg-background p-4 shadow-2xs"
             >
               <div class="space-y-1.5">
-                <div class="flex items-start justify-between gap-2">
-                  <h3 class="truncate font-semibold">{model.name}</h3>
-                  {#if model.installed}
-                    <span
-                      class="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
-                    >
-                      <HardDrive class="size-3" />
-                      {i18n.t.models.installedBadge}
-                    </span>
-                  {:else}
-                    <span
-                      class="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
-                    >
-                      <CloudDownload class="size-3" />
-                      {i18n.t.models.hubBadge}
-                    </span>
-                  {/if}
-                </div>
+                <h3 class="truncate font-semibold">{model.name}</h3>
                 <p class="font-mono text-xs text-muted-foreground">{model.slug}</p>
                 {#if model.description}
                   <p class="line-clamp-2 text-xs text-muted-foreground">{model.description}</p>
                 {/if}
+                <div class="mt-2 space-y-1 rounded-md bg-muted/50 p-2 font-mono text-[11px]">
+                  <div
+                    class="text-[10px] font-sans font-medium uppercase tracking-wide text-muted-foreground"
+                  >
+                    {i18n.t.models.runCommandsLabel}
+                  </div>
+                  <div class="truncate select-all">{runCommandFor(model)}</div>
+                  <div class="truncate select-all">neurobrix serve --model {model.slug}</div>
+                </div>
               </div>
 
               <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs">

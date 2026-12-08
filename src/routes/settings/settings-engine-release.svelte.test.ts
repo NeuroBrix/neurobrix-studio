@@ -184,7 +184,7 @@ test("when saving settings switches engine from 0.7.11 to 0.7.9, invalidates sta
     }
     if (command === "settings_save") return undefined;
     if (command === "catalog_fetch") {
-      return { families: [], totalModels: 0, installedCount: 0, hubReachable: false };
+      return { families: [], totalModels: 0, hubReachable: false };
     }
     if (command === "storage_report") {
       return {

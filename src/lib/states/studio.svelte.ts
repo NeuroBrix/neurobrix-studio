@@ -130,7 +130,6 @@ export class StudioState {
   catalog = $state.raw<ModelCatalog>({
     families: [],
     totalModels: 0,
-    installedCount: 0,
     hubReachable: false,
   });
   catalogLoading = $state(false);

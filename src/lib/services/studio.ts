@@ -137,7 +137,6 @@ export interface FamilyGroup {
 export interface ModelCatalog {
   families: FamilyGroup[];
   totalModels: number;
-  installedCount: number;
   hubReachable: boolean;
   warning?: string;
 }
@@ -432,7 +431,6 @@ export async function fetchCatalog(): Promise<ModelCatalog> {
     return {
       families: [],
       totalModels: 0,
-      installedCount: 0,
       hubReachable: false,
       warning: "Native Tauri runtime required to inspect local cache and Hub.",
     };

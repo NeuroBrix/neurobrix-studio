@@ -167,13 +167,13 @@ export interface Messages {
     subtitle: string;
     refresh: string;
     searchPlaceholder: string;
-    installedCount: string;
     totalCount: string;
     hubOffline: string;
     installedBadge: string;
     hubBadge: string;
     useModel: string;
     downloadAction: string;
+    runCommandsLabel: string;
   };
   history: {
     title: string;

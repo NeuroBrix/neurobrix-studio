@@ -147,7 +147,7 @@ describe("Stopping a model download", () => {
         await new Promise<void>((resolve) => {
           finishCatalog = resolve;
         });
-        return { families: [], totalModels: 0, installedCount: 0, hubReachable: true };
+        return { families: [], totalModels: 0, hubReachable: true };
       }
       if (command === "catalog_cancel_import") {
         cancelCalls.push(args);
