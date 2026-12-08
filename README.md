@@ -21,6 +21,10 @@
   <a href="docs/studio-architecture.md">Architecture</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/sponsors/NeuroBrix"><img src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor NeuroBrix"/></a>
+</p>
+
 ---
 
 ## Highlights (`v0.1.3`)
@@ -101,6 +105,11 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```sh
 pnpm tauri dev
 ```
+
+## Support NeuroBrix
+
+NeuroBrix is open source and built in the open. If it saves you time or runs your models on the GPU you already own, you can help it grow through [GitHub Sponsors](https://github.com/sponsors/NeuroBrix).
+Questions about supporting the project: contact@neurobrix.org
 
 ## License
 
