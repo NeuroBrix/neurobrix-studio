@@ -1223,7 +1223,7 @@ mod tests {
     fn info_stdout(endpoint: &EndpointRecord) -> String {
         serde_json::to_string(&json!({
             "schema": "neurobrix.info/2",
-            "engine": "0.7.1",
+            "engine": "0.8.1",
             "protocol": 1,
             "protocol_range": [1, 1],
             "operations": [
@@ -1568,7 +1568,7 @@ mod tests {
         let endpoint = dead_endpoint().await;
         let stdout = serde_json::to_string(&json!({
             "schema": "neurobrix.info/2",
-            "engine": "0.7.1",
+            "engine": "0.8.1",
             "protocol": 1,
             "protocol_range": [1, 1],
             "operations": ["generate", "chat", "status"],
@@ -1605,7 +1605,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(model, MODEL);
-                assert_eq!(engine_version, "0.7.1");
+                assert_eq!(engine_version, "0.8.1");
                 assert!(loaded);
             }
             other => panic!("expected an external daemon, got {other:?}"),
@@ -1690,7 +1690,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(model, MODEL);
-                assert_eq!(engine_version, "0.7.1");
+                assert_eq!(engine_version, "0.8.1");
                 assert_eq!(protocol_version, 1);
                 assert_eq!(idle_timeout_secs, 1800);
             }
@@ -1736,7 +1736,7 @@ mod tests {
         let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
         match manager.start(MODEL.to_owned()).await {
             Err(MutationFailure::Conflict { engine_version, .. }) => {
-                assert_eq!(engine_version.as_deref(), Some("0.7.1"));
+                assert_eq!(engine_version.as_deref(), Some("0.8.1"));
             }
             other => panic!("expected a conflict, got {other:?}"),
         }

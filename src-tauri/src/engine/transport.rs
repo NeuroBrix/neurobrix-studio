@@ -524,18 +524,18 @@ mod tests {
     fn a_result_envelope_passes_its_stamps_and_body() {
         let envelope = validate_envelope(json!({
             "protocol": 1,
-            "engine": "0.7.1",
+            "engine": "0.8.1",
             "result": {"status": "ok"}
         }))
         .expect("a valid envelope validates");
-        assert_eq!(envelope.engine_version, "0.7.1");
+        assert_eq!(envelope.engine_version, "0.8.1");
         assert_eq!(envelope.body, EnvelopeBody::Result(json!({"status": "ok"})));
     }
 
     #[test]
     fn a_null_result_is_a_result_not_a_missing_one() {
         // make_response() with no result emits `"result": null` — present.
-        let envelope = validate_envelope(json!({"protocol": 1, "engine": "0.7.1", "result": null}))
+        let envelope = validate_envelope(json!({"protocol": 1, "engine": "0.8.1", "result": null}))
             .expect("a null result is a valid envelope");
         assert_eq!(envelope.body, EnvelopeBody::Result(Value::Null));
     }
@@ -547,7 +547,7 @@ mod tests {
         // variants the wire does not have.
         let envelope = validate_envelope(json!({
             "protocol": 1,
-            "engine": "0.7.1",
+            "engine": "0.8.1",
             "error": "Unknown method: frobnicate"
         }))
         .expect("a valid envelope validates");
@@ -561,7 +561,7 @@ mod tests {
     fn missing_protocol_or_engine_stamps_are_refused() {
         for payload in [
             json!({}),
-            json!({"engine": "0.7.1", "result": {}}),
+            json!({"engine": "0.8.1", "result": {}}),
             json!({"protocol": 1, "result": {}}),
             json!("a string is not an envelope"),
         ] {
@@ -574,18 +574,18 @@ mod tests {
 
     #[test]
     fn an_unknown_protocol_version_is_refused_with_the_reported_number() {
-        let error = validate_envelope(json!({"protocol": 2, "engine": "0.7.1", "result": {}}))
+        let error = validate_envelope(json!({"protocol": 2, "engine": "0.8.1", "result": {}}))
             .expect_err("a protocol Studio does not know is refused, not guessed at");
         assert_eq!(error, EnvelopeError::UnknownProtocol(2));
     }
 
     #[test]
     fn an_engine_outside_the_tested_range_is_refused() {
-        let error = validate_envelope(json!({"protocol": 1, "engine": "0.8.0", "result": {}}))
+        let error = validate_envelope(json!({"protocol": 1, "engine": "0.9.0", "result": {}}))
             .expect_err("an engine outside the tested range is refused");
         assert_eq!(
             error,
-            EnvelopeError::EngineOutsideTestedRange("0.8.0".to_owned())
+            EnvelopeError::EngineOutsideTestedRange("0.9.0".to_owned())
         );
     }
 
@@ -606,9 +606,9 @@ mod tests {
     #[test]
     fn both_or_neither_result_and_error_is_an_unexpected_variant() {
         for payload in [
-            json!({"protocol": 1, "engine": "0.7.1", "result": {}, "error": "both"}),
-            json!({"protocol": 1, "engine": "0.7.1"}),
-            json!({"protocol": 1, "engine": "0.7.1", "error": 42}),
+            json!({"protocol": 1, "engine": "0.8.1", "result": {}, "error": "both"}),
+            json!({"protocol": 1, "engine": "0.8.1"}),
+            json!({"protocol": 1, "engine": "0.8.1", "error": 42}),
         ] {
             let outcome = validate_envelope(payload.clone());
             assert_eq!(

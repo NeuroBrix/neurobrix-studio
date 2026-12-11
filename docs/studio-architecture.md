@@ -6,7 +6,7 @@ _Status: Active direction approved by project owner (2026-11-30), targeting the 
 
 NeuroBrix Studio is the official cross-platform desktop application (**macOS, Linux, Windows**) for the NeuroBrix ecosystem. It combines:
 
-- A **modern desktop AI workspace** experience for every AI modality supported by the NeuroBrix engine (`neurobrix >= 0.7.0`).
+- A **modern desktop AI workspace** experience for every AI modality supported by the NeuroBrix engine (`neurobrix >= 0.8.0`).
 - A **lightweight, native Rust shell** (Tauri 2) with a reactive static frontend (**Svelte 5 + SvelteKit 3 + Tailwind CSS 4**).
 - **Zero-terminal operation** for end users, with automatic engine version detection and update workflow.
 - **Native integration with `nibux` (NBX Code)** as a background coding agent without reimplementing any agent logic inside Studio.
@@ -63,7 +63,7 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
 
 ## 4. Incremental Delivery Plan
 
-1. **Increment A — Lightweight `serve --http` lifecycle & `0.7.x` discovery**: update `SUPPORTED_ENGINE_RANGE` to `>=0.7.0,<0.8`, implement Rust `serve --http` process manager + `/v1/models` healthcheck + Hub catalogue & local cache merger + `neurobrix import` runner.
+1. **Increment A — Lightweight `serve --http` lifecycle & `0.8.x` discovery**: update `SUPPORTED_ENGINE_RANGE` to `>=0.8.0,<0.9`, implement Rust `serve --http` process manager + `/v1/models` healthcheck + Hub catalogue & local cache merger + `neurobrix import` runner.
 2. **Increment B — i18n core (EN/FR/AR/ES + RTL) & Hybrid UI shell**: cascading Family → Model picker with Hub cloud download confirmation modal, unified bottom composer, adaptive multi-family canvas, top-right `Chat` | `Code` switcher.
 3. **Increment C — History, Projects/Memory (`NEUROBRIX.md`), Dynamic Settings & Engine Updater**: local disk persistence for conversations and projects, Settings mapped to engine flags, release check against `neurobrix.org/api/release/latest`.
 4. **Increment D — `nibux` background runner & Packaging**: live NDJSON terminal streaming in `Code` tab, embedded `uv` + isolated Python runtime installer across macOS, Linux, and Windows.

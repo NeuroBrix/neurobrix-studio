@@ -669,7 +669,7 @@ mod tests {
     }
 
     fn shutdown_answer() -> serde_json::Value {
-        json!({"protocol": 1, "engine": "0.7.1", "result": {"status": "ok"}})
+        json!({"protocol": 1, "engine": "0.8.1", "result": {"status": "ok"}})
     }
 
     /// A multi-connection fake daemon that answers each connection with the

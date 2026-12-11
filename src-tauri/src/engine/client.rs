@@ -341,7 +341,7 @@ mod tests {
             .await
             .expect("a compliant daemon handshake succeeds");
         assert_eq!(record.model, "TinyLlama-1.1B-Chat-v1.0");
-        assert_eq!(record.engine, "0.7.1");
+        assert_eq!(record.engine, "0.8.1");
         assert_eq!(record.protocol, 1);
         assert!(record.loaded);
         // The handshake sent exactly one status request on that
@@ -357,7 +357,7 @@ mod tests {
     async fn a_shutdown_request_reaches_the_engine_method() {
         let (endpoint, received) = fake_daemon(json!({
             "protocol": 1,
-            "engine": "0.7.1",
+            "engine": "0.8.1",
             "result": {"status": "ok"}
         }))
         .await;
@@ -385,7 +385,7 @@ mod tests {
     async fn a_daemon_error_answer_is_carried_verbatim() {
         let (endpoint, _) = fake_daemon(json!({
             "protocol": 1,
-            "engine": "0.7.1",
+            "engine": "0.8.1",
             "error": "Unknown method: status"
         }))
         .await;
@@ -442,14 +442,14 @@ mod tests {
     #[tokio::test]
     async fn an_identity_from_an_untested_engine_is_refused() {
         let mut body = status_body();
-        body["engine"] = json!("0.8.0");
+        body["engine"] = json!("0.9.0");
         // The envelope stamp stays inside the range; the record is what
         // disagrees — the record itself is validated, not just the envelope.
         let (endpoint, _) = fake_daemon(envelope_with(body)).await;
         match connect_and_read_status(&dialable(&endpoint), &test_timeouts()).await {
             Err(DaemonCallError::Contract(reason)) => {
                 assert!(
-                    reason.contains("0.8.0") && reason.contains("tested range"),
+                    reason.contains("0.9.0") && reason.contains("tested range"),
                     "reason: {reason}"
                 );
             }
@@ -460,17 +460,17 @@ mod tests {
     #[tokio::test]
     async fn the_stamps_and_the_identity_must_name_the_same_engine() {
         let mut body = status_body();
-        body["engine"] = json!("0.7.0"); // the record says 0.7.0...
+        body["engine"] = json!("0.8.0"); // the record says 0.8.0...
         let (endpoint, _) = fake_daemon(json!({
             "protocol": 1,
-            "engine": "0.7.1", // ...while the stamps say 0.7.1
+            "engine": "0.8.1", // ...while the stamps say 0.8.1
             "result": body
         }))
         .await;
         match connect_and_read_status(&dialable(&endpoint), &test_timeouts()).await {
             Err(DaemonCallError::Contract(reason)) => {
                 assert!(
-                    reason.contains("0.7.1") && reason.contains("0.7.0"),
+                    reason.contains("0.8.1") && reason.contains("0.8.0"),
                     "reason: {reason}"
                 );
             }
