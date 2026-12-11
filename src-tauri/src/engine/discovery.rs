@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn absent_when_executable_is_not_found() {
-        let runner = runner_with(ok(&info_record("0.7.1")));
+        let runner = runner_with(ok(&info_record("0.8.1")));
         let result = discover(&FixedLocator(None), &runner);
         assert!(matches!(result, EngineAvailability::Absent));
         // The probe must never run when nothing was found.
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn executable_found_runs_probe_on_located_path() {
-        let runner = runner_with(ok(&info_record("0.7.1")));
+        let runner = runner_with(ok(&info_record("0.8.1")));
         let result = discover(&FixedLocator(Some(EXECUTABLE.into())), &runner);
         assert!(matches!(result, EngineAvailability::Compatible { .. }));
         let seen = runner.seen.lock().expect("fake runner lock").clone();
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn compatible_version_passes_the_reported_payload_through() {
-        let result = discover_with(ok(&info_record("0.7.1")));
+        let result = discover_with(ok(&info_record("0.8.1")));
         match result {
             EngineAvailability::Compatible {
                 engine_version,
@@ -219,7 +219,7 @@ mod tests {
                 gpus,
                 branches,
             } => {
-                assert_eq!(engine_version, "0.7.1");
+                assert_eq!(engine_version, "0.8.1");
                 assert_eq!(protocol_version, Some("1".to_owned()));
                 assert_eq!(
                     capabilities,
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn compatible_version_accepts_info_schema_v2_payload() {
-        let payload = r#"{"schema":"neurobrix.info/2","engine":"0.7.3","version":"0.7.3","hardware_profiles":["default","v100-16g"],"gpus":[{"index":0,"name":"Apple M4 Pro","memory_bytes":25769803776,"brand":"apple","architecture":"apple_m4_pro","unified_memory":true}],"branches":{"torch":"2.14.0","triton":"3.8.0"}}"#;
+        let payload = r#"{"schema":"neurobrix.info/2","engine":"0.8.3","version":"0.8.3","hardware_profiles":["default","v100-16g"],"gpus":[{"index":0,"name":"Apple M4 Pro","memory_bytes":25769803776,"brand":"apple","architecture":"apple_m4_pro","unified_memory":true}],"branches":{"torch":"2.14.0","triton":"3.8.0"}}"#;
         match discover_with(ok(payload)) {
             EngineAvailability::Compatible {
                 engine_version,
@@ -256,7 +256,7 @@ mod tests {
                 branches,
                 ..
             } => {
-                assert_eq!(engine_version, "0.7.3");
+                assert_eq!(engine_version, "0.8.3");
                 assert_eq!(
                     hardware_profiles,
                     vec!["default".to_owned(), "v100-16g".to_owned()]
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn missing_daemon_block_still_reports_compatible() {
         // Windows named instance, no port file: the daemon block becomes one key.
-        let record = r#"{"schema":"neurobrix.info/2","engine":"0.7.1","cache":"/home/user/.neurobrix/cache","store":"/home/user/.neurobrix/store","daemon":"unavailable (no port file)"}"#;
+        let record = r#"{"schema":"neurobrix.info/2","engine":"0.8.1","cache":"/home/user/.neurobrix/cache","store":"/home/user/.neurobrix/store","daemon":"unavailable (no port file)"}"#;
         let result = discover_with(ok(record));
         match result {
             EngineAvailability::Compatible {
@@ -309,7 +309,7 @@ mod tests {
                 capabilities,
                 ..
             } => {
-                assert_eq!(engine_version, "0.7.1");
+                assert_eq!(engine_version, "0.8.1");
                 assert_eq!(protocol_version, None);
                 assert_eq!(capabilities, None);
             }
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn uses_the_fixed_argument_array_with_no_shell_string() {
-        let runner = runner_with(ok(&info_record("0.7.1")));
+        let runner = runner_with(ok(&info_record("0.8.1")));
         discover(&FixedLocator(Some(EXECUTABLE.into())), &runner);
         let seen = runner.seen.lock().expect("fake runner lock").clone();
         assert_eq!(seen.program.as_deref(), Some(Path::new(EXECUTABLE)));
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn contract_failure_for_unsupported_schema() {
-        let result = discover_with(ok(r#"{"schema":"neurobrix.info/3","engine":"0.7.1"}"#));
+        let result = discover_with(ok(r#"{"schema":"neurobrix.info/3","engine":"0.8.1"}"#));
         match result {
             EngineAvailability::ContractFailure { reason, .. } => {
                 assert!(reason.contains("neurobrix.info/3"));

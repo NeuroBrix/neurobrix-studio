@@ -12,9 +12,9 @@ use std::str::FromStr;
 
 /// The tested engine range — the single source of truth (README points
 /// here); changing it is deliberate, never a drive-by. NeuroBrix Studio
-/// targets the stable 0.7.x engine series (`neurobrix serve --http`,
+/// targets the stable 0.8.x engine series (`neurobrix serve --http`,
 /// `neurobrix.info/2`, container v0.2). A PEP 440 specifier set.
-pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.7.0,<0.8";
+pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.8.0,<0.9";
 
 #[derive(Debug, PartialEq)]
 pub enum VersionCheck {
@@ -389,13 +389,13 @@ mod tests {
     #[test]
     fn versions_inside_the_range_are_compatible() {
         for version in [
-            "0.7.0",
-            "0.7.1",
-            "0.7.9",
-            "0.7.11rc1",
-            "0.7.11.post1",
-            "0.7.12.dev3",
-            "0.7.10+local.7",
+            "0.8.0",
+            "0.8.1",
+            "0.8.9",
+            "0.8.11rc1",
+            "0.8.11.post1",
+            "0.8.12.dev3",
+            "0.8.10+local.7",
         ] {
             assert_eq!(
                 check_supported(version),
@@ -407,22 +407,23 @@ mod tests {
 
     #[test]
     fn versions_outside_the_range_are_incompatible() {
-        // Older 0.5.x / 0.6.x series and untested 0.8.x+ releases are outside
+        // Older 0.5.x / 0.6.x / 0.7.x series and untested 0.9.x+ releases are outside
         // the tested Studio engine contract, and so are the pre-releases of
-        // the bounds themselves (0.7.0rc1 comes before 0.7.0; `<0.8` admits
-        // no 0.8 pre-release).
+        // the bounds themselves (0.8.0rc1 comes before 0.8.0; `<0.9` admits
+        // no 0.9 pre-release).
         for version in [
             "0.5",
             "0.5.4",
             "v0.5.4",
             "0.6.16",
-            "0.7.0-rc.1",
-            "0.7.0rc1",
+            "0.7.11",
+            "0.8.0-rc.1",
             "0.8.0rc1",
-            "0.8.0.dev1",
-            "0.8.0",
+            "0.9.0rc1",
+            "0.9.0.dev1",
+            "0.9.0",
             "1.0.0",
-            "1!0.7.1",
+            "1!0.8.1",
         ] {
             assert_eq!(
                 check_supported(version),
