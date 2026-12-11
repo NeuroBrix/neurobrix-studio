@@ -5,7 +5,7 @@
 <h1 align="center">NeuroBrix Studio</h1>
 
 <p align="center">
-  <strong>The official desktop application for the NeuroBrix inference engine.</strong><br/>
+  <strong>Part of the NeuroBrix AI ecosystem — the official desktop application for the NeuroBrix inference engine.</strong><br/>
   Run local AI models across Chat, Code, Vision, Image, Video, and Audio — on macOS, Linux, and Windows.
 </p>
 
@@ -64,7 +64,7 @@ Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
 NeuroBrix Studio is a client of the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine and never imports Python internals or fabricates inference results.
 
-- **Tested engine range:** `>=0.7.0,<0.8` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and container format `v0.2`).
+- **Tested engine range:** `>=0.8.0,<0.9` (speaking `neurobrix.info/2`, `neurobrix serve --http`, and `.nbx` `v0.2` unified containers).
 - **Installing the engine:** At start-up, when no engine is found, Studio installs the latest `neurobrix` from PyPI into an environment it keeps in its own data folder (Python 3.10 or newer is needed), with a progress notice and its outcome. **Settings → Install the engine** does the same on demand. You can also install it yourself with `pip install --upgrade neurobrix`.
 - **Engine updates:** At start-up, Studio compares the installed engine with the latest version on PyPI and updates it when it is older, never while a model is running (it waits until the model stops). **Settings → Update engine now** does it on demand. Studio upgrades the engine with the tool that installed it (`pip install --upgrade --upgrade-strategy eager neurobrix` in its environment, `uv pip` for an environment without pip, `uv tool upgrade`, or `pipx upgrade` with the eager strategy). An engine found outside any Python environment Studio can identify is left untouched: Studio installs its own copy in its data folder and uses that one. Your pip configuration (`PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_PRE`, …) applies as it does in a terminal.
 
