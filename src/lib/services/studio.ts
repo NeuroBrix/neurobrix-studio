@@ -1089,7 +1089,7 @@ export function resolvePlanBytes(
   return null;
 }
 
-/** Format a byte count for plan tiles, preserving `0` as `"0 B"` rather than `"—"`. */
+/** Format a byte count for plan tiles, preserving `0` as `"0 B"` rather than `"-"`. */
 export function formatPlanBytes(bytes: number | null | undefined): string {
   if (bytes === 0) return "0 B";
   return formatBytes(bytes);
@@ -1131,7 +1131,7 @@ export async function keepArchiveSet(value: boolean): Promise<KeepArchiveSetting
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
-  if (!bytes || bytes <= 0) return "—";
+  if (!bytes || bytes <= 0) return "-";
   const units = ["B", "KB", "MB", "GB", "TB"];
   let value = bytes;
   let idx = 0;

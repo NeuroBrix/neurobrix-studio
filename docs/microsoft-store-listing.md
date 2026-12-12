@@ -1,4 +1,4 @@
-# Microsoft Store Listing — NeuroBrix Studio
+# Microsoft Store Listing - NeuroBrix Studio
 
 This document holds the submission metadata and store copy for the Microsoft Store package of **NeuroBrix Studio**, derived strictly from [README.md](../README.md).
 

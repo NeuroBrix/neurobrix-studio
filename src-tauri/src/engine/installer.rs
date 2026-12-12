@@ -537,7 +537,7 @@ pub struct Host<'a> {
     pub journal: &'a dyn Fn(&str),
 }
 
-/// [`execute`], then — when the install or update succeeded — the engine's own
+/// [`execute`], then - when the install or update succeeded - the engine's own
 /// `neurobrix setup -y`, run with the engine program Studio will use: the one a
 /// managed install just created, else `engine` (the located program the plan was
 /// made from). `on_step` is told before setup starts (the install notice shows
@@ -1357,9 +1357,9 @@ mod tests {
         let mut long_stdout = String::from("Looking in indexes: https://pypi.org/simple\n");
         while long_stdout.chars().count() < 2100 {
             long_stdout
-                .push_str("Installation en cours — dépendances vérifiées (日本語 / العربية)\n");
+                .push_str("Installation en cours - dépendances vérifiées (日本語 / العربية)\n");
         }
-        let tail_error = "FATAL: échec final — vc_redist.x64.exe manquant";
+        let tail_error = "FATAL: échec final - vc_redist.x64.exe manquant";
         long_stdout.push_str(tail_error);
         let runner = CustomOutputRunner {
             stdout: long_stdout,

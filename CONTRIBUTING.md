@@ -5,7 +5,7 @@ and you will not be surprised by a review.
 
 ## Who decides
 
-Hocine Benkelaya (`@benkelaya`) leads the project and owns its direction — the
+Hocine Benkelaya (`@benkelaya`) leads the project and owns its direction - the
 roadmap, the rules in this document, and what Studio is ultimately for.
 
 **He does not gate your work.** You both have maintainer access: open pull requests,
@@ -15,17 +15,17 @@ of a rubber stamp would help no one.
 
 What happens instead is a regular pass over what has landed. If something drifts
 from the roadmap, from the rules here, or from where the project is heading, it gets
-raised and corrected then — in the open, with the reasoning. That is a conversation
+raised and corrected then - in the open, with the reasoning. That is a conversation
 about direction, not a verdict on your work, and it is a fair trade for not having
 to queue behind a review.
 
 Two things make that trade work. Review each other's pull requests rather than
-self-merging when the change is substantial — a second pair of eyes is worth more
+self-merging when the change is substantial - a second pair of eyes is worth more
 than a maintainer's signature ever was. And keep writing pull request descriptions
 as carefully as you have been, because those descriptions are now the main way
 anyone reconstructs why something is the way it is.
 
-Please propose, disagree, and argue for a different direction whenever you see one —
+Please propose, disagree, and argue for a different direction whenever you see one -
 several decisions here were changed because a contributor pushed back, and that is
 how it should work. The earlier it comes the better: an objection in the issue costs
 a conversation, the same objection after the code is written costs a rewrite.
@@ -43,7 +43,7 @@ open a pull request against the engine to unblock yourself.
 
 The freedom you have here stops at that boundary, and deliberately so. The engine
 repository keeps owner review on every branch, and that is not an oversight to be
-worked around — it is the one place where a wrong change is expensive enough to be
+worked around - it is the one place where a wrong change is expensive enough to be
 worth the wait.
 
 ### The other half of that rule: fix it at the source
@@ -51,7 +51,7 @@ worth the wait.
 Not being allowed to change the engine is not a licence to work around it.
 
 When something Studio needs is genuinely missing from the engine, the answer is that
-the engine gains it — not that Studio grows a workaround, a reimplementation, a
+the engine gains it - not that Studio grows a workaround, a reimplementation, a
 shim, or a half-measure with a comment promising to revisit it. Those never get
 revisited, they quietly become the architecture, and the second implementation ends
 up disagreeing with the first at the worst possible moment.
@@ -78,14 +78,14 @@ them skipped.
 2. **One branch per issue**, named `feat/<issue-number>-<short-slug>` or
    `fix/<issue-number>-<short-slug>`.
 3. **Tests come with the code**, in the same pull request. If something genuinely
-   cannot be tested, say so and say why — that is a fine answer. Silence is what
+   cannot be tested, say so and say why - that is a fine answer. Silence is what
    makes a change hard to accept.
 4. **One pull request, one issue.** A scaffold, a documentation rewrite and a
    design plan are reviewed differently and land at different moments, so they are
    much easier to move forward separately than bundled together.
 
 Link the issue with `Refs #N`, and keep `Closes #N` for when every acceptance
-criterion is actually met — otherwise the issue closes automatically and the
+criterion is actually met - otherwise the issue closes automatically and the
 remaining work quietly disappears with it.
 
 ## What a pull request must carry
@@ -93,7 +93,7 @@ remaining work quietly disappears with it.
 - The exact commands that were run, and their environment.
 - **The checks that were not run**, stated as not run. This is the part we value
   most. Nobody here has all three platforms on their desk, and an honest gap is
-  never held against you — it is an unstated one that costs everyone time later.
+  never held against you - it is an unstated one that costs everyone time later.
 - What was observed on one platform, left as that platform's result. Browser checks
   are browser evidence; they are not native or GPU validation.
 
@@ -123,8 +123,8 @@ This repository is Apache 2.0, and every file that declares a licence needs to s
 the same thing, package metadata included. It is the one detail we cannot let
 through, because the project's intellectual property sits behind it.
 
-Do not vendor third-party content — documentation, component libraries, agent
-skills, generated assets — without saying where it comes from, under which licence,
+Do not vendor third-party content - documentation, component libraries, agent
+skills, generated assets - without saying where it comes from, under which licence,
 and adding the required attribution. When in doubt, depend on it instead of copying
 it, or leave it out.
 
@@ -135,15 +135,15 @@ repository.
 ## Documentation
 
 The `README.md` and `ROADMAP.md` on `main` carry the project's direction and are
-owned by the maintainer. Add to them freely — developer setup, commands,
+owned by the maintainer. Add to them freely - developer setup, commands,
 configuration, anything a newcomer needs. Do not rewrite, soften or remove what is
 already there in the same change; if you disagree with a rule, open an issue and say
 why.
 
 ## Talking to each other
 
-Keeping the technical conversation on GitHub — issues for subjects, reviews for
-code, a mention when someone needs to see something — is worth the small effort.
+Keeping the technical conversation on GitHub - issues for subjects, reviews for
+code, a mention when someone needs to see something - is worth the small effort.
 Chat is fine for arranging a call; it is just that a decision nobody can find later
 tends to get made twice.
 

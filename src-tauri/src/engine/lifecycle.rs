@@ -1,11 +1,11 @@
 //! The owned daemon's lifecycle: how Studio starts it, knows it is ready,
 //! stops it cleanly, and survives it dying.
 //!
-//! Start goes ONLY through the public CLI with an argument array — never
+//! Start goes ONLY through the public CLI with an argument array - never
 //! a shell string. `serve --model <id> --foreground` makes the spawned
 //! child the daemon itself: no fork, no detach; the handle Studio holds
 //! IS the daemon's PID. Readiness is a validated `status` handshake
-//! within a bounded window — never process spawn, never PID-file
+//! within a bounded window - never process spawn, never PID-file
 //! presence (the engine writes the PID before the model loads and binds
 //! the socket after; server.py `_start_serving`). A stop is confirmed by
 //! process exit AND instance-file cleanup; anything less is reported as
@@ -34,7 +34,7 @@ const DRAIN_CHUNK: usize = 1024;
 
 /// A bounded tail of a child's output pipe: drained off-thread so a
 /// chatty daemon can never block on a full pipe. Incomplete UTF-8
-/// sequences cross read boundaries — their bytes are held until a later
+/// sequences cross read boundaries - their bytes are held until a later
 /// chunk completes them, so a multibyte character never becomes
 /// replacement characters in the diagnostics.
 fn spawn_drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> Arc<Mutex<String>> {
@@ -50,7 +50,7 @@ fn spawn_drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> Arc<Mutex<S
                     pending.extend_from_slice(&chunk[..read]);
                     // Decode everything decodable now. An INCOMPLETE
                     // sequence at the end waits for the next read; a
-                    // complete but undecodable one is kept lossily — held
+                    // complete but undecodable one is kept lossily - held
                     // instead, a single stray byte would stall the tail
                     // for the rest of the daemon's life.
                     loop {
@@ -82,7 +82,7 @@ fn spawn_drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> Arc<Mutex<S
             }
         }
         // The stream ended: an incomplete fragment is kept lossily rather
-        // than discarded — the last thing the engine said matters most.
+        // than discarded - the last thing the engine said matters most.
         if !pending.is_empty() {
             push_bounded(&buffer, &String::from_utf8_lossy(&pending));
         }
@@ -179,7 +179,7 @@ impl OwnedChild for TokioOwnedChild {
     }
 }
 
-/// Start only through the public CLI, argument array only — there is no
+/// Start only through the public CLI, argument array only - there is no
 /// shell anywhere, so no interpolation is possible by construction.
 pub trait DaemonSpawner: Send + Sync {
     fn spawn(
@@ -201,7 +201,7 @@ impl DaemonSpawner for SystemDaemonSpawner {
     ) -> Result<Box<dyn OwnedChild>, String> {
         let mut child = hidden_tokio_command(executable)
             .args(args)
-            // The parent environment is inherited, never cleared — the
+            // The parent environment is inherited, never cleared - the
             // engine resolves PATH and home the way an interactive call
             // would; explicit pairs name the instance (NBX_SOCKET_PATH).
             .envs(env.iter().cloned())
@@ -220,10 +220,10 @@ impl DaemonSpawner for SystemDaemonSpawner {
     }
 }
 
-/// The exact invocation Studio issues. The model id is an explicit input —
+/// The exact invocation Studio issues. The model id is an explicit input -
 /// Studio never lists, picks, or validates models (Stage 4); the engine
 /// is the authority. The idle timeout is passed explicitly so the value is
-/// recorded in this invocation and read back from it — never hardcoded.
+/// recorded in this invocation and read back from it - never hardcoded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServeInvocation {
     pub model_id: String,
@@ -244,7 +244,7 @@ pub fn serve_argument_array(invocation: &ServeInvocation) -> Vec<String> {
 }
 
 /// The engine's already-running refusal: cmd_serve prints
-/// "[Serve] Daemon already running (PID …)" and exits 1 — the race where
+/// "[Serve] Daemon already running (PID …)" and exits 1 - the race where
 /// a daemon started between Studio's pre-check and its spawn. Recognized
 /// for what it is, never treated as a crash.
 pub fn refused_because_already_running(exit: &ExitSummary) -> bool {
@@ -257,7 +257,7 @@ pub fn refused_because_already_running(exit: &ExitSummary) -> bool {
 // ---------------------------------------------------------------------------
 // Readiness: a validated status, never a spawn or a PID file
 
-/// Bounded readiness. The deadline covers the model load — the engine's
+/// Bounded readiness. The deadline covers the model load - the engine's
 /// own background start waits up to 300 s for its ready signal, so
 /// Studio's budget matches that scale; the pause spaces the status
 /// attempts while the daemon loads.
@@ -280,7 +280,7 @@ pub enum ReadinessOutcome {
         stdout_excerpt: String,
         stderr_excerpt: String,
     },
-    /// The daemon answered something Studio must refuse — surfaced
+    /// The daemon answered something Studio must refuse - surfaced
     /// immediately, never retried into success.
     Refused(String),
 }
@@ -318,7 +318,7 @@ pub async fn await_readiness(
             Ok(address) => match client::connect_and_read_status(&address, &probe_timeouts).await {
                 Ok(record) => {
                     // The child may have died between the last reap and
-                    // this answer — most often because it refused to start
+                    // this answer - most often because it refused to start
                     // beside a daemon that took the instance mid-flight
                     // (the engine's already-running guard): its exit is the
                     // truth, not a readiness this answerer owns.
@@ -385,14 +385,14 @@ pub async fn await_readiness(
 // Death: expected and unexpected are different states
 
 /// What the owned daemon's death looked like. Exit code 0 is the serve
-/// loop breaking cleanly — the idle timeout (server.py prints
-/// `[Daemon] Idle timeout (Ns) — shutting down`) or an external stop;
+/// loop breaking cleanly - the idle timeout (server.py prints
+/// `[Daemon] Idle timeout (Ns) - shutting down`) or an external stop;
 /// never zero, or a signal, is unexpected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeathRecord {
     pub expected: bool,
     /// Some when this was the idle timeout of the serve invocation
-    /// Studio issued — read from that invocation, never hardcoded.
+    /// Studio issued - read from that invocation, never hardcoded.
     pub idle_timeout_secs: Option<u64>,
     pub exit: ExitSummary,
 }
@@ -428,7 +428,7 @@ pub struct StopConfig {
 
 #[derive(Debug, PartialEq)]
 pub enum StopOutcome {
-    /// The child exited and the instance's files are gone — the only
+    /// The child exited and the instance's files are gone - the only
     /// confirmed stop.
     Confirmed,
     /// The child exited but files from the dead daemon remain; the caller
@@ -486,7 +486,7 @@ pub async fn stop_owned(
     timeouts: &TransportTimeouts,
     config: &StopConfig,
 ) -> StopOutcome {
-    // It may have stopped on its own just before this call — an expected
+    // It may have stopped on its own just before this call - an expected
     // death with its own reason, not a failure.
     if child.try_wait().is_some() {
         return confirm_files(instance_files, config.cleanup_grace).await;
@@ -501,7 +501,7 @@ pub async fn stop_owned(
         }
     };
     // Re-reap immediately before validating: if the child has already
-    // exited, the shutdown has no addressee — a daemon that took the
+    // exited, the shutdown has no addressee - a daemon that took the
     // instance in the gap would be someone else's, and confirming the
     // files is the whole truth.
     if child.try_wait().is_some() {
@@ -557,7 +557,7 @@ pub async fn stop_owned(
 
 /// The daemon removes its instance files on the way out (server.py
 /// `_cleanup`); cleanup is confirmed, not assumed. The engine cleans the
-/// socket, the pid, and a named Windows instance's port file — the log
+/// socket, the pid, and a named Windows instance's port file - the log
 /// persists by its own design.
 async fn confirm_files(files: &[PathBuf], grace: Duration) -> StopOutcome {
     let deadline = Instant::now() + grace;
@@ -596,7 +596,7 @@ mod tests {
     /// output tails the tests gave it.
     struct FakeChild {
         exit: Option<ExitSummary>,
-        /// How many reaps report "still alive" before the exit appears —
+        /// How many reaps report "still alive" before the exit appears -
         /// the stop path must poll.
         exit_after_polls: u32,
         stdout: String,
@@ -852,7 +852,7 @@ mod tests {
     fn an_idle_timeout_death_is_expected_and_carries_the_invocations_timeout() {
         let exit = ExitSummary {
             code: Some(0),
-            stdout_excerpt: "[Daemon] Idle timeout (1800s) — shutting down".to_owned(),
+            stdout_excerpt: "[Daemon] Idle timeout (1800s) - shutting down".to_owned(),
             stderr_excerpt: String::new(),
         };
         let death = classify_death(exit, Some(1800));
@@ -868,7 +868,7 @@ mod tests {
         let exit = ExitSummary {
             code: Some(0),
             stdout_excerpt:
-                "[Daemon] Idle timeout: 1800s\n[Daemon] Received SIGTERM — shutting down".to_owned(),
+                "[Daemon] Idle timeout: 1800s\n[Daemon] Received SIGTERM - shutting down".to_owned(),
             stderr_excerpt: String::new(),
         };
         let death = classify_death(exit, Some(1800));
@@ -904,7 +904,7 @@ mod tests {
         ])
         .await;
         let mut child = FakeChild {
-            // The daemon exits shortly after taking the shutdown request —
+            // The daemon exits shortly after taking the shutdown request -
             // allow 3 pre-shutdown reaps plus 2 polls in the exit loop.
             exit: Some(ExitSummary {
                 code: Some(0),
@@ -917,7 +917,7 @@ mod tests {
             kill_terminates: true,
             killed: false,
         };
-        // The instance files are already gone — the daemon cleaned up.
+        // The instance files are already gone - the daemon cleaned up.
         let files = vec![PathBuf::from("/definitely/not/a/real/daemon.sock")];
         let outcome = stop_owned(
             &endpoint,
@@ -1251,7 +1251,7 @@ mod tests {
     }
 
     /// Real evidence for the spawner machinery: a real process, real
-    /// pipes, real tails — no engine, no model. The drains may lag the
+    /// pipes, real tails - no engine, no model. The drains may lag the
     /// exit by a scheduling beat, so the tails are polled until they
     /// settle, within a deadline.
     #[cfg(unix)]
@@ -1277,7 +1277,7 @@ mod tests {
     }
 
     /// The tails keep the last few kilobytes of a flood, never the whole
-    /// thing — and they keep the END of it, which is what diagnostics
+    /// thing - and they keep the END of it, which is what diagnostics
     /// need.
     #[cfg(unix)]
     #[tokio::test]
@@ -1368,7 +1368,7 @@ mod tests {
         );
     }
 
-    /// A reader that emits the given chunks, then stays open and silent —
+    /// A reader that emits the given chunks, then stays open and silent -
     /// a live daemon, not one that has exited.
     struct ChunksThenStall {
         chunks: Vec<Vec<u8>>,
@@ -1413,7 +1413,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_incomplete_final_fragment_is_kept_lossily() {
-        // The stream ended mid-character: the fragment is kept lossily —
+        // The stream ended mid-character: the fragment is kept lossily -
         // the last thing the engine said matters more than a lost byte.
         let reader = SplitChunks(vec![b"start ".to_vec(), vec![0xC3]]);
         let tail = spawn_drain(reader);
@@ -1437,7 +1437,7 @@ mod tests {
                 stderr_excerpt: String::new(),
             }),
             // Alive for the reap before the probe; the answer's re-reap
-            // finds it exited — the answerer was never ours.
+            // finds it exited - the answerer was never ours.
             exit_after_polls: 1,
             stdout: String::new(),
             stderr: String::new(),

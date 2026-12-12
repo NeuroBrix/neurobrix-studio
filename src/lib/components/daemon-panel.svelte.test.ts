@@ -192,7 +192,7 @@ test("a crash renders the failure path, its diagnostics, and a restart", async (
   await expect.element(screen.getByText("RuntimeError: CUDA out of memory")).toBeVisible();
   // The restart needs no app restart: the start form is back.
   await expect.element(screen.getByRole("button", { name: "Start daemon" })).toBeVisible();
-  // The retry makes a NEW read — not the mount-time poll.
+  // The retry makes a NEW read - not the mount-time poll.
   const callsBeforeRetry = read.mock.calls.length;
   await screen.getByRole("button", { name: "Check again" }).click();
   expect(read).toHaveBeenCalledTimes(callsBeforeRetry + 1);

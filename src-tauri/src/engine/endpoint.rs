@@ -3,7 +3,7 @@
 //! Studio never recomputes an endpoint: the engine reports where this
 //! instance's daemon listens (`info --json` run with NBX_SOCKET_PATH set),
 //! and Studio dials what the record says. A named Windows instance has no
-//! socket file — the daemon binds a port the OS hands it, records the
+//! socket file - the daemon binds a port the OS hands it, records the
 //! port in `<stem>.port`, and every client of that instance reads it
 //! there (protocol.py `Instance`). Instances never collide, which is why
 //! Studio names its own under its application cache directory instead of
@@ -45,7 +45,7 @@ impl StudioInstance {
     }
 
     /// The engine binds where Studio pointed it, so the directory must
-    /// exist before the daemon starts — the engine only creates its own
+    /// exist before the daemon starts - the engine only creates its own
     /// default daemon directory.
     pub fn ensure_directory(&self) -> std::io::Result<()> {
         let parent = self
@@ -56,7 +56,7 @@ impl StudioInstance {
     }
 
     /// The files this instance's daemon leaves behind: the socket (Unix),
-    /// the pid, and a named Windows instance's port file — mirroring the
+    /// the pid, and a named Windows instance's port file - mirroring the
     /// engine's `Instance.instance_files()` rule, where the stem's
     /// extensions become `.pid` and `.port`. The log persists by the
     /// engine's own design and is not Studio's to clean.
@@ -89,7 +89,7 @@ pub enum EndpointRecord {
     },
 }
 
-/// What Studio actually dials, resolved from the record — nothing else.
+/// What Studio actually dials, resolved from the record - nothing else.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectAddress {
     Unix(PathBuf),
@@ -102,11 +102,11 @@ pub enum ConnectAddress {
 pub enum ResolveError {
     /// Nothing names a port: no daemon ever ran on this instance.
     NoDaemon,
-    /// The port file exists on disk but is currently empty — e.g. created in
+    /// The port file exists on disk but is currently empty - e.g. created in
     /// place by a starting Windows daemon before the port is written.
     /// Transient during startup; reportable if it persists.
     EmptyPortFile(String),
-    /// The port file exists but cannot be read or names no usable port —
+    /// The port file exists but cannot be read or names no usable port -
     /// reported with its cause, never guessed around.
     UnusablePortFile(String),
     /// A TCP endpoint reported a non-loopback address; Studio only dials
@@ -152,7 +152,7 @@ impl EndpointRecord {
                 }
                 // A named Windows instance's port file is authoritative and
                 // live: the daemon writes the port the OS handed it at bind,
-                // and a later daemon binds a different one — the record's
+                // and a later daemon binds a different one - the record's
                 // port is a report of the moment it was read, never an
                 // address to dial later. Where there is no port file (the
                 // default instance's fixed port), the record's port stands.
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn a_missing_port_file_means_no_daemon_not_a_failure() {
         // The engine refuses a named instance without a daemon by name;
-        // Studio reads that the same way — a normal stopped state.
+        // Studio reads that the same way - a normal stopped state.
         let absent = std::env::temp_dir()
             .join("nbx-studio-endpoint-tests")
             .join("never-created.port");
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn a_non_not_found_io_error_surfaces_its_os_cause_instead_of_no_daemon() {
         // Reading a directory as a port file produces a real OS I/O error
-        // (IsADirectory / PermissionDenied) — never mapped to NoDaemon.
+        // (IsADirectory / PermissionDenied) - never mapped to NoDaemon.
         let dir = std::env::temp_dir()
             .join("nbx-studio-endpoint-tests")
             .join(format!("not-a-file-{}.port", std::process::id()));
@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn a_tcp_record_without_a_port_or_a_port_file_names_no_daemon() {
         // The engine never emits this shape; if it ever did, resolving it
-        // to "no daemon" is honest — there is nothing to dial.
+        // to "no daemon" is honest - there is nothing to dial.
         let record: EndpointRecord = serde_json::from_value(json!({
             "kind": "tcp",
             "address": "127.0.0.1",

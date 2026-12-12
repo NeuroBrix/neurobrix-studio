@@ -11,12 +11,12 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::version::{check_supported, VersionCheck};
 
-/// `MAX_MESSAGE_SIZE` from serving/protocol.py — the cap both sides enforce.
+/// `MAX_MESSAGE_SIZE` from serving/protocol.py - the cap both sides enforce.
 pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 const HEADER_SIZE: usize = 4;
 
 /// The protocol version this Studio build speaks. This is Studio's own
-/// declaration of what it understands — refusing anything else is the
+/// declaration of what it understands - refusing anything else is the
 /// point, so an engine protocol bump is a deliberate Studio change.
 pub const SUPPORTED_PROTOCOL_VERSION: u64 = 1;
 
@@ -31,7 +31,7 @@ pub struct TransportTimeouts {
 /// Every transport failure is one of these; none is a crash.
 #[derive(Debug, PartialEq)]
 pub enum TransportError {
-    /// Nothing is listening at the endpoint — normal while a daemon loads.
+    /// Nothing is listening at the endpoint - normal while a daemon loads.
     NotListening,
     Connect(String),
     Io(String),
@@ -63,8 +63,8 @@ where
         return Err(TransportError::MessageTooLarge { declared });
     }
     let mut payload = vec![0u8; declared as usize]; // allocated only after the cap check
-                                                    // EOF after a declared nonzero length is a truncated frame — the
-                                                    // daemon began a reply and did not finish it — never a clean close.
+                                                    // EOF after a declared nonzero length is a truncated frame - the
+                                                    // daemon began a reply and did not finish it - never a clean close.
     read_exact_until(stream, &mut payload, deadline)
         .await
         .map_err(|error| match error {
@@ -172,7 +172,7 @@ pub struct Envelope {
     pub body: EnvelopeBody,
 }
 
-/// The engine's response carries `result` or a plain `error` string — there
+/// The engine's response carries `result` or a plain `error` string - there
 /// are no structured error variants on the wire, so none are invented here.
 #[derive(Debug, PartialEq)]
 pub enum EnvelopeBody {
@@ -186,7 +186,7 @@ pub enum EnvelopeBody {
 /// Every way a response envelope can fail validation; none is a crash.
 #[derive(Debug, PartialEq)]
 pub enum EnvelopeError {
-    /// No `protocol` or `engine` stamp — including a payload that is not
+    /// No `protocol` or `engine` stamp - including a payload that is not
     /// an object at all.
     MissingStamps,
     /// A protocol this Studio build was never written against.
@@ -358,7 +358,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_declared_length_over_the_cap_is_refused_before_the_payload_is_read() {
         // MAX_MESSAGE_SIZE is the engine's own cap (protocol.py). The frame
-        // is refused before its bytes are read — before allocating for them.
+        // is refused before its bytes are read - before allocating for them.
         let (mut reader, mut writer) = tokio::io::duplex(4096);
         writer
             .write_all(&(MAX_MESSAGE_SIZE as u32 + 1).to_be_bytes())
@@ -390,7 +390,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_header_whose_payload_never_arrives_is_truncated_not_closed() {
         // The daemon declared a length, then vanished before a single
-        // payload byte: the reply began, so it is a truncated frame — a
+        // payload byte: the reply began, so it is a truncated frame - a
         // clean close is only an end before the header.
         let (mut reader, mut writer) = tokio::io::duplex(4096);
         writer
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_null_result_is_a_result_not_a_missing_one() {
-        // make_response() with no result emits `"result": null` — present.
+        // make_response() with no result emits `"result": null` - present.
         let envelope = validate_envelope(json!({"protocol": 1, "engine": "0.8.1", "result": null}))
             .expect("a null result is a valid envelope");
         assert_eq!(envelope.body, EnvelopeBody::Result(Value::Null));

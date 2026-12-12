@@ -11,7 +11,7 @@
 
 <!-- Placeholder until the workspace design is defined; the six states must stay distinguishable. -->
 {#if availability.state === "compatible"}
-  <p>NeuroBrix engine ready — version {availability.engine_version}.</p>
+  <p>NeuroBrix engine ready - version {availability.engine_version}.</p>
 {:else if availability.state === "incompatible"}
   <p>
     Engine {availability.engine_version} is outside the tested range ({availability.supported_range}).

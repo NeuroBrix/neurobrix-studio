@@ -43,7 +43,7 @@
             <div class="min-w-0 flex-1">
               <p class="truncate font-medium">{item.title}</p>
               <p class="mt-0.5 text-xs text-muted-foreground">
-                {item.modelSlug || "—"}
+                {item.modelSlug || "-"}
                 · {i18n.familyLabel(item.family)} · {item.messageCount}
                 {i18n.t.history.messagesCount}
               </p>

@@ -6,7 +6,7 @@ import {
   toMutationFailure,
 } from "#lib/services/daemon.js";
 
-/** The lifecycle the UI renders, derived from the manager's status —
+/** The lifecycle the UI renders, derived from the manager's status -
  * never invented. A died daemon is an expected stop (the idle timeout or
  * an external stop) or a failure (a crash); an engine that cannot answer
  * is a failure with its reason. */
@@ -37,7 +37,7 @@ export class DaemonLifecycle {
    * completed is superseded and discarded, so a stale Ready never
    * resurrects the stop control over a confirmed Stopped. */
   #epoch = 0;
-  /** A mutation's failure stays visible across polls — only the user's
+  /** A mutation's failure stays visible across polls - only the user's
    * next action (a retry or a successful mutation) replaces it. */
   #failureIsFromMutation = false;
 
@@ -77,7 +77,7 @@ export class DaemonLifecycle {
     const epoch = this.#epoch;
     try {
       const status = await this.read();
-      // Superseded by a mutation: commit nothing — but fall through to
+      // Superseded by a mutation: commit nothing - but fall through to
       // scheduling, or the loop dies here and the panel freezes.
       if (epoch === this.#epoch && !this.isMutating) {
         this.status = status;
@@ -145,7 +145,7 @@ export class DaemonLifecycle {
     }
   }
 
-  /** Stop the daemon this session owns — the command refuses anything it
+  /** Stop the daemon this session owns - the command refuses anything it
    * does not own, and so does this. */
   async stop(): Promise<void> {
     if (this.#rejectWhenBusy("A daemon stop is already in progress.")) return;
@@ -165,7 +165,7 @@ export class DaemonLifecycle {
 
   /** Reject only what this class can see: a disposed owner, or a
    * submission already in flight. Whether the daemon can be started or
-   * stopped right now is the manager's own state machine — duplicating it
+   * stopped right now is the manager's own state machine - duplicating it
    * here silently disabled the recovery for a wedged start, which the
    * manager allows on purpose. */
   #rejectWhenBusy(message: string): boolean {
@@ -178,8 +178,8 @@ export class DaemonLifecycle {
     return false;
   }
 
-  /** A structured failure's every detail — message, engine version, exit
-   * code, diagnostics, the engine's own stdout/stderr excerpts — or the
+  /** A structured failure's every detail - message, engine version, exit
+   * code, diagnostics, the engine's own stdout/stderr excerpts - or the
    * raw error's text; the engine's diagnostics reach the person reading
    * them, not a summary that drops them. */
   #surface(error: unknown): void {

@@ -45,7 +45,7 @@ describe("daemonStatusSchema", () => {
         expected: true,
         idle_timeout_secs: 1800,
         exit_code: 0,
-        diagnostics: "[Daemon] Idle timeout (1800s) — shutting down",
+        diagnostics: "[Daemon] Idle timeout (1800s) - shutting down",
       },
     ],
     ["died unexpected with only the required fields", { state: "died", expected: false }],

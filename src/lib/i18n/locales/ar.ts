@@ -53,7 +53,7 @@ export const ar: Messages = {
     cutAtContextEnd: "توقفت هذه الإجابة عند نهاية السياق.",
     cutAtLengthLimit: "توقفت هذه الإجابة عند حدها الأقصى للطول.",
     engineNoteLabel: "ملاحظة من المحرك",
-    statelessNotice: "وضع التوليد المباشر — تبقى أوزان النموذج جاهزة في الذاكرة.",
+    statelessNotice: "وضع التوليد المباشر - تبقى أوزان النموذج جاهزة في الذاكرة.",
     mediaPending: "جارٍ توليد الوسائط على جهازك المحلي…",
     codeAgentBanner: "وكيل برمجة يعمل في الخلفية بواسطة nibux (NBX Code).",
     nibuxMissing:
@@ -99,7 +99,7 @@ export const ar: Messages = {
     slowConsentNote:
       "على عتادك الحالي، يستخدم تشغيل هذا النموذج خطة أبطأ وسيطلب موافقتك قبل بدء التوليد.",
     slowPlanNotice:
-      "خطة تنفيذ بطيئة — التشغيل على عتادك الحالي سيكون أبطأ من التشغيل على بطاقة GPU.",
+      "خطة تنفيذ بطيئة - التشغيل على عتادك الحالي سيكون أبطأ من التشغيل على بطاقة GPU.",
     daemonCliNote: "تم حساب الخطة عبر أداة السطر neurobrix plan ({daemon}).",
     planErrors: {
       unavailableFallback: "خطة ما قبل التنزيل غير متاحة حالياً.",
@@ -167,7 +167,7 @@ export const ar: Messages = {
     refresh: "تحديث",
     searchPlaceholder: "تصفية حسب الاسم أو الجهة أو العائلة…",
     totalCount: "إجمالي الكتالوج",
-    hubOffline: "تعذر الوصول إلى مركز NeuroBrix — يتم عرض النماذج المحلية فقط.",
+    hubOffline: "تعذر الوصول إلى مركز NeuroBrix - يتم عرض النماذج المحلية فقط.",
     installedBadge: "محلي",
     hubBadge: "المركز",
     useModel: "تحميل",
@@ -213,7 +213,7 @@ export const ar: Messages = {
     installEngine: "تثبيت المحرك",
     upgradeNow: "تحديث المحرك الآن",
     upToDate: "المحرك محدث إلى آخر إصدار.",
-    upToDateAhead: "المحرك محدث ({installed} — أحدث من الإصدار المنشور {latest}).",
+    upToDateAhead: "المحرك محدث ({installed} - أحدث من الإصدار المنشور {latest}).",
     updateAvailable: "يتوفر إصدار جديد من المحرك:",
     engineFlagsSection: "إعدادات المحرك (neurobrix serve --http)",
     hardwareSection: "العتاد وتوزيع Prism",
@@ -230,7 +230,7 @@ export const ar: Messages = {
     noGpusDetected: "لم يتم الإبلاغ عن بطاقات GPU من neurobrix info --json.",
     servingSection: "محرك التنفيذ وخادم HTTP",
     backendLabel: "وضع التنفيذ",
-    backendAuto: "تلقائي (افتراضي المحرك — Triton)",
+    backendAuto: "تلقائي (افتراضي المحرك - Triton)",
     backendTriton: "Triton مجمّع (--triton)",
     backendTritonSeq: "Triton تسلسلي (--triton-sequential)",
     backendCompiled: "PyTorch مجمّع (--compiled)",
@@ -320,7 +320,7 @@ export const ar: Messages = {
     gateTitle: "تسجيل الدخول إلى NeuroBrix Studio",
     gateSubtitle: "يلزم وجود حساب مجاني على NeuroBrix Hub لاستخدام Studio وتنزيل النماذج المعتمدة.",
     gateProvidersNote:
-      "يفتح المتصفح بأمان (RFC 8252 PKCE) — يدعم Google وGitHub وX والبريد الإلكتروني.",
+      "يفتح المتصفح بأمان (RFC 8252 PKCE) - يدعم Google وGitHub وX والبريد الإلكتروني.",
     waitingForBrowser: "بانتظار إكمال تسجيل الدخول في المتصفح…",
     cancelSignIn: "إلغاء",
     signedInAs: "مسجل الدخول",

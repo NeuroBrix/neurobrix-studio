@@ -77,7 +77,7 @@
         The daemon stopped itself{daemon.status.idle_timeout_secs !== undefined
           ? ` after ${daemon.status.idle_timeout_secs} s idle`
           : ""}
-        — its own expected exit.
+        - its own expected exit.
       </p>
     {:else if daemon.status.state === "stopped" && daemon.status.stale_files}
       <p>

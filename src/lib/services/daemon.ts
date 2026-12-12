@@ -3,7 +3,7 @@ import * as v from "valibot";
 
 /**
  * The serving fields a live daemon reports (engine `get_status` +
- * `daemon_identity`) — exactly as Rust serializes them. In 0.6.x the
+ * `daemon_identity`) - exactly as Rust serializes them. In 0.6.x the
  * daemon's `operations` key in the status result is its LIVE operations,
  * which Studio does not model; it is simply absent from this contract.
  */
@@ -18,7 +18,7 @@ const serving = {
   protocol_version: v.number(),
 } as const;
 
-/** What answers on Studio's engine instance — one explicit state per value. */
+/** What answers on Studio's engine instance - one explicit state per value. */
 export const daemonStatusSchema = v.union([
   v.object({ state: v.literal("stopped"), stale_files: v.boolean() }),
   v.object({ state: v.literal("starting"), model: v.string() }),
@@ -51,7 +51,7 @@ export const daemonStatusSchema = v.union([
 
 export type DaemonStatus = v.InferOutput<typeof daemonStatusSchema>;
 
-/** The structured failures a mutation command can reject with — validated
+/** The structured failures a mutation command can reject with - validated
  * here too, never swallowed, never silently retried. */
 export const daemonMutationFailureSchema = v.union([
   v.object({
@@ -135,7 +135,7 @@ export async function startOwnedDaemon(modelId: string): Promise<DaemonStatus> {
   return parseStatus(response);
 }
 
-/** Stop the daemon this session owns — the command refuses anything it
+/** Stop the daemon this session owns - the command refuses anything it
  * does not own, on the Rust side. */
 export async function stopOwnedDaemon(): Promise<DaemonStatus> {
   if (!isTauri()) {

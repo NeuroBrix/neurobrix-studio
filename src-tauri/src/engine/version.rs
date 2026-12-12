@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
-/// The tested engine range — the single source of truth (README points
+/// The tested engine range - the single source of truth (README points
 /// here); changing it is deliberate, never a drive-by. NeuroBrix Studio
 /// targets the stable 0.8.x engine series (`neurobrix serve --http`,
 /// `neurobrix.info/2`, container v0.2). A PEP 440 specifier set.

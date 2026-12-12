@@ -1,5 +1,5 @@
 //! Short-lived daemon connections: connect, call `status` (the handshake),
-//! close. Connections are per-call, never parked — a read or a stop opens
+//! close. Connections are per-call, never parked - a read or a stop opens
 //! its own, and the daemon (which answers control methods while a
 //! generation runs, since the engine's 0.6.x) is never left holding ours.
 
@@ -16,10 +16,10 @@ use super::version::{check_supported, VersionCheck, VersionError, SUPPORTED_ENGI
 
 /// The `status` result: the identity record merged with serving state
 /// (serving/engine.py `get_status` + `daemon_identity`). In 0.6.x the
-/// `operations` key is replaced by the daemon's LIVE operations — a
-/// list of running work records Studio does not model — so the method
+/// `operations` key is replaced by the daemon's LIVE operations - a
+/// list of running work records Studio does not model - so the method
 /// names the handshake checks come from `info --json`, not from here.
-/// Optional extras (`strategy`, `vram_used_gb`, `context`) are ignored —
+/// Optional extras (`strategy`, `vram_used_gb`, `context`) are ignored -
 /// Studio renders what is reported, nothing invented.
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct StatusRecord {
@@ -42,14 +42,14 @@ pub struct StatusRecord {
 }
 
 /// Every way a daemon call can fail; none is a crash. "Nothing is
-/// listening" is a normal state — while a daemon loads or when none runs —
+/// listening" is a normal state - while a daemon loads or when none runs -
 /// carried inside the transport variant.
 #[derive(Debug, PartialEq)]
 pub enum DaemonCallError {
     Transport(TransportError),
     Envelope(transport::EnvelopeError),
     /// The envelope was valid but the answer does not follow the contract
-    /// this call expects — the status record, its identity, or a required
+    /// this call expects - the status record, its identity, or a required
     /// operation.
     Contract(String),
     /// The daemon answered its own failure; a plain string, carried
@@ -88,7 +88,7 @@ impl From<transport::EnvelopeError> for DaemonCallError {
 
 /// A connection to the daemon's stream. Both socket kinds are Unpin, so
 /// the delegation below needs no pin projection. The Unix variant exists
-/// only where the platform serves Unix sockets — the engine reports a
+/// only where the platform serves Unix sockets - the engine reports a
 /// Unix endpoint only on such platforms, and a Windows build never dials
 /// one (see `connect_unix`).
 pub enum DaemonStream {
@@ -148,8 +148,8 @@ impl tokio::io::AsyncWrite for DaemonStream {
 }
 
 /// Connect with a bounded timeout. A refusal or a missing socket is
-/// "nothing is listening" — the normal state while a daemon loads or when
-/// none is running — and never a loud failure.
+/// "nothing is listening" - the normal state while a daemon loads or when
+/// none is running - and never a loud failure.
 pub async fn connect(
     address: &ConnectAddress,
     timeouts: &TransportTimeouts,
@@ -161,8 +161,8 @@ pub async fn connect(
 }
 
 /// The Unix connect path, where the platform serves Unix sockets. A
-/// Windows build never dials a Unix endpoint — the engine reports one
-/// only where it serves one — and refusing by name is never a guess.
+/// Windows build never dials a Unix endpoint - the engine reports one
+/// only where it serves one - and refusing by name is never a guess.
 #[cfg(unix)]
 async fn connect_unix(
     path: &Path,
@@ -217,7 +217,7 @@ async fn connect_tcp(
 
 /// One request on one connection: write the request frame stamped with
 /// the protocol this client speaks (wire-protocol.md §3), read the
-/// response frame, validate the envelope's stamps — every time. The
+/// response frame, validate the envelope's stamps - every time. The
 /// response may carry an `op_id` on a work method; Stage 2 calls no
 /// work method, and the extra key is simply not one Studio reads.
 async fn call(
@@ -237,7 +237,7 @@ async fn call(
 }
 
 /// The handshake: connect, call `status`, and validate the identity record
-/// — protocol, engine version, endpoint shape, required operations —
+/// - protocol, engine version, endpoint shape, required operations -
 /// BEFORE any other operation. One short-lived connection per call.
 pub async fn connect_and_read_status(
     address: &ConnectAddress,
@@ -269,7 +269,7 @@ pub async fn connect_and_read_status(
 /// short-lived connection. Sent only to a daemon that passed the status
 /// handshake (the lifecycle enforces that), and the stamps are still
 /// re-checked on this envelope. Confirmation is process exit and
-/// instance-file cleanup — never this response alone.
+/// instance-file cleanup - never this response alone.
 pub async fn request_shutdown(
     address: &ConnectAddress,
     timeouts: &TransportTimeouts,
@@ -287,7 +287,7 @@ pub async fn request_shutdown(
 /// `StatusRecord`; the protocol version and its served range and the
 /// engine version are checked here. The method names the handshake
 /// requires (`status`, `shutdown`) are checked on the info record they
-/// come from in 0.6.x — status carries the live operations instead.
+/// come from in 0.6.x - status carries the live operations instead.
 fn validate_identity(record: &StatusRecord) -> Result<(), DaemonCallError> {
     if record.protocol != transport::SUPPORTED_PROTOCOL_VERSION {
         return Err(DaemonCallError::Contract(format!(
@@ -444,7 +444,7 @@ mod tests {
         let mut body = status_body();
         body["engine"] = json!("0.9.0");
         // The envelope stamp stays inside the range; the record is what
-        // disagrees — the record itself is validated, not just the envelope.
+        // disagrees - the record itself is validated, not just the envelope.
         let (endpoint, _) = fake_daemon(envelope_with(body)).await;
         match connect_and_read_status(&dialable(&endpoint), &test_timeouts()).await {
             Err(DaemonCallError::Contract(reason)) => {
@@ -521,7 +521,7 @@ mod tests {
         );
     }
 
-    /// The Unix connect path, exercised where the transport is Unix —
+    /// The Unix connect path, exercised where the transport is Unix -
     /// macOS and Linux. Windows runs the TCP path (the engine's transport
     /// there is loopback TCP); this test never claims Windows behavior.
     #[cfg(unix)]

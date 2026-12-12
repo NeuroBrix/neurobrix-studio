@@ -666,7 +666,7 @@ impl ImportManager {
                 let detail = if stderr_tail.is_empty() {
                     String::new()
                 } else {
-                    format!(" — {}", stderr_tail.join(" | "))
+                    format!(" - {}", stderr_tail.join(" | "))
                 };
                 let reason = format!(
                     "Model import failed (exit code: {}){detail}",

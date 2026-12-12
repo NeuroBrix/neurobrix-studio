@@ -1,6 +1,6 @@
 //! Test-only fixtures shared by the engine's test modules. Compiled out of
 //! normal builds. Fakes are allowed in tests, never as fabricated product
-//! behavior (CONVENTIONS.md) — these stand in for a real daemon on real
+//! behavior (CONVENTIONS.md) - these stand in for a real daemon on real
 //! sockets, so what they exercise is the real transport and framing.
 
 use std::sync::{Arc, Mutex};
@@ -25,8 +25,8 @@ pub(crate) fn test_timeouts() -> transport::TransportTimeouts {
 
 /// The status body the engine's `get_status` + `daemon_identity` produce
 /// (the verified 0.6.2 record; paths redacted). The `operations` key the
-/// daemon sends is its LIVE operations — a list of running work records
-/// Studio does not model — so it stays out of this fixture's identity
+/// daemon sends is its LIVE operations - a list of running work records
+/// Studio does not model - so it stays out of this fixture's identity
 /// fields the same way it stays out of `StatusRecord`.
 pub(crate) fn status_body() -> Value {
     json!({
@@ -119,7 +119,7 @@ pub(crate) fn dialable(record: &EndpointRecord) -> ConnectAddress {
 }
 
 /// An endpoint where nothing listens: a port bound then released. Reads
-/// against it fail as "not listening" — the normal stopped state.
+/// against it fail as "not listening" - the normal stopped state.
 pub(crate) async fn dead_endpoint() -> EndpointRecord {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await

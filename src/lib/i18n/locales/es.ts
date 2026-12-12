@@ -55,7 +55,7 @@ export const es: Messages = {
     cutAtContextEnd: "Esta respuesta se detuvo al final del contexto.",
     cutAtLengthLimit: "Esta respuesta se detuvo en su límite de longitud.",
     engineNoteLabel: "Una nota del motor",
-    statelessNotice: "Modo de generación sin contexto — los pesos permanecen calientes en memoria.",
+    statelessNotice: "Modo de generación sin contexto - los pesos permanecen calientes en memoria.",
     mediaPending: "Generando contenido multimedia en tu hardware local…",
     codeAgentBanner: "Agente de código en segundo plano impulsado por nibux (NBX Code).",
     nibuxMissing:
@@ -101,7 +101,7 @@ export const es: Messages = {
     slowConsentNote:
       "En tu hardware actual, ejecutar este modelo usa un plan más lento y pedirá tu confirmación antes de iniciar la generación.",
     slowPlanNotice:
-      "Plan de ejecución lento — ejecutarse en tu hardware actual será más lento que en GPU.",
+      "Plan de ejecución lento - ejecutarse en tu hardware actual será más lento que en GPU.",
     daemonCliNote: "Plan calculado mediante la CLI neurobrix plan ({daemon}).",
     planErrors: {
       unavailableFallback: "El plan previo a la descarga no está disponible actualmente.",
@@ -172,7 +172,7 @@ export const es: Messages = {
     refresh: "Actualizar",
     searchPlaceholder: "Filtrar por nombre, organización o familia…",
     totalCount: "Total del catálogo",
-    hubOffline: "No se puede conectar con NeuroBrix Hub — mostrando solo modelos locales.",
+    hubOffline: "No se puede conectar con NeuroBrix Hub - mostrando solo modelos locales.",
     installedBadge: "Local",
     hubBadge: "Hub",
     useModel: "Cargar",
@@ -219,7 +219,7 @@ export const es: Messages = {
     upgradeNow: "Actualizar motor ahora",
     upToDate: "El motor está actualizado.",
     upToDateAhead:
-      "El motor está actualizado ({installed} — más reciente que la versión publicada {latest}).",
+      "El motor está actualizado ({installed} - más reciente que la versión publicada {latest}).",
     updateAvailable: "Nueva versión del motor disponible:",
     engineFlagsSection: "Configuración del motor (neurobrix serve --http)",
     hardwareSection: "Hardware y Ubicación Prism",
@@ -237,7 +237,7 @@ export const es: Messages = {
     noGpusDetected: "No se reportaron GPU desde neurobrix info --json.",
     servingSection: "Motor de ejecución y Servidor HTTP",
     backendLabel: "Modo de ejecución",
-    backendAuto: "Auto (predeterminado — Triton)",
+    backendAuto: "Auto (predeterminado - Triton)",
     backendTriton: "Triton compilado (--triton)",
     backendTritonSeq: "Triton secuencial (--triton-sequential)",
     backendCompiled: "PyTorch compilado (--compiled)",
@@ -331,7 +331,7 @@ export const es: Messages = {
     gateSubtitle:
       "Se requiere una cuenta gratuita de NeuroBrix Hub para usar Studio y descargar modelos certificados.",
     gateProvidersNote:
-      "Abre tu navegador de forma segura (RFC 8252 PKCE) — compatible con Google, GitHub, X y correo.",
+      "Abre tu navegador de forma segura (RFC 8252 PKCE) - compatible con Google, GitHub, X y correo.",
     waitingForBrowser: "Esperando inicio de sesión en tu navegador…",
     cancelSignIn: "Cancelar",
     signedInAs: "Conectado",
