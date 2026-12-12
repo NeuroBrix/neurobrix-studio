@@ -20,6 +20,7 @@
     dropOriginalWeights: boolean;
     quantSupported: boolean;
     dropFlagSupported: boolean;
+    supportedModes?: readonly string[];
     onSelectWeightQuant: (mode: WeightQuantMode) => void;
     onToggleDropOriginalWeights: (value: boolean) => void;
   }
@@ -29,6 +30,7 @@
     dropOriginalWeights,
     quantSupported,
     dropFlagSupported,
+    supportedModes = WEIGHT_QUANT_MODES,
     onSelectWeightQuant,
     onToggleDropOriginalWeights,
   }: Props = $props();
@@ -108,8 +110,14 @@
     void refreshCache(slug);
   });
 
+  function isModeSupported(mode: WeightQuantMode): boolean {
+    if (!quantSupported) return false;
+    if (mode === "none") return true;
+    return supportedModes.includes(mode);
+  }
+
   function handleModeClick(mode: WeightQuantMode): void {
-    if (!quantSupported) return;
+    if (!isModeSupported(mode)) return;
     if (isQuantModeLocked(mode, cacheStatus)) {
       lockedAttemptMode = mode;
       return;
@@ -120,7 +128,7 @@
   }
 
   function handleModeHover(mode: WeightQuantMode): void {
-    if (isQuantModeLocked(mode, cacheStatus)) {
+    if (isModeSupported(mode) && isQuantModeLocked(mode, cacheStatus)) {
       lockedAttemptMode = mode;
     }
   }
@@ -154,7 +162,7 @@
   const showLockedBanner = $derived(
     Boolean(
       cacheStatus &&
-        !cacheStatus.hasOriginalWeights &&
+        cacheStatus.cacheStatus === "originals_dropped" &&
         (lockedAttemptMode !== null || isQuantModeLocked(weightQuant, cacheStatus)),
     ),
   );
@@ -204,18 +212,19 @@
   >
     {#each WEIGHT_QUANT_MODES as mode (mode)}
       {@const locked = isQuantModeLocked(mode, cacheStatus)}
+      {@const modeSupported = isModeSupported(mode)}
       {@const selected = weightQuant === mode}
       <button
         type="button"
         aria-pressed={selected}
-        aria-disabled={locked || !quantSupported}
+        aria-disabled={locked || !modeSupported}
         data-testid="weight-quant-option-{mode}"
         onclick={() => handleModeClick(mode)}
         onmouseenter={() => handleModeHover(mode)}
         onfocus={() => handleModeHover(mode)}
         class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors {selected
           ? 'border-primary bg-primary/10 font-medium text-foreground'
-          : locked || !quantSupported
+          : locked || !modeSupported
             ? 'cursor-not-allowed border-dashed bg-muted/40 text-muted-foreground opacity-65'
             : 'bg-background hover:bg-accent'}"
       >
@@ -240,12 +249,16 @@
     >
       <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5">
         <HardDrive class="size-3" />
-        {#if cacheStatus.hasOriginalWeights}
+        {#if cacheStatus.cacheStatus === "ready"}
           {fill(i18n.t.settings.quantCacheOriginalsPresent, {
             size: formatBytes(cacheStatus.originalBytes),
           })}
-        {:else}
+        {:else if cacheStatus.cacheStatus === "originals_dropped"}
           {i18n.t.settings.quantCacheOriginalsMissing}
+        {:else if cacheStatus.cacheStatus === "not_installed"}
+          {i18n.t.settings.quantCacheNotInstalled}
+        {:else}
+          {i18n.t.settings.quantCacheUnknown}
         {/if}
       </span>
 

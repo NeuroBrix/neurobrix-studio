@@ -264,10 +264,12 @@ export const es: Messages = {
     dropOriginalWeightsLabel:
       "Eliminar los pesos originales de la caché en disco tras la cuantización",
     dropOriginalWeightsHelp:
-      "Libera espacio en disco local eliminando los pesos de precisión original después de escribir la caché cuantizada. La RAM y la VRAM siempre se liberan automáticamente tras la cuantización.",
+      "Elimina los pesos originales del modelo de la caché en disco local después de escribir la caché cuantizada.",
     quantCacheModelLabel: "Caché en disco del modelo",
     quantCacheOriginalsPresent: "Pesos originales en disco ({size})",
     quantCacheOriginalsMissing: "Pesos originales eliminados del disco",
+    quantCacheNotInstalled: "Modelo no instalado en la caché en disco local",
+    quantCacheUnknown: "Estado de caché en disco no disponible",
     quantCacheVariantEntry: "{mode} en caché ({size})",
     quantCacheClearVariant: "Limpiar caché cuantizada",
     quantCacheLockedBanner:

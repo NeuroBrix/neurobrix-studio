@@ -25,13 +25,14 @@ describe("quant-cache state machine", () => {
     native.isTauri = true;
   });
 
-  test("unlocks all modes when cache is null or original weights are on disk", () => {
+  test("unlocks all modes when cache is null, ready, unknown, or not_installed", () => {
     expect(isQuantModeLocked("none", null)).toBe(false);
     expect(isQuantModeLocked("int8", null)).toBe(false);
     expect(isQuantModeLocked("int4", null)).toBe(false);
 
     const withOriginals: ModelQuantCacheStatus = {
       modelSlug: "Qwen/Qwen3-8B",
+      cacheStatus: "ready",
       hasOriginalWeights: true,
       originalBytes: 14_000_000_000,
       cachedQuantModes: ["int8"],
@@ -40,11 +41,26 @@ describe("quant-cache state machine", () => {
     expect(isQuantModeLocked("none", withOriginals)).toBe(false);
     expect(isQuantModeLocked("int8", withOriginals)).toBe(false);
     expect(isQuantModeLocked("int4", withOriginals)).toBe(false);
+
+    for (const cacheStatus of ["unknown", "not_installed"] as const) {
+      const nonDropped: ModelQuantCacheStatus = {
+        modelSlug: "Qwen/Qwen3-8B",
+        cacheStatus,
+        hasOriginalWeights: false,
+        originalBytes: 0,
+        cachedQuantModes: [],
+        variantBytes: {},
+      };
+      expect(isQuantModeLocked("none", nonDropped)).toBe(false);
+      expect(isQuantModeLocked("int8", nonDropped)).toBe(false);
+      expect(isQuantModeLocked("int4", nonDropped)).toBe(false);
+    }
   });
 
-  test("locks Original (none) and uncached modes when originals are dropped from disk", () => {
+  test("locks Original (none) and uncached modes only when cacheStatus is originals_dropped", () => {
     const droppedOriginals: ModelQuantCacheStatus = {
       modelSlug: "Qwen/Qwen3-8B",
+      cacheStatus: "originals_dropped",
       hasOriginalWeights: false,
       originalBytes: 0,
       cachedQuantModes: ["int8"],
@@ -59,6 +75,7 @@ describe("quant-cache state machine", () => {
   test("identifies superseded cached quant modes for purge prompt when switching M1 -> M2", () => {
     const withOriginalsAndInt8: ModelQuantCacheStatus = {
       modelSlug: "Qwen/Qwen3-8B",
+      cacheStatus: "ready",
       hasOriginalWeights: true,
       originalBytes: 14_000_000_000,
       cachedQuantModes: ["int8"],
@@ -70,6 +87,7 @@ describe("quant-cache state machine", () => {
 
     const dropped: ModelQuantCacheStatus = {
       ...withOriginalsAndInt8,
+      cacheStatus: "originals_dropped",
       hasOriginalWeights: false,
       originalBytes: 0,
     };
@@ -79,6 +97,7 @@ describe("quant-cache state machine", () => {
   test("inspectModelQuantCache and purgeModelQuantCache validate IPC payloads", async () => {
     const status: ModelQuantCacheStatus = {
       modelSlug: "Qwen/Qwen3-8B",
+      cacheStatus: "ready",
       hasOriginalWeights: true,
       originalBytes: 4096,
       cachedQuantModes: ["int8"],

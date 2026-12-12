@@ -255,10 +255,12 @@ export const ar: Messages = {
     weightQuantInt4: "INT4 (--quantize-weights int4)",
     dropOriginalWeightsLabel: "إزالة الأوزان الأصلية من ذاكرة القرص المؤقتة بعد التكميم",
     dropOriginalWeightsHelp:
-      "يحرر مساحة القرص المحلية بإزالة أوزان الدقة الأصلية بعد كتابة الذاكرة المكممة. يتم تحرير RAM وVRAM تلقائياً دائماً بعد التكميم.",
+      "يحذف أوزان النموذج الأصلية من ذاكرة القرص المؤقتة المحلية بعد كتابة الذاكرة المكممة.",
     quantCacheModelLabel: "ذاكرة القرص المؤقتة للنموذج",
     quantCacheOriginalsPresent: "الأوزان الأصلية على القرص ({size})",
     quantCacheOriginalsMissing: "تمت إزالة الأوزان الأصلية من القرص",
+    quantCacheNotInstalled: "النموذج غير مثبت في ذاكرة القرص المؤقتة المحلية",
+    quantCacheUnknown: "حالة ذاكرة القرص المؤقتة غير متاحة",
     quantCacheVariantEntry: "{mode} مخزن مؤقتاً ({size})",
     quantCacheClearVariant: "مسح الذاكرة المكممة",
     quantCacheLockedBanner:

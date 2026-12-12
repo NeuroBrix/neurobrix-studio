@@ -60,6 +60,7 @@ async fn engine_discovery(app: AppHandle) -> EngineAvailability {
 #[serde(rename_all = "camelCase")]
 struct ServeFlagsOutcome {
     flags: Vec<String>,
+    weight_quant_modes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -74,17 +75,23 @@ async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
         ) else {
             return ServeFlagsOutcome {
                 flags: Vec::new(),
+                weight_quant_modes: Vec::new(),
                 error: Some("The neurobrix executable was not found.".into()),
             };
         };
-        match engine::serve::probe_serve_help_flags(&exe) {
-            Ok(set) => {
-                let mut flags: Vec<String> = set.into_iter().collect();
+        match engine::serve::probe_serve_help_capabilities(&exe) {
+            Ok(caps) => {
+                let mut flags: Vec<String> = caps.flags.into_iter().collect();
                 flags.sort();
-                ServeFlagsOutcome { flags, error: None }
+                ServeFlagsOutcome {
+                    flags,
+                    weight_quant_modes: caps.weight_quant_modes,
+                    error: None,
+                }
             }
             Err(err) => ServeFlagsOutcome {
                 flags: Vec::new(),
+                weight_quant_modes: Vec::new(),
                 error: Some(err),
             },
         }
@@ -94,6 +101,7 @@ async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
         Ok(outcome) => outcome,
         Err(err) => ServeFlagsOutcome {
             flags: Vec::new(),
+            weight_quant_modes: Vec::new(),
             error: Some(format!("Serve capability probe did not complete: {err}")),
         },
     }

@@ -604,13 +604,14 @@ export async function stopServe(port: number): Promise<ServeStatus> {
 
 export const serveFlagsOutcomeSchema = v.object({
   flags: v.array(v.string()),
+  weightQuantModes: v.optional(v.array(v.string()), []),
   error: v.optional(v.nullable(v.string())),
 });
 
 export type ServeFlagsOutcome = v.InferOutput<typeof serveFlagsOutcomeSchema>;
 
 export async function getEngineServeFlags(): Promise<ServeFlagsOutcome> {
-  if (!isTauri()) return { flags: [], error: null };
+  if (!isTauri()) return { flags: [], weightQuantModes: [], error: null };
   const raw = await invoke<unknown>("engine_serve_flags");
   return parseReply(serveFlagsOutcomeSchema, "serve flags", raw);
 }

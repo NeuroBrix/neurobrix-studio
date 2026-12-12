@@ -261,10 +261,12 @@ export const en: Messages = {
     weightQuantInt4: "INT4 (--quantize-weights int4)",
     dropOriginalWeightsLabel: "Remove original weights from disk cache after quantization",
     dropOriginalWeightsHelp:
-      "Frees local disk space by removing the original precision weights after the quantized cache is written. RAM and VRAM are always released automatically after quantization.",
+      "Deletes the original model weights from your local disk cache after the quantized cache is written.",
     quantCacheModelLabel: "Disk cache for model",
     quantCacheOriginalsPresent: "Original weights on disk ({size})",
     quantCacheOriginalsMissing: "Original weights removed from disk",
+    quantCacheNotInstalled: "Model not installed in local disk cache",
+    quantCacheUnknown: "Disk cache status unavailable",
     quantCacheVariantEntry: "{mode} cached ({size})",
     quantCacheClearVariant: "Clear quantized cache",
     quantCacheLockedBanner:

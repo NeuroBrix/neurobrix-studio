@@ -46,6 +46,7 @@ afterEach(() => {
 test("clarifies --drop-original-weights as disk cache only and locks uncached modes when originals are dropped", async () => {
   const droppedStatus: ModelQuantCacheStatus = {
     modelSlug: SAMPLE_MODEL.slug,
+    cacheStatus: "originals_dropped",
     hasOriginalWeights: false,
     originalBytes: 0,
     cachedQuantModes: ["int8"],
@@ -75,7 +76,11 @@ test("clarifies --drop-original-weights as disk cache only and locks uncached mo
     .element(screen.getByText(/Remove original weights from disk cache after quantization/))
     .toBeVisible();
   await expect
-    .element(screen.getByText(/RAM and VRAM are always released automatically after quantization/))
+    .element(
+      screen.getByText(
+        /Deletes the original model weights from your local disk cache after the quantized cache is written/,
+      ),
+    )
     .toBeVisible();
 
   const noneBtn = screen.getByTestId("weight-quant-option-none");
@@ -108,6 +113,7 @@ test("clarifies --drop-original-weights as disk cache only and locks uncached mo
 test("offers purge prompt when originals are on disk and switching int8 -> int4, and supports per-variant clear", async () => {
   const withOriginals: ModelQuantCacheStatus = {
     modelSlug: SAMPLE_MODEL.slug,
+    cacheStatus: "ready",
     hasOriginalWeights: true,
     originalBytes: 14_800_000_000,
     cachedQuantModes: ["int8"],
@@ -147,4 +153,45 @@ test("offers purge prompt when originals are on disk and switching int8 -> int4,
 
   await expect.element(screen.getByText(/Purged int8 quantized cache/)).toBeVisible();
   expect(purged).toBe(true);
+});
+
+test("does not false-lock Original (none) when cacheStatus is unknown or not_installed, and gates unsupported int4", async () => {
+  const unknownStatus: ModelQuantCacheStatus = {
+    modelSlug: SAMPLE_MODEL.slug,
+    cacheStatus: "unknown",
+    hasOriginalWeights: false,
+    originalBytes: 0,
+    cachedQuantModes: [],
+    variantBytes: {},
+  };
+  mockIPC((cmd) => {
+    if (cmd === "inspect_model_quant_cache") return unknownStatus;
+    throw new Error(`Unexpected command: ${cmd}`);
+  });
+
+  const onSelectWeightQuant = vi.fn();
+  const screen = await render(SettingsQuantCache, {
+    weightQuant: "none",
+    dropOriginalWeights: false,
+    quantSupported: true,
+    dropFlagSupported: true,
+    supportedModes: ["none", "int8"],
+    onSelectWeightQuant,
+    onToggleDropOriginalWeights: vi.fn(),
+  });
+
+  await expect
+    .element(screen.getByTestId("weight-quant-option-none"))
+    .toHaveAttribute("aria-disabled", "false");
+  await expect
+    .element(screen.getByTestId("weight-quant-option-int8"))
+    .toHaveAttribute("aria-disabled", "false");
+  await expect
+    .element(screen.getByTestId("weight-quant-option-int4"))
+    .toHaveAttribute("aria-disabled", "true");
+  await expect.element(screen.getByText(/Disk cache status unavailable/)).toBeVisible();
+  expect(screen.getByTestId("quant-originals-locked-banner").query()).toBeNull();
+
+  (screen.getByTestId("weight-quant-option-int4").element() as HTMLButtonElement).click();
+  expect(onSelectWeightQuant).not.toHaveBeenCalled();
 });

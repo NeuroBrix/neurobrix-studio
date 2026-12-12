@@ -36,6 +36,7 @@
   let savedNotice = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
   let supportedServeFlags = $state.raw<Set<string>>(new Set());
+  let supportedWeightQuantModes = $state.raw<string[]>([]);
   let serveFlagsError = $state<string | null>(null);
   let serveFlagsSeq = 0;
 
@@ -43,16 +44,30 @@
     return supportedServeFlags.has(flag);
   }
 
+  const effectiveWeightQuantModes = $derived.by<string[]>(() => {
+    if (!isFlagSupported("--quantize-weights")) {
+      return [];
+    }
+    const base =
+      supportedWeightQuantModes.length > 0 ? supportedWeightQuantModes : ["none", "int8"];
+    if (draft.backend === "compiled" || draft.backend === "sequential") {
+      return base.filter((m) => m !== "int4" && m !== "int4_hadamard");
+    }
+    return base;
+  });
+
   async function refreshServeFlags(): Promise<void> {
     const seq = ++serveFlagsSeq;
     try {
       const outcome = await getEngineServeFlags();
       if (seq !== serveFlagsSeq) return;
       supportedServeFlags = new Set(outcome.flags);
+      supportedWeightQuantModes = outcome.weightQuantModes ?? [];
       serveFlagsError = outcome.error ?? null;
     } catch (err) {
       if (seq !== serveFlagsSeq) return;
       supportedServeFlags = new Set();
+      supportedWeightQuantModes = [];
       serveFlagsError = err instanceof Error ? err.message : String(err);
     }
   }
@@ -666,6 +681,7 @@
           dropOriginalWeights={draft.dropOriginalWeights}
           quantSupported={isFlagSupported("--quantize-weights")}
           dropFlagSupported={isFlagSupported("--drop-original-weights")}
+          supportedModes={effectiveWeightQuantModes}
           onSelectWeightQuant={(mode) => {
             draft = { ...draft, weightQuant: mode };
           }}

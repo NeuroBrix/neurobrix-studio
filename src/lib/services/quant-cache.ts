@@ -5,8 +5,18 @@ export type WeightQuantMode = "none" | "int8" | "int4";
 
 export const WEIGHT_QUANT_MODES: readonly WeightQuantMode[] = ["none", "int8", "int4"];
 
+export const quantCacheStateSchema = v.picklist([
+  "unknown",
+  "not_installed",
+  "ready",
+  "originals_dropped",
+]);
+
+export type QuantCacheState = v.InferOutput<typeof quantCacheStateSchema>;
+
 export const modelQuantCacheStatusSchema = v.object({
   modelSlug: v.string(),
+  cacheStatus: quantCacheStateSchema,
   hasOriginalWeights: v.boolean(),
   originalBytes: v.number(),
   cachedQuantModes: v.array(v.string()),
@@ -31,7 +41,7 @@ export function isQuantModeLocked(
   mode: WeightQuantMode,
   cache: ModelQuantCacheStatus | null,
 ): boolean {
-  if (!cache || cache.hasOriginalWeights) {
+  if (!cache || cache.cacheStatus !== "originals_dropped") {
     return false;
   }
   if (mode === "none") {
@@ -41,14 +51,20 @@ export function isQuantModeLocked(
 }
 
 /**
- * When original weights are still on disk and the user selects a quantized target mode `M2`,
- * return any previously cached quantized modes `M1 != M2` that can be purged to reclaim disk space.
+ * When original weights are still on disk (`cacheStatus === "ready"`) and the user selects a
+ * quantized target mode `M2`, return any previously cached quantized modes `M1 != M2` that can
+ * be purged to reclaim disk space.
  */
 export function getOtherCachedQuantModes(
   targetMode: WeightQuantMode,
   cache: ModelQuantCacheStatus | null,
 ): string[] {
-  if (!cache?.hasOriginalWeights || targetMode === "none") {
+  if (
+    !cache ||
+    cache.cacheStatus !== "ready" ||
+    !cache.hasOriginalWeights ||
+    targetMode === "none"
+  ) {
     return [];
   }
   return cache.cachedQuantModes.filter((m) => m !== targetMode);
@@ -78,7 +94,8 @@ export async function inspectModelQuantCache(modelSlug: string): Promise<ModelQu
   if (!isTauri()) {
     return {
       modelSlug,
-      hasOriginalWeights: true,
+      cacheStatus: "unknown",
+      hasOriginalWeights: false,
       originalBytes: 0,
       cachedQuantModes: [],
       variantBytes: {},
@@ -97,7 +114,8 @@ export async function purgeModelQuantCache(
       freedBytes: 0,
       status: {
         modelSlug,
-        hasOriginalWeights: true,
+        cacheStatus: "unknown",
+        hasOriginalWeights: false,
         originalBytes: 0,
         cachedQuantModes: [],
         variantBytes: {},

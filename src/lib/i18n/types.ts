@@ -267,6 +267,8 @@ export interface Messages {
     quantCacheModelLabel: string;
     quantCacheOriginalsPresent: string;
     quantCacheOriginalsMissing: string;
+    quantCacheNotInstalled: string;
+    quantCacheUnknown: string;
     quantCacheVariantEntry: string;
     quantCacheClearVariant: string;
     quantCacheLockedBanner: string;

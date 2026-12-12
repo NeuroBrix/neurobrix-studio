@@ -5,8 +5,8 @@
 <h1 align="center">NeuroBrix Studio</h1>
 
 <p align="center">
-  <strong>Part of the NeuroBrix AI ecosystem — the official desktop application for the NeuroBrix inference engine.</strong><br/>
-  Run local AI models across Chat, Code, Vision, Image, Video, and Audio — on macOS, Linux, and Windows.
+  <strong>Part of the NeuroBrix AI ecosystem - the official desktop application for the NeuroBrix inference engine.</strong><br/>
+  Run local AI models across Chat, Code, Vision, Image, Video, and Audio - on macOS, Linux, and Windows.
 </p>
 
 <p align="center">
@@ -29,18 +29,18 @@
 
 ## Highlights (`v0.1.3`)
 
-- **Cross-platform native installers** — built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe` for x86_64 and arm64), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
-- **NeuroBrix Hub sign-in** — secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
-- **Local `neurobrix serve --http` lifecycle** — Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
-- **Multi-family AI workspace** — cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
+- **Cross-platform native installers** - built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe` for x86_64 and arm64), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
+- **NeuroBrix Hub sign-in** - secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
+- **Local `neurobrix serve --http` lifecycle** - Studio manages a local loopback `neurobrix serve --http` daemon for the selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
+- **Multi-family AI workspace** - cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog (with explicit download confirmation and live import progress):
   - **Chat** (LLM, Reasoning, Vision/Multimodal, Audio-LLM) with streaming responses and collapsible reasoning blocks.
   - **Code** tab integrating the local `nibux` coding agent with live streaming output and shared project memory (`nibux.md`).
   - **Image, Video, Speech (TTS), Transcription (STT), and Upscaler** families with adaptive workspace views and asset download.
-- **Model control** — **Load** and **Unload** beside the model selector with the model's state; a message loads its model in the conversation, and a model download can be stopped and later continued where it stopped.
-- **Models kept current** — a model in an older container format is offered **Update this model**, and one newer than the engine runs is offered the engine update.
-- **Settings > Storage** — the space taken by downloaded `.nbx` archives and by installed models, **Clear store** and **Clear cache** with a confirmation, and the **Keep downloaded model archives (.nbx)** setting.
-- **NBX Code installed from Studio** — one click in the Code panel installs or updates NBX Code in an environment of its own.
-- **Multilingual interface (i18n)** — **English (`en`)**, **French (`fr`)**, **Arabic (`ar` with automatic RTL layout)**, and **Spanish (`es`)**.
+- **Model control** - **Load** and **Unload** beside the model selector with the model's state; a message loads its model in the conversation, and a model download can be stopped and later continued where it stopped.
+- **Models kept current** - a model in an older container format is offered **Update this model**, and one newer than the engine runs is offered the engine update.
+- **Settings > Storage** - the space taken by downloaded `.nbx` archives and by installed models, **Clear store** and **Clear cache** with a confirmation, and the **Keep downloaded model archives (.nbx)** setting.
+- **NBX Code installed from Studio** - one click in the Code panel installs or updates NBX Code in an environment of its own.
+- **Multilingual interface (i18n)** - **English (`en`)**, **French (`fr`)**, **Arabic (`ar` with automatic RTL layout)**, and **Spanish (`es`)**.
 
 ## Installation
 
@@ -49,14 +49,14 @@ Download the installer for your platform from the [Releases](https://github.com/
 | Platform | Installer Formats |
 | --- | --- |
 | **Windows** | NSIS `.exe` for `x86_64` and `arm64`, installed per user by design (no administrator prompt) |
-| **Linux** | `.deb`, `.AppImage`, `.rpm` — glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+) |
+| **Linux** | `.deb`, `.AppImage`, `.rpm` - glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+) |
 | **macOS** | `.dmg` |
 
 ### Code signing and verification
 
 Always verify downloaded installers against `SHA256SUMS.txt` before installing:
 
-- **Windows (direct download — SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. From the download folder (or using the full installer path), verify the `x64` or `arm64` installer against its matching entry in `SHA256SUMS.txt` (`Get-FileHash .\<installer>.exe -Algorithm SHA256`, case-insensitive) and do not install it if the hashes differ; when Windows Defender SmartScreen prompts on the verified installer, click **More info** → **Run anyway**.
+- **Windows (direct download - SmartScreen):** The direct-download NSIS `.exe` installs per user by design (`installMode: currentUser`, no administrator prompt) and is not code-signed. From the download folder (or using the full installer path), verify the `x64` or `arm64` installer against its matching entry in `SHA256SUMS.txt` (`Get-FileHash .\<installer>.exe -Algorithm SHA256`, case-insensitive) and do not install it if the hashes differ; when Windows Defender SmartScreen prompts on the verified installer, click **More info** → **Run anyway**.
 - **Linux:** `.deb`, `.AppImage`, and `.rpm` packages are attached to [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases) with checksums in `SHA256SUMS.txt`. The packages declare their glibc 2.35 floor. Continuous integration builds the `.deb` on Ubuntu 22.04, checks the glibc symbols it needs, and installs and starts it on clean Ubuntu 22.04 and Debian 12 images; release builds run the same glibc check.
 - **macOS (Gatekeeper):** The `.dmg` and the app are signed with a Developer ID, notarized and stapled; check the downloaded disk image with `spctl -a -t open --context context:primary-signature -v NeuroBrix-Studio*.dmg`.
 

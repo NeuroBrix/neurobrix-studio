@@ -266,10 +266,12 @@ export const fr: Messages = {
     weightQuantInt4: "INT4 (--quantize-weights int4)",
     dropOriginalWeightsLabel: "Supprimer les poids d'origine du cache disque après quantification",
     dropOriginalWeightsHelp:
-      "Libère de l'espace disque local en supprimant les poids de précision d'origine une fois le cache quantifié écrit. La RAM et la VRAM sont toujours libérées automatiquement après quantification.",
+      "Supprime les poids d'origine du modèle de votre cache disque local une fois le cache quantifié écrit.",
     quantCacheModelLabel: "Cache disque du modèle",
     quantCacheOriginalsPresent: "Poids d'origine sur disque ({size})",
     quantCacheOriginalsMissing: "Poids d'origine supprimés du disque",
+    quantCacheNotInstalled: "Modèle non installé dans le cache disque local",
+    quantCacheUnknown: "État du cache disque indisponible",
     quantCacheVariantEntry: "{mode} en cache ({size})",
     quantCacheClearVariant: "Effacer le cache quantifié",
     quantCacheLockedBanner:
