@@ -237,7 +237,7 @@ async fn call(
 }
 
 /// The handshake: connect, call `status`, and validate the identity record
-/// - protocol, engine version, endpoint shape, required operations -
+/// (protocol, engine version, endpoint shape, required operations)
 /// BEFORE any other operation. One short-lived connection per call.
 pub async fn connect_and_read_status(
     address: &ConnectAddress,
