@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { CatalogModel, ModelCatalog } from "#lib/services/studio.js";
+import type { CatalogModel, ModelCatalog, ServeStatus } from "#lib/services/studio.js";
 
 const mockFetchCatalog = vi.fn<() => Promise<ModelCatalog>>();
+const mockGetServeStatus = vi.fn<() => Promise<ServeStatus>>();
+const mockListHistory = vi.fn().mockResolvedValue([]);
 
 vi.mock("#lib/services/studio.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#lib/services/studio.js")>();
-  return { ...actual, fetchCatalog: () => mockFetchCatalog() };
+  return {
+    ...actual,
+    fetchCatalog: () => mockFetchCatalog(),
+    getServeStatus: () => mockGetServeStatus(),
+    listHistory: () => mockListHistory(),
+  };
 });
 
 import { StudioState } from "./studio.svelte.js";
@@ -99,5 +106,33 @@ describe("New session keeps the model", () => {
     const state = new StudioState();
     await state.refreshCatalog();
     expect(state.selectedModel?.slug).toBe(LLM.slug);
+  });
+
+  test("startup reads do not wait for the serve probe, only the catalog does", async () => {
+    let answerProbe!: (status: ServeStatus) => void;
+    mockGetServeStatus.mockImplementation(
+      () =>
+        new Promise<ServeStatus>((resolve) => {
+          answerProbe = resolve;
+        }),
+    );
+    mockListHistory.mockClear();
+    const state = new StudioState();
+
+    const started = state.init();
+    await vi.waitFor(() => expect(mockListHistory).toHaveBeenCalled());
+    // the probe is still unanswered: history started, the catalog has not been read
+    expect(mockFetchCatalog).not.toHaveBeenCalled();
+
+    answerProbe({
+      state: "running_owned",
+      model: IMAGE.slug,
+      baseUrl: "http://127.0.0.1:8765/v1",
+      port: 8765,
+    });
+    await started;
+
+    expect(mockFetchCatalog).toHaveBeenCalledTimes(1);
+    expect(state.selectedModel?.slug).toBe(IMAGE.slug);
   });
 });

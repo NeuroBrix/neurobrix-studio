@@ -232,11 +232,13 @@ export class StudioState {
     i18n.setLocale(loaded.locale);
     applyThemeToDocument(loaded.theme);
 
-    // The serve status first: the catalog's first pick follows the model the engine already serves.
-    await this.refreshServeStatus();
+    // Only the catalog waits for the serve status: its first pick follows the model the engine
+    // already serves. The other reads start with the probe.
+    const serveRead = this.refreshServeStatus();
     await Promise.all([
       this.refreshAuthStatus(),
-      this.refreshCatalog(),
+      serveRead,
+      serveRead.catch(() => undefined).then(() => this.refreshCatalog()),
       this.refreshHistory(),
       this.refreshProjects(),
       this.refreshNibuxStatus(),
