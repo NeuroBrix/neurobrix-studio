@@ -24,18 +24,25 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-fn configured_engine_path(app: &AppHandle) -> Option<std::path::PathBuf> {
-    let dir = app.path().app_data_dir().ok()?;
-    let settings = storage::load_settings(&dir);
+fn resolve_configured_engine_path(
+    app_data_dir: &std::path::Path,
+    settings: &StudioSettings,
+) -> Option<std::path::PathBuf> {
     let trimmed = settings.engine_executable_path.trim();
     if !trimmed.is_empty() {
         return Some(std::path::PathBuf::from(trimmed));
     }
     let managed = engine::installer::managed_engine_executable(
         engine::interpreters::Platform::current(),
-        &dir.join(engine::installer::MANAGED_ENV_DIR),
+        &app_data_dir.join(engine::installer::MANAGED_ENV_DIR),
     );
     engine::process::is_executable_file(&managed).then_some(managed)
+}
+
+fn configured_engine_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    let settings = storage::load_settings(&dir);
+    resolve_configured_engine_path(&dir, &settings)
 }
 
 #[tauri::command]
@@ -644,4 +651,49 @@ pub fn run() {
                 app_handle.state::<Arc<NibuxManager>>().stop_all();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_configured_engine_path_prefers_managed_env_when_setting_empty_and_respects_override()
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("nbx-studio-cfg-path-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let managed = engine::installer::managed_engine_executable(
+            engine::interpreters::Platform::current(),
+            &dir.join(engine::installer::MANAGED_ENV_DIR),
+        );
+        std::fs::create_dir_all(managed.parent().expect("parent")).expect("create env dir");
+        std::fs::write(&managed, "#!/bin/sh\nexit 0\n").expect("write managed bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod 755");
+        }
+
+        let empty_settings = StudioSettings::default();
+        assert_eq!(
+            resolve_configured_engine_path(&dir, &empty_settings),
+            Some(managed)
+        );
+
+        let override_settings = StudioSettings {
+            engine_executable_path: "/custom/path/neurobrix".into(),
+            ..StudioSettings::default()
+        };
+        assert_eq!(
+            resolve_configured_engine_path(&dir, &override_settings),
+            Some(std::path::PathBuf::from("/custom/path/neurobrix"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

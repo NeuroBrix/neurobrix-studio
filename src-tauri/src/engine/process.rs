@@ -233,12 +233,8 @@ pub fn locate_executable(executable_name: &str, configured: Option<&Path>) -> Op
         }
     }
 
-    let home_dir = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    push_studio_managed_dirs(home_dir.as_deref(), bin_subdir, &mut search_dirs);
-
-    if let Some(home_path) = home_dir {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_path = PathBuf::from(home);
         search_dirs.push(home_path.join(".local").join("bin"));
         search_dirs.push(home_path.join(".cargo").join("bin"));
         search_dirs.push(home_path.join(".pyenv").join("shims"));
@@ -351,7 +347,7 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
             return false;
         };
         if interp == "/usr/bin/env" {
-            let prog = parts.find(|tok| !tok.starts_with('-'));
+            let prog = parts.find(|tok| !tok.starts_with('-') && !tok.contains('='));
             let Some(prog) = prog else {
                 return false;
             };
@@ -367,52 +363,6 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         path.is_file()
-    }
-}
-
-fn push_studio_managed_dirs(home_path: Option<&Path>, bin_subdir: &str, out: &mut Vec<PathBuf>) {
-    #[cfg(target_os = "macos")]
-    if let Some(home) = home_path {
-        out.push(
-            home.join("Library")
-                .join("Application Support")
-                .join("es.neurobrix.studio")
-                .join(super::installer::MANAGED_ENV_DIR)
-                .join(bin_subdir),
-        );
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
-            out.push(
-                PathBuf::from(xdg)
-                    .join("es.neurobrix.studio")
-                    .join(super::installer::MANAGED_ENV_DIR)
-                    .join(bin_subdir),
-            );
-        } else if let Some(home) = home_path {
-            out.push(
-                home.join(".local")
-                    .join("share")
-                    .join("es.neurobrix.studio")
-                    .join(super::installer::MANAGED_ENV_DIR)
-                    .join(bin_subdir),
-            );
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = home_path;
-        for env_key in ["LOCALAPPDATA", "APPDATA"] {
-            if let Some(base) = std::env::var_os(env_key).filter(|s| !s.is_empty()) {
-                out.push(
-                    PathBuf::from(base)
-                        .join("es.neurobrix.studio")
-                        .join(super::installer::MANAGED_ENV_DIR)
-                        .join(bin_subdir),
-                );
-            }
-        }
     }
 }
 
@@ -661,6 +611,26 @@ mod tests {
             "script with missing /usr/bin/env interpreter must be rejected"
         );
 
+        let env_assign_broken = dir.join("neurobrix-env-assign-broken");
+        std::fs::write(
+            &env_assign_broken,
+            "#!/usr/bin/env FOO=bar definitely-missing-nbx-interp\n",
+        )
+        .expect("write env assign broken script");
+        std::fs::set_permissions(&env_assign_broken, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        assert!(
+            !is_executable_file(&env_assign_broken),
+            "script with VAR=val and missing /usr/bin/env interpreter must be rejected"
+        );
+
+        let env_assign_valid = dir.join("neurobrix-env-assign-valid");
+        std::fs::write(&env_assign_valid, "#!/usr/bin/env FOO=bar sh\nexit 0\n")
+            .expect("write env assign valid script");
+        std::fs::set_permissions(&env_assign_valid, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        assert!(is_executable_file(&env_assign_valid));
+
         let valid_script = dir.join("neurobrix");
         std::fs::write(&valid_script, "#!/bin/sh\nexit 0\n").expect("write valid script");
         std::fs::set_permissions(&valid_script, std::fs::Permissions::from_mode(0o755))
@@ -672,20 +642,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn studio_managed_dirs_precede_uv_tools_in_search_order() {
-        let dir = std::env::temp_dir().join(format!("nbx-studio-order-{}", std::process::id()));
-        let mut dirs = Vec::new();
-        let bin_subdir = if cfg!(windows) { "Scripts" } else { "bin" };
-        push_studio_managed_dirs(Some(&dir), bin_subdir, &mut dirs);
-        assert!(
-            dirs.iter()
-                .any(|p| p.to_string_lossy().contains("es.neurobrix.studio")
-                    && p.to_string_lossy()
-                        .contains(crate::engine::installer::MANAGED_ENV_DIR)),
-            "expected Studio managed engine-env in search_dirs: {dirs:?}"
-        );
     }
 }

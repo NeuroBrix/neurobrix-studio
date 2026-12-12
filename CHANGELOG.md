@@ -7,3 +7,4 @@
 - **Sticky Sidebar & Window Size**: Kept the navigation sidebar and account footer visible at viewport height across all tabs (`1240×800` default window, `920×620` minimum).
 - **Unified Model Controls**: Replaced separate load and unload controls in `Workspace` with unified `Start`, `Switch & Start`, and `Stop` actions while showing the active serving settings during a run, and added `Start`/`Stop` controls with lifecycle error reporting and recovery actions in `Models`.
 - **NeuroBrix Engine 0.8 Support**: Aligned `Settings` and serve options with the options `NeuroBrix Engine 0.8` accepts (`--accept-slow`, `NBX_AUTOTUNE_CERTIFIED_ONLY`, `keep_archive`), and localized engine-readiness messages across English, French, Spanish, and Arabic.
+- **Engine Discovery Reliability**: Studio now prefers its managed engine environment when no custom executable path is configured and skips broken `PATH` entries.
