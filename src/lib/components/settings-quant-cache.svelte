@@ -168,6 +168,7 @@
       return;
     }
     const seq = ++opSeq;
+    inspectLoading = false;
     purgingMode = mode;
     purgeError = null;
     purgeNotice = null;

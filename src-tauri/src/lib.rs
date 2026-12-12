@@ -156,12 +156,12 @@ async fn purge_model_quant_cache(
     if let Some(active) = serve_manager.active_owned_model() {
         engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&active))?;
     }
-    let port = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| storage::load_settings(&dir).serve_port)
-        .unwrap_or(engine::serve::DEFAULT_SERVE_PORT);
+    let app_data_dir = app.path().app_data_dir().map_err(|e| {
+        format!(
+            "Refusing to purge quantization cache: could not resolve application data directory to check active serve port ({e})."
+        )
+    })?;
+    let port = storage::load_settings(&app_data_dir).serve_port;
     match serve_manager.status(port).await {
         ServeStatus::RunningOwned { model, .. } => {
             engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&model))?;

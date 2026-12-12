@@ -360,8 +360,52 @@ fn is_lock_file_name(name: &str) -> bool {
     name == ".lock" || name.ends_with(".lock")
 }
 
-fn find_active_lock_in_dir(dir: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
+/// Probe a lock file with a non-blocking exclusive lock (`std::fs::File::try_lock`).
+///
+/// Returns `Ok(true)` if the lock is currently held by another open handle (`WouldBlock`),
+/// `Ok(false)` if the lock file is unlocked (or vanished before opening), and `Err(...)`
+/// if probing failed unexpectedly (fail closed).
+fn is_lock_held(path: &Path) -> Result<bool, String> {
+    let file = match fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => match fs::File::open(path) {
+            Ok(f) => f,
+            Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e2) => {
+                return Err(format!(
+                    "Failed to open lock file '{}' for probing: {e2}",
+                    path.display()
+                ));
+            }
+        },
+        Err(e) => {
+            return Err(format!(
+                "Failed to open lock file '{}' for probing: {e}",
+                path.display()
+            ));
+        }
+    };
+
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            Ok(false)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!(
+            "Failed to probe lock file '{}': {e}",
+            path.display()
+        )),
+    }
+}
+
+fn find_active_lock_in_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to read '{}': {e}", dir.display())),
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file()
@@ -369,11 +413,12 @@ fn find_active_lock_in_dir(dir: &Path) -> Option<PathBuf> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(is_lock_file_name)
+            && is_lock_held(&path)?
         {
-            return Some(path);
+            return Ok(Some(path));
         }
     }
-    None
+    Ok(None)
 }
 
 fn ensure_no_active_component_locks(
@@ -387,9 +432,9 @@ fn ensure_no_active_component_locks(
         if !model_dir.is_dir() {
             continue;
         }
-        if let Some(lock) = find_active_lock_in_dir(&model_dir) {
+        if let Some(lock) = find_active_lock_in_dir(&model_dir)? {
             return Err(format!(
-                "Refusing to purge quantization cache for '{model_slug}': active lock file '{}' is present.",
+                "Refusing to purge quantization cache for '{model_slug}': active lock '{}' is held by another process.",
                 lock.display()
             ));
         }
@@ -398,9 +443,9 @@ fn ensure_no_active_component_locks(
             for comp in comp_dirs.flatten() {
                 let comp_path = comp.path();
                 if comp_path.is_dir() {
-                    if let Some(lock) = find_active_lock_in_dir(&comp_path) {
+                    if let Some(lock) = find_active_lock_in_dir(&comp_path)? {
                         return Err(format!(
-                            "Refusing to purge quantization cache for '{model_slug}': active lock file '{}' is present.",
+                            "Refusing to purge quantization cache for '{model_slug}': active lock '{}' is held by another process.",
                             lock.display()
                         ));
                     }
@@ -409,9 +454,9 @@ fn ensure_no_active_component_locks(
         }
     }
     for dir in target_dirs {
-        if let Some(lock) = find_active_lock_in_dir(dir) {
+        if let Some(lock) = find_active_lock_in_dir(dir)? {
             return Err(format!(
-                "Refusing to purge quantization cache for '{model_slug}': active lock file '{}' is present.",
+                "Refusing to purge quantization cache for '{model_slug}': active lock '{}' is held by another process.",
                 lock.display()
             ));
         }
@@ -846,13 +891,23 @@ mod tests {
     }
 
     #[test]
-    fn purge_refuses_when_component_lock_or_active_serve_is_present() {
+    fn purge_probes_real_weights_lock_and_active_serve() {
         let cache = temp_cache_dir("lock-guard");
         let entry = "Qwen--Qwen3-8B";
         let comp_dir = cache.join(entry).join("components").join("transformer");
         fs::create_dir_all(&comp_dir).unwrap();
         fs::write(comp_dir.join("model.safetensors"), vec![1u8; 1024]).unwrap();
-        fs::write(comp_dir.join(".lock"), b"12345").unwrap();
+
+        let lock_path = comp_dir.join(".weights.lock");
+        let lock_handle = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock_handle.try_lock().unwrap();
+
         write_pytorch_nbxq1_cache(
             &cache,
             entry,
@@ -862,11 +917,25 @@ mod tests {
             512,
         );
 
+        // 1) Held .weights.lock must refuse the purge.
         let entries = candidate_entries("Qwen/Qwen3-8B", None);
         let err = purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, Some("int8"))
             .unwrap_err();
-        assert!(err.contains("active lock file"));
+        assert!(err.contains("active lock"));
         assert!(cache
+            .join("quant")
+            .join("Qwen--Qwen3-8B_transformer_5555555555555555")
+            .is_dir());
+
+        // 2) Released .weights.lock file left behind on disk must allow the purge.
+        lock_handle.unlock().unwrap();
+        drop(lock_handle);
+        assert!(lock_path.is_file());
+
+        let purged = purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, Some("int8"))
+            .expect("unlocked .weights.lock must not block purge");
+        assert!(purged.freed_bytes >= 512);
+        assert!(!cache
             .join("quant")
             .join("Qwen--Qwen3-8B_transformer_5555555555555555")
             .is_dir());

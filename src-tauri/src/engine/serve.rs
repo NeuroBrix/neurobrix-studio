@@ -330,7 +330,7 @@ const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub fn is_triton_backend(backend: Option<&str>) -> bool {
     matches!(
         backend.map(str::trim),
-        Some("triton" | "triton_sequential" | "triton-sequential")
+        Some("triton" | "triton-sequential")
     )
 }
 
@@ -2034,14 +2034,14 @@ INFO neurobrix: ready\n";
             assert!(!auto_args.contains(&"--drop-original-weights".to_owned()));
         }
 
-        // `triton_sequential` allows int4 when the engine reports int4 support.
+        // `triton-sequential` allows int4 when the engine reports int4 support.
         let triton_seq_cfg = ServeStartConfig {
-            backend: Some("triton_sequential".into()),
+            backend: Some("triton-sequential".into()),
             ..int4_triton_cfg
         };
         let triton_seq_args =
             ServeManager::build_args_with_capabilities(&triton_seq_cfg, Some(&triton_caps))
-                .expect("allows int4 on triton_sequential");
+                .expect("allows int4 on triton-sequential");
         assert!(triton_seq_args
             .windows(2)
             .any(|w| w == ["--quantize-weights", "int4"]));
