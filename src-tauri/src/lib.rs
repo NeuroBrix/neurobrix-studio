@@ -28,11 +28,14 @@ fn configured_engine_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     let dir = app.path().app_data_dir().ok()?;
     let settings = storage::load_settings(&dir);
     let trimmed = settings.engine_executable_path.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(std::path::PathBuf::from(trimmed))
+    if !trimmed.is_empty() {
+        return Some(std::path::PathBuf::from(trimmed));
     }
+    let managed = engine::installer::managed_engine_executable(
+        engine::interpreters::Platform::current(),
+        &dir.join(engine::installer::MANAGED_ENV_DIR),
+    );
+    engine::process::is_executable_file(&managed).then_some(managed)
 }
 
 #[tauri::command]
