@@ -137,6 +137,10 @@ export class StudioState {
   serveStatus = $state.raw<ServeStatus>({ state: "stopped", port: DEFAULT_SETTINGS.servePort });
   serveStarting = $state(false);
   serveStopping = $state(false);
+  activeServeConfig = $state<{
+    backend: StudioSettings["backend"];
+    hardwareProfile: string;
+  } | null>(null);
   private servePromise: Promise<void> | null = null;
   private serveStatusSeq = 0;
   private projectMemorySeq = 0;
@@ -262,7 +266,11 @@ export class StudioState {
   async signOut(): Promise<void> {
     this.authError = null;
     try {
-      this.authStatus = await signOutFromHub();
+      const next = await signOutFromHub();
+      this.authStatus = next;
+      if (next.state === "signed_out" && next.warning) {
+        this.authError = next.warning;
+      }
     } catch (err: unknown) {
       this.authError = err instanceof Error ? err.message : String(err);
     }
@@ -378,13 +386,17 @@ export class StudioState {
           .split(/\s+/)
           .map((s) => s.trim())
           .filter(Boolean);
+        const requestedConfig = {
+          backend: this.settings.backend,
+          hardwareProfile: this.settings.hardwareProfile,
+        };
         const seq = ++this.serveStatusSeq;
         const nextStatus = await startServe({
           model: model.slug,
           host: this.settings.serveHost || undefined,
           port: this.settings.servePort,
-          backend: this.settings.backend,
-          hardwareProfile: this.settings.hardwareProfile || undefined,
+          backend: requestedConfig.backend,
+          hardwareProfile: requestedConfig.hardwareProfile || undefined,
           gpuSelectionMode: this.settings.gpuSelectionMode,
           selectedGpuIndices: this.settings.selectedGpuIndices,
           keepAlive: this.settings.keepAlive,
@@ -399,6 +411,7 @@ export class StudioState {
         });
         if (seq === this.serveStatusSeq) {
           this.serveStatus = nextStatus;
+          this.activeServeConfig = nextStatus.state === "running_owned" ? requestedConfig : null;
           if (nextStatus.state === "running_owned" || nextStatus.state === "running_external") {
             this.clearStaleMaintenanceFailure();
           }
@@ -422,6 +435,9 @@ export class StudioState {
       const nextStatus = await stopServe(this.settings.servePort);
       if (seq === this.serveStatusSeq) {
         this.serveStatus = nextStatus;
+        if (nextStatus.state !== "running_owned") {
+          this.activeServeConfig = null;
+        }
       }
     } catch (err: unknown) {
       this.inferenceError = err instanceof Error ? err.message : String(err);
@@ -758,7 +774,15 @@ export class StudioState {
     const target = model ?? this.selectedModel;
     if (!target?.installed) return;
     this.selectModel(target);
-    await this.loadModel(target);
+    try {
+      const ready = await this.loadModel(target);
+      if (!ready) {
+        if (this.inferenceError === null) this.noteServeFailure(target);
+        this.inferenceError ??= "Engine is not ready to serve the selected model.";
+      }
+    } catch (err: unknown) {
+      this.inferenceError = err instanceof Error ? err.message : String(err);
+    }
   }
 
   /** Explicit Stop button: stop the owned serving daemon and release VRAM/RAM. */

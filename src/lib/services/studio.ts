@@ -309,7 +309,7 @@ export const hubUserSchema = v.object({
 export type HubUser = v.InferOutput<typeof hubUserSchema>;
 
 export const authStatusSchema = v.variant("state", [
-  v.object({ state: v.literal("signed_out") }),
+  v.object({ state: v.literal("signed_out"), warning: v.optional(v.string()) }),
   v.object({ state: v.literal("signed_in"), user: hubUserSchema }),
 ]);
 

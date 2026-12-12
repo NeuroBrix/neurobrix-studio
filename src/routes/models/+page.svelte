@@ -9,6 +9,25 @@
 
   let query = $state("");
   let selectedFamily = $state<string>("ALL");
+  let actionError = $state<string | null>(null);
+
+  async function handleStartModel(model: CatalogModel): Promise<void> {
+    actionError = null;
+    try {
+      await studio.startModel(model);
+    } catch (err: unknown) {
+      actionError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function handleStopModel(): Promise<void> {
+    actionError = null;
+    try {
+      await studio.stopModel();
+    } catch (err: unknown) {
+      actionError = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   const filteredFamilies = $derived.by(() => {
     const q = query.trim().toLowerCase();
@@ -96,6 +115,46 @@
     </p>
   {/if}
 
+  {#if actionError || studio.serveStatus.state === "failed" || studio.inferenceError}
+    <div
+      role="alert"
+      data-testid="models-lifecycle-error"
+      class="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+    >
+      <p class="font-semibold">
+        {actionError ??
+          (studio.serveStatus.state === "failed"
+            ? studio.serveStatus.reason
+            : studio.inferenceError)}
+      </p>
+      {#if !actionError && studio.serveStatus.state === "failed" && studio.serveStatus.diagnostics}
+        <pre class="whitespace-pre-wrap font-mono text-[11px] opacity-90">{studio.serveStatus
+            .diagnostics}</pre>
+      {/if}
+      {#if !actionError && studio.serveStatus.state === "failed" && studio.inferenceError && studio.inferenceError !== studio.serveStatus.reason}
+        <p class="opacity-90">{studio.inferenceError}</p>
+      {/if}
+      <div class="flex flex-wrap gap-2">
+        <a
+          href={resolve("/settings")}
+          class="inline-flex items-center rounded-md border border-destructive/40 px-2.5 py-1 font-medium hover:bg-destructive/10"
+        >
+          {i18n.t.nav.settings}
+        </a>
+        <button
+          type="button"
+          onclick={() => {
+            actionError = null;
+            studio.inferenceError = null;
+          }}
+          class="inline-flex items-center rounded-md border border-destructive/40 px-2.5 py-1 font-medium hover:bg-destructive/10"
+        >
+          {i18n.t.hubModal.close}
+        </button>
+      </div>
+    </div>
+  {/if}
+
   <div class="flex flex-wrap items-center gap-3">
     <input
       type="search"
@@ -178,8 +237,8 @@
                       </span>
                       <button
                         type="button"
-                        disabled={studio.serveStopping}
-                        onclick={() => studio.stopModel()}
+                        disabled={studio.serveStopping || studio.serveStarting}
+                        onclick={() => void handleStopModel()}
                         class="rounded-md border border-destructive/40 px-2.5 py-1.5 font-medium text-destructive hover:bg-destructive/10 disabled:opacity-40"
                       >
                         {i18n.t.workspace.stopModel}
@@ -188,7 +247,7 @@
                       <button
                         type="button"
                         disabled={studio.serveStarting || studio.serveStopping}
-                        onclick={() => studio.startModel(model)}
+                        onclick={() => void handleStartModel(model)}
                         class="rounded-md border px-2.5 py-1.5 font-medium hover:bg-accent disabled:opacity-40"
                       >
                         {i18n.t.workspace.start}
