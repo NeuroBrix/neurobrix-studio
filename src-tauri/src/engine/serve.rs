@@ -21,16 +21,7 @@ const READINESS_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 const MAX_STDERR_BYTES: usize = 8192;
 
-const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &[
-    "--max-context",
-    "--max-tokens",
-    "--timeout",
-    "--gpu-memory-utilization",
-    "--dtype",
-    "--seed",
-    "--kv-cache-dtype",
-    "--batch-size",
-];
+const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &["--max-context", "--timeout", "--keep-alive"];
 const ALLOWED_EXTRA_BOOL_FLAGS: &[&str] = &["--verbose", "-v"];
 
 fn is_loopback_host(host: &str) -> bool {
@@ -1040,7 +1031,7 @@ mod tests {
             timeout: Some(3600),
             api_key_file: Some("/etc/nbx.key".into()),
             verbosity: Some("debug".into()),
-            extra_args: vec!["--verbose".into(), "--batch-size=4".into()],
+            extra_args: vec!["--verbose".into(), "--max-context=8192".into()],
             ..Default::default()
         };
         let args = ServeManager::build_args(&cfg).expect("valid config");
@@ -1059,7 +1050,7 @@ mod tests {
         assert!(args.contains(&"/etc/nbx.key".to_owned()));
         assert!(args.contains(&"-vv".to_owned()));
         assert!(args.contains(&"--verbose".to_owned()));
-        assert!(args.contains(&"--batch-size=4".to_owned()));
+        assert!(args.contains(&"--max-context=8192".to_owned()));
         assert_eq!(
             ServeManager::base_url_for_host(cfg.host.as_deref(), cfg.port),
             "http://127.0.0.1:9000/v1"
@@ -1207,28 +1198,37 @@ mod tests {
             port: 8765,
             extra_args: vec![
                 "--max-context=8192".into(),
-                "--max-tokens".into(),
-                "1024".into(),
                 "--timeout=600".into(),
-                "--gpu-memory-utilization=0.85".into(),
-                "--dtype=bf16".into(),
-                "--seed".into(),
-                "42".into(),
+                "--keep-alive".into(),
+                "-1".into(),
                 "--verbose".into(),
                 "-v".into(),
-                "--kv-cache-dtype=fp8".into(),
-                "--batch-size=4".into(),
             ],
             ..Default::default()
         };
         let args = ServeManager::build_args(&allowed).expect("allow-listed tuning flags accepted");
         assert!(args.contains(&"--max-context=8192".to_owned()));
-        assert!(args.contains(&"--max-tokens".to_owned()));
-        assert!(args.contains(&"1024".to_owned()));
-        assert!(args.contains(&"--gpu-memory-utilization=0.85".to_owned()));
-        assert!(args.contains(&"--dtype=bf16".to_owned()));
-        assert!(args.contains(&"--kv-cache-dtype=fp8".to_owned()));
-        assert!(args.contains(&"--batch-size=4".to_owned()));
+        assert!(args.contains(&"--timeout=600".to_owned()));
+        assert!(args.contains(&"--keep-alive".to_owned()));
+        assert!(args.contains(&"-1".to_owned()));
+
+        for unsupported in [
+            "--gpu-memory-utilization=0.85",
+            "--dtype=bf16",
+            "--kv-cache-dtype=fp8",
+            "--batch-size=4",
+        ] {
+            let bad = ServeStartConfig {
+                model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+                port: 8765,
+                extra_args: vec![unsupported.into()],
+                ..Default::default()
+            };
+            assert!(
+                ServeManager::build_args(&bad).is_err(),
+                "expected unsupported serve flag {unsupported} to be rejected"
+            );
+        }
     }
 
     #[test]
