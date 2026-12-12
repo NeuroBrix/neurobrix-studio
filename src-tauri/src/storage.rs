@@ -114,9 +114,12 @@ pub struct StudioSettings {
     pub auto_check_updates: bool,
     /// Extra CLI flags passed to `neurobrix serve`
     pub extra_serve_flags: String,
-    /// Runtime 2D linear weight quantization mode: "none" or "int8"
+    /// Runtime 2D linear weight quantization mode: "none", "int8", or "int4"
     #[serde(default = "default_none_mode")]
     pub weight_quant: String,
+    /// Remove original precision weights from disk cache after quantization (`--drop-original-weights`).
+    #[serde(default)]
+    pub drop_original_weights: bool,
     /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric"
     #[serde(default = "default_none_mode")]
     pub kv_quant: String,
@@ -166,6 +169,7 @@ impl Default for StudioSettings {
             auto_check_updates: true,
             extra_serve_flags: String::new(),
             weight_quant: default_none_mode(),
+            drop_original_weights: false,
             kv_quant: default_none_mode(),
             ssd_stream_budget_mb: None,
             chunked_prefill_tokens: None,

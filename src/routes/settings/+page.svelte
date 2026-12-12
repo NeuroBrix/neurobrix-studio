@@ -15,6 +15,7 @@
   import AccountAvatar from "#lib/components/account-avatar.svelte";
   import AppInformation from "#lib/components/app-information.svelte";
   import EngineStatus from "#lib/components/engine-status.svelte";
+  import SettingsQuantCache from "#lib/components/settings-quant-cache.svelte";
   import SettingsStorage from "#lib/components/settings-storage.svelte";
   import { i18n, LOCALE_LABELS, SUPPORTED_LOCALES } from "#lib/i18n/index.svelte.js";
   import {
@@ -35,6 +36,7 @@
   let savedNotice = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
   let supportedServeFlags = $state.raw<Set<string>>(new Set());
+  let supportedWeightQuantModes = $state.raw<string[]>([]);
   let serveFlagsError = $state<string | null>(null);
   let serveFlagsSeq = 0;
 
@@ -42,16 +44,29 @@
     return supportedServeFlags.has(flag);
   }
 
+  const effectiveWeightQuantModes = $derived.by<string[]>(() => {
+    if (!isFlagSupported("--quantize-weights")) {
+      return [];
+    }
+    const base = supportedWeightQuantModes;
+    if (draft.backend !== "triton" && draft.backend !== "triton_sequential") {
+      return base.filter((m) => m !== "int4" && m !== "int4_hadamard");
+    }
+    return base;
+  });
+
   async function refreshServeFlags(): Promise<void> {
     const seq = ++serveFlagsSeq;
     try {
       const outcome = await getEngineServeFlags();
       if (seq !== serveFlagsSeq) return;
       supportedServeFlags = new Set(outcome.flags);
+      supportedWeightQuantModes = outcome.weightQuantModes ?? [];
       serveFlagsError = outcome.error ?? null;
     } catch (err) {
       if (seq !== serveFlagsSeq) return;
       supportedServeFlags = new Set();
+      supportedWeightQuantModes = [];
       serveFlagsError = err instanceof Error ? err.message : String(err);
     }
   }
@@ -660,23 +675,19 @@
       {/if}
 
       <div class="grid gap-4 md:grid-cols-2">
-        <label class="space-y-1 text-sm">
-          <span class="font-medium">{i18n.t.settings.weightQuantLabel}</span>
-          <select
-            bind:value={draft.weightQuant}
-            disabled={!isFlagSupported("--quantize-weights")}
-            data-testid="setting-weight-quant"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
-          >
-            <option value="none">{i18n.t.settings.weightQuantNone}</option>
-            <option value="int8">{i18n.t.settings.weightQuantInt8}</option>
-          </select>
-          {#if !isFlagSupported("--quantize-weights")}
-            <span class="block text-[11px] text-muted-foreground">
-              {i18n.t.settings.flagUnsupportedByEngine}
-            </span>
-          {/if}
-        </label>
+        <SettingsQuantCache
+          weightQuant={draft.weightQuant}
+          dropOriginalWeights={draft.dropOriginalWeights}
+          quantSupported={isFlagSupported("--quantize-weights")}
+          dropFlagSupported={isFlagSupported("--drop-original-weights")}
+          supportedModes={effectiveWeightQuantModes}
+          onSelectWeightQuant={(mode) => {
+            draft = { ...draft, weightQuant: mode };
+          }}
+          onToggleDropOriginalWeights={(value) => {
+            draft = { ...draft, dropOriginalWeights: value };
+          }}
+        />
 
         <label class="space-y-1 text-sm">
           <span class="font-medium">{i18n.t.settings.kvQuantLabel}</span>

@@ -16,6 +16,7 @@ pub mod managed_env;
 pub mod nibux;
 pub mod plan;
 pub mod process;
+pub mod quant_cache;
 pub mod serve;
 pub mod terminal;
 #[cfg(test)]

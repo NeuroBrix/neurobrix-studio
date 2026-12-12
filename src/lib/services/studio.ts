@@ -29,7 +29,7 @@ export type StudioTheme = "system" | "light" | "dark";
 export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
-export type WeightQuantMode = "none" | "int8";
+export type WeightQuantMode = "none" | "int8" | "int4";
 export type KvQuantMode = "none" | "int8" | "fp8" | "int4_asymmetric";
 export type SpeculativeMode = "none" | "ngram";
 
@@ -79,6 +79,7 @@ export interface StudioSettings {
   autoCheckUpdates: boolean;
   extraServeFlags: string;
   weightQuant: WeightQuantMode;
+  dropOriginalWeights: boolean;
   kvQuant: KvQuantMode;
   ssdStreamBudgetMb: number | null;
   chunkedPrefillTokens: number | null;
@@ -118,6 +119,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   autoCheckUpdates: true,
   extraServeFlags: "",
   weightQuant: "none",
+  dropOriginalWeights: false,
   kvQuant: "none",
   ssdStreamBudgetMb: null,
   chunkedPrefillTokens: null,
@@ -430,7 +432,7 @@ export async function signOutFromHub(): Promise<AuthStatus> {
   return parseReply(authStatusSchema, "auth status", raw);
 }
 
-const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>(["none", "int8"]);
+const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>(["none", "int8", "int4"]);
 const VALID_KV_QUANT_MODES = new Set<KvQuantMode>(["none", "int8", "fp8", "int4_asymmetric"]);
 const VALID_SPECULATIVE_MODES = new Set<SpeculativeMode>(["none", "ngram"]);
 
@@ -439,11 +441,17 @@ function normalizeOptionalPositiveInt(value: unknown): number | null {
   return value;
 }
 
+const settingsQuantFlagsSchema = v.object({
+  dropOriginalWeights: v.optional(v.boolean(), false),
+});
+
 export function migrateSettings(settings: StudioSettings): StudioSettings {
   const version = typeof settings.schemaVersion === "number" ? settings.schemaVersion : 0;
   const weightQuant: WeightQuantMode = VALID_WEIGHT_QUANT_MODES.has(settings.weightQuant)
     ? settings.weightQuant
     : "none";
+  const dropOriginalWeights =
+    typeof settings.dropOriginalWeights === "boolean" ? settings.dropOriginalWeights : false;
   const kvQuant: KvQuantMode = VALID_KV_QUANT_MODES.has(settings.kvQuant)
     ? settings.kvQuant
     : "none";
@@ -456,6 +464,7 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
     return {
       ...settings,
       weightQuant,
+      dropOriginalWeights,
       kvQuant,
       speculative,
       ssdStreamBudgetMb,
@@ -467,6 +476,7 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
   return {
     ...settings,
     weightQuant,
+    dropOriginalWeights,
     kvQuant,
     speculative,
     ssdStreamBudgetMb,
@@ -477,8 +487,19 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
 
 export async function loadSettings(): Promise<StudioSettings> {
   if (!isTauri()) return migrateSettings({ ...DEFAULT_SETTINGS });
-  const loaded = await invoke<StudioSettings>("settings_load");
-  return migrateSettings(loaded);
+  const raw = await invoke<unknown>("settings_load");
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("Invalid settings payload from native runtime.");
+  }
+  const parsedFlags = v.safeParse(settingsQuantFlagsSchema, raw);
+  if (!parsedFlags.success) {
+    const issue = parsedFlags.issues[0];
+    throw new Error(`Invalid dropOriginalWeights setting: ${issue?.message ?? "type mismatch"}`);
+  }
+  return migrateSettings({
+    ...(raw as StudioSettings),
+    dropOriginalWeights: parsedFlags.output.dropOriginalWeights,
+  });
 }
 
 export async function saveSettings(settings: StudioSettings): Promise<void> {
@@ -579,6 +600,7 @@ export async function startServe(config: {
   disableUpdateCheck?: boolean;
   extraArgs?: string[];
   weightQuant?: WeightQuantMode;
+  dropOriginalWeights?: boolean;
   kvQuant?: KvQuantMode;
   ssdStreamBudgetMb?: number | null;
   chunkedPrefillTokens?: number | null;
@@ -598,13 +620,14 @@ export async function stopServe(port: number): Promise<ServeStatus> {
 
 export const serveFlagsOutcomeSchema = v.object({
   flags: v.array(v.string()),
+  weightQuantModes: v.optional(v.array(v.string()), []),
   error: v.optional(v.nullable(v.string())),
 });
 
 export type ServeFlagsOutcome = v.InferOutput<typeof serveFlagsOutcomeSchema>;
 
 export async function getEngineServeFlags(): Promise<ServeFlagsOutcome> {
-  if (!isTauri()) return { flags: [], error: null };
+  if (!isTauri()) return { flags: [], weightQuantModes: [], error: null };
   const raw = await invoke<unknown>("engine_serve_flags");
   return parseReply(serveFlagsOutcomeSchema, "serve flags", raw);
 }

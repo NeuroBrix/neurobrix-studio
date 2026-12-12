@@ -447,6 +447,7 @@ export class StudioState {
         disableUpdateCheck: this.settings.disableUpdateCheck,
         extraArgs,
         weightQuant: this.settings.weightQuant,
+        dropOriginalWeights: this.settings.dropOriginalWeights,
         kvQuant: this.settings.kvQuant,
         ssdStreamBudgetMb: this.settings.ssdStreamBudgetMb,
         chunkedPrefillTokens: this.settings.chunkedPrefillTokens,

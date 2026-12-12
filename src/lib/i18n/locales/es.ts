@@ -258,8 +258,29 @@ export const es: Messages = {
     flagProbeErrorPrefix: "No se pudieron leer las opciones compatibles:",
     flagProbeRetry: "Reintentar",
     weightQuantLabel: "Cuantización del modelo",
-    weightQuantNone: "Ninguna (precisión original)",
+    weightQuantNone: "Original (ninguna)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
+    weightQuantInt4: "INT4 (--quantize-weights int4)",
+    dropOriginalWeightsLabel:
+      "Eliminar los pesos originales de la caché en disco tras la cuantización",
+    dropOriginalWeightsHelp:
+      "Elimina los pesos originales del modelo de la caché en disco local después de escribir la caché cuantizada.",
+    quantCacheModelLabel: "Caché en disco del modelo",
+    quantCacheOriginalsPresent: "Pesos originales en disco ({size})",
+    quantCacheOriginalsMissing: "Pesos originales eliminados del disco",
+    quantCacheNotInstalled: "Modelo no instalado en la caché en disco local",
+    quantCacheUnknown: "Estado de caché en disco no disponible",
+    quantCacheVariantEntry: "{mode} en caché ({size})",
+    quantCacheClearVariant: "Limpiar caché cuantizada",
+    quantCacheLockedBanner:
+      "Los pesos originales se eliminaron de la caché en disco tras cuantizar a {mode}. Vuelve a descargar los pesos originales del modelo para restaurar la precisión completa o crear otra cuantización.",
+    quantCacheRedownloadBtn: "Volver a descargar pesos originales",
+    quantCachePurgePrompt:
+      "Los pesos originales siguen en disco y tienes una caché {previous} ({size}). ¿Purgar la caché {previous} anterior del disco para recuperar espacio al cuantizar a {next}?",
+    quantCachePurgeBtn: "Purgar caché {mode}",
+    quantCacheServeActiveError:
+      "Detén el servidor activo de este modelo antes de purgar su caché cuantizada en disco.",
+    quantCachePurgedNotice: "Caché cuantizada {mode} purgada ({size} liberados).",
     kvQuantLabel: "Cuantización de caché KV",
     kvQuantNone: "Ninguna",
     kvQuantInt8: "INT8 (--kv-quant int8)",

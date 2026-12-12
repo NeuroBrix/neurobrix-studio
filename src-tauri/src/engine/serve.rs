@@ -88,9 +88,12 @@ pub struct ServeStartConfig {
     /// Optional extra CLI flags validated as plain tokens (never passed through a shell).
     #[serde(default)]
     pub extra_args: Vec<String>,
-    /// Runtime 2D linear weight quantization mode: "none" or "int8".
+    /// Runtime 2D linear weight quantization mode: "none", "int8", or "int4".
     #[serde(default)]
     pub weight_quant: Option<String>,
+    /// Remove original precision weights from disk cache after quantization (`--drop-original-weights`).
+    #[serde(default)]
+    pub drop_original_weights: bool,
     /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric".
     #[serde(default)]
     pub kv_quant: Option<String>,
@@ -314,13 +317,71 @@ pub(crate) fn parse_runtime_quant_from_log(log: &str) -> Option<RuntimeQuantSumm
     })
 }
 
-type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), HashSet<String>>>;
+#[derive(Debug, Clone, Default)]
+pub struct ServeHelpCapabilities {
+    pub flags: HashSet<String>,
+    pub weight_quant_modes: Vec<String>,
+}
+
+type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), ServeHelpCapabilities>>;
 static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
 const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Probe `neurobrix serve --help` with a bounded timeout and collect supported long CLI flags (`--flag`),
-/// cached by executable path and modification time. Returns `Err(reason)` on spawn/exit/timeout failure.
-pub fn probe_serve_help_flags(executable: &Path) -> Result<HashSet<String>, String> {
+pub fn is_triton_backend(backend: Option<&str>) -> bool {
+    matches!(backend.map(str::trim), Some("triton" | "triton-sequential"))
+}
+
+/// Parse `--flag` tokens and accepted `--quantize-weights` choices from `neurobrix serve --help`.
+pub fn parse_serve_help_capabilities(text: &str) -> ServeHelpCapabilities {
+    let mut flags = HashSet::new();
+    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        if token.starts_with("--") && token.len() > 2 {
+            flags.insert(token.to_owned());
+        }
+    }
+
+    let mut quant_section = String::new();
+    let mut in_quant_section = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("--quantize-weights") {
+            in_quant_section = true;
+            quant_section.push_str(line);
+            quant_section.push(' ');
+            continue;
+        }
+        if in_quant_section {
+            if trimmed.starts_with('-') || trimmed.is_empty() {
+                break;
+            }
+            quant_section.push_str(line);
+            quant_section.push(' ');
+        }
+    }
+
+    let mut weight_quant_modes = Vec::new();
+    if flags.contains("--quantize-weights") {
+        let words: HashSet<String> = quant_section
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_ascii_lowercase())
+            .collect();
+        for mode in ["none", "int8", "int4", "int4_hadamard"] {
+            if words.contains(mode) {
+                weight_quant_modes.push(mode.to_owned());
+            }
+        }
+    }
+
+    ServeHelpCapabilities {
+        flags,
+        weight_quant_modes,
+    }
+}
+
+/// Probe `neurobrix serve --help` with a bounded timeout and collect supported flags and
+/// `--quantize-weights` choices, cached by executable path and modification time.
+pub fn probe_serve_help_capabilities(executable: &Path) -> Result<ServeHelpCapabilities, String> {
     let mtime = std::fs::metadata(executable)
         .and_then(|m| m.modified())
         .ok();
@@ -404,16 +465,17 @@ pub fn probe_serve_help_flags(executable: &Path) -> Result<HashSet<String>, Stri
         ));
     }
     let text = format!("{stdout_text}\n{stderr_text}");
-    let mut flags = HashSet::new();
-    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
-        if token.starts_with("--") && token.len() > 2 {
-            flags.insert(token.to_owned());
-        }
-    }
+    let caps = parse_serve_help_capabilities(&text);
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(cache_key, flags.clone());
+        guard.insert(cache_key, caps.clone());
     }
-    Ok(flags)
+    Ok(caps)
+}
+
+/// Probe `neurobrix serve --help` and return the supported long CLI flags (`--flag`).
+#[allow(dead_code)]
+pub fn probe_serve_help_flags(executable: &Path) -> Result<HashSet<String>, String> {
+    probe_serve_help_capabilities(executable).map(|caps| caps.flags)
 }
 
 pub(crate) fn build_gpu_visibility_env(
@@ -470,6 +532,7 @@ impl ServeManager {
     pub fn build_args(config: &ServeStartConfig) -> Result<Vec<String>, String> {
         let all_flags: HashSet<String> = [
             "--quantize-weights",
+            "--drop-original-weights",
             "--kv-quant",
             "--ssd-stream-budget-mb",
             "--chunked-prefill-tokens",
@@ -487,6 +550,26 @@ impl ServeManager {
         config: &ServeStartConfig,
         supported_flags: Option<&HashSet<String>>,
     ) -> Result<Vec<String>, String> {
+        let caps = supported_flags.map(|flags| {
+            let weight_quant_modes = if flags.contains("--quantize-weights") {
+                vec!["none".to_owned(), "int8".to_owned(), "int4".to_owned()]
+            } else {
+                Vec::new()
+            };
+            ServeHelpCapabilities {
+                flags: flags.clone(),
+                weight_quant_modes,
+            }
+        });
+        Self::build_args_with_capabilities(config, caps.as_ref())
+    }
+
+    /// Build `neurobrix serve --http` arguments with full capability and per-backend gating.
+    pub fn build_args_with_capabilities(
+        config: &ServeStartConfig,
+        caps: Option<&ServeHelpCapabilities>,
+    ) -> Result<Vec<String>, String> {
+        let supported_flags = caps.map(|c| &c.flags);
         let model = config.model.trim();
         if model.is_empty() {
             return Err("Model identifier must not be empty.".into());
@@ -588,15 +671,25 @@ impl ServeManager {
         if let Some(mode) = config.weight_quant.as_deref().map(str::trim) {
             match mode {
                 "" | "none" => {}
-                "int8" => {
-                    if supports("--quantize-weights") {
+                "int8" | "int4" => {
+                    let mode_allowed_by_engine =
+                        caps.is_some_and(|c| c.weight_quant_modes.iter().any(|m| m == mode));
+                    let mode_allowed_by_backend =
+                        mode != "int4" || is_triton_backend(config.backend.as_deref());
+                    if supports("--quantize-weights")
+                        && mode_allowed_by_engine
+                        && mode_allowed_by_backend
+                    {
                         args.push("--quantize-weights".to_owned());
                         args.push(mode.to_owned());
+                        if config.drop_original_weights && supports("--drop-original-weights") {
+                            args.push("--drop-original-weights".to_owned());
+                        }
                     }
                 }
                 other => {
                     return Err(format!(
-                        "Unsupported weight quantization '{other}'. Expected 'none' or 'int8'."
+                        "Unsupported weight quantization '{other}'. Expected 'none', 'int8', or 'int4'."
                     ));
                 }
             }
@@ -751,6 +844,21 @@ impl ServeManager {
 
     pub fn base_url(port: u16) -> String {
         Self::base_url_for_host(None, port)
+    }
+
+    /// Return the model slug currently served by the Studio-owned `neurobrix serve` process,
+    /// if an owned process is still alive.
+    pub fn active_owned_model(&self) -> Option<String> {
+        let mut guard = self.state.lock().expect("serve manager lock");
+        let daemon = guard.owned.as_mut()?;
+        match daemon.child.try_wait() {
+            Ok(None) => Some(daemon.model.clone()),
+            Ok(Some(_)) => {
+                guard.owned = None;
+                None
+            }
+            Err(_) => Some(daemon.model.clone()),
+        }
     }
 
     /// Query current status: checks owned child health first, then probes loopback `/v1/models`.
@@ -928,20 +1036,22 @@ impl ServeManager {
         };
 
         let exe_for_probe = executable.clone();
-        let supported_flags =
-            match tokio::task::spawn_blocking(move || probe_serve_help_flags(&exe_for_probe)).await
-            {
-                Ok(Ok(flags)) => Some(flags),
-                Ok(Err(err)) => {
-                    eprintln!("[serve] {err}");
-                    None
-                }
-                Err(err) => {
-                    eprintln!("[serve] help probe task panicked: {err}");
-                    None
-                }
-            };
-        let args = match Self::build_args_with_supported(&config, supported_flags.as_ref()) {
+        let capabilities = match tokio::task::spawn_blocking(move || {
+            probe_serve_help_capabilities(&exe_for_probe)
+        })
+        .await
+        {
+            Ok(Ok(caps)) => Some(caps),
+            Ok(Err(err)) => {
+                eprintln!("[serve] {err}");
+                None
+            }
+            Err(err) => {
+                eprintln!("[serve] help probe task panicked: {err}");
+                None
+            }
+        };
+        let args = match Self::build_args_with_capabilities(&config, capabilities.as_ref()) {
             Ok(args) => args,
             Err(reason) => {
                 return ServeStatus::Failed {
@@ -1732,6 +1842,31 @@ mod tests {
             );
         }
 
+        // Verify int4 + --drop-original-weights capability gating on Triton and that none omits drop flag.
+        let int4_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            backend: Some("triton".into()),
+            weight_quant: Some("int4".into()),
+            drop_original_weights: true,
+            ..Default::default()
+        };
+        let int4_args = ServeManager::build_args(&int4_cfg).expect("int4 args");
+        assert!(int4_args
+            .windows(2)
+            .any(|w| w == ["--quantize-weights", "int4"]));
+        assert!(int4_args.contains(&"--drop-original-weights".to_owned()));
+
+        let none_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("none".into()),
+            drop_original_weights: true,
+            ..Default::default()
+        };
+        let none_args = ServeManager::build_args(&none_cfg).expect("none args");
+        assert!(!none_args.contains(&"--drop-original-weights".to_owned()));
+
         // Also verify failed/unread help probe (None) omits all optional flags (ZERO FALLBACK).
         let unread_args =
             ServeManager::build_args_with_supported(&cfg, None).expect("unread help probe args");
@@ -1775,7 +1910,7 @@ mod tests {
         }
 
         // Invalid or unsupported modes fail closed.
-        for bad_wq in ["int4", "int4_hadamard", "int2"] {
+        for bad_wq in ["fp16", "int4_hadamard", "int2"] {
             let err = ServeManager::build_args(&ServeStartConfig {
                 model: "Qwen/Qwen3-8B".into(),
                 port: 8765,
@@ -1827,5 +1962,105 @@ INFO neurobrix: ready\n";
         assert!((summary.quant_time_s - 0.125).abs() < 1e-6);
         assert!((summary.load_s.unwrap_or_default() - 3.402).abs() < 1e-6);
         assert!(parse_runtime_quant_from_log("INFO neurobrix: no quant log\n").is_none());
+    }
+
+    #[test]
+    fn gates_int4_by_serve_help_capabilities_and_active_backend() {
+        let main_help = "\
+  --quantize-weights QUANTIZE_WEIGHTS
+                        Runtime 2D linear weight quantization: none or int8 (default: none)
+  --drop-original-weights
+                        Drop extracted unquantized weight shards after NBXQ1 cache write
+";
+        let main_caps = parse_serve_help_capabilities(main_help);
+        assert_eq!(main_caps.weight_quant_modes, vec!["none", "int8"]);
+
+        let int4_triton_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            backend: Some("triton".into()),
+            weight_quant: Some("int4".into()),
+            drop_original_weights: true,
+            ..Default::default()
+        };
+        let main_args =
+            ServeManager::build_args_with_capabilities(&int4_triton_cfg, Some(&main_caps))
+                .expect("omits unsupported int4");
+        assert!(!main_args.contains(&"--quantize-weights".to_owned()));
+        assert!(!main_args.contains(&"--drop-original-weights".to_owned()));
+
+        let triton_int4_help = "\
+  --quantize-weights QUANTIZE_WEIGHTS
+                        Runtime 2D linear weight quantization: none, int8, int4, int4_hadamard
+  --drop-original-weights
+                        Drop extracted unquantized weight shards
+";
+        let triton_caps = parse_serve_help_capabilities(triton_int4_help);
+        assert_eq!(
+            triton_caps.weight_quant_modes,
+            vec!["none", "int8", "int4", "int4_hadamard"]
+        );
+
+        let triton_args =
+            ServeManager::build_args_with_capabilities(&int4_triton_cfg, Some(&triton_caps))
+                .expect("allows int4 on triton");
+        assert!(triton_args
+            .windows(2)
+            .any(|w| w == ["--quantize-weights", "int4"]));
+
+        let pytorch_cfg = ServeStartConfig {
+            backend: Some("compiled".into()),
+            ..int4_triton_cfg.clone()
+        };
+        let pytorch_args =
+            ServeManager::build_args_with_capabilities(&pytorch_cfg, Some(&triton_caps))
+                .expect("omits int4 on pytorch backend");
+        assert!(!pytorch_args.contains(&"--quantize-weights".to_owned()));
+        assert!(!pytorch_args.contains(&"--drop-original-weights".to_owned()));
+
+        // `auto` (None or "auto") must also gate out int4 because engine serve without a backend
+        // flag applies PyTorch rules and refuses int4.
+        for auto_backend in [None, Some("auto".to_owned())] {
+            let auto_cfg = ServeStartConfig {
+                backend: auto_backend,
+                ..int4_triton_cfg.clone()
+            };
+            let auto_args =
+                ServeManager::build_args_with_capabilities(&auto_cfg, Some(&triton_caps))
+                    .expect("omits int4 on auto backend");
+            assert!(!auto_args.contains(&"--quantize-weights".to_owned()));
+            assert!(!auto_args.contains(&"--drop-original-weights".to_owned()));
+        }
+
+        // `triton-sequential` allows int4 when the engine reports int4 support.
+        let triton_seq_cfg = ServeStartConfig {
+            backend: Some("triton-sequential".into()),
+            ..int4_triton_cfg
+        };
+        let triton_seq_args =
+            ServeManager::build_args_with_capabilities(&triton_seq_cfg, Some(&triton_caps))
+                .expect("allows int4 on triton-sequential");
+        assert!(triton_seq_args
+            .windows(2)
+            .any(|w| w == ["--quantize-weights", "int4"]));
+
+        // No hardcoded [none, int8] fallback when --quantize-weights has no parseable choices.
+        let opaque_help =
+            "  --quantize-weights MODE\n                        Weight quantization mode\n";
+        let opaque_caps = parse_serve_help_capabilities(opaque_help);
+        assert!(opaque_caps.flags.contains("--quantize-weights"));
+        assert!(opaque_caps.weight_quant_modes.is_empty());
+
+        let opaque_int8_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            backend: Some("triton".into()),
+            weight_quant: Some("int8".into()),
+            ..Default::default()
+        };
+        let opaque_args =
+            ServeManager::build_args_with_capabilities(&opaque_int8_cfg, Some(&opaque_caps))
+                .expect("omits int8 when choices are unknown");
+        assert!(!opaque_args.contains(&"--quantize-weights".to_owned()));
     }
 }

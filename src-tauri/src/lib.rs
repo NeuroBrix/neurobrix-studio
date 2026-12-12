@@ -60,6 +60,7 @@ async fn engine_discovery(app: AppHandle) -> EngineAvailability {
 #[serde(rename_all = "camelCase")]
 struct ServeFlagsOutcome {
     flags: Vec<String>,
+    weight_quant_modes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -74,17 +75,23 @@ async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
         ) else {
             return ServeFlagsOutcome {
                 flags: Vec::new(),
+                weight_quant_modes: Vec::new(),
                 error: Some("The neurobrix executable was not found.".into()),
             };
         };
-        match engine::serve::probe_serve_help_flags(&exe) {
-            Ok(set) => {
-                let mut flags: Vec<String> = set.into_iter().collect();
+        match engine::serve::probe_serve_help_capabilities(&exe) {
+            Ok(caps) => {
+                let mut flags: Vec<String> = caps.flags.into_iter().collect();
                 flags.sort();
-                ServeFlagsOutcome { flags, error: None }
+                ServeFlagsOutcome {
+                    flags,
+                    weight_quant_modes: caps.weight_quant_modes,
+                    error: None,
+                }
             }
             Err(err) => ServeFlagsOutcome {
                 flags: Vec::new(),
+                weight_quant_modes: Vec::new(),
                 error: Some(err),
             },
         }
@@ -94,6 +101,7 @@ async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
         Ok(outcome) => outcome,
         Err(err) => ServeFlagsOutcome {
             flags: Vec::new(),
+            weight_quant_modes: Vec::new(),
             error: Some(format!("Serve capability probe did not complete: {err}")),
         },
     }
@@ -123,6 +131,59 @@ async fn serve_stop(port: u16, manager: State<'_, ServeManager>) -> Result<Serve
 async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
     let configured = configured_engine_path(&app);
     engine::catalog::fetch_catalog(configured).await
+}
+
+#[tauri::command]
+async fn inspect_model_quant_cache(
+    model_slug: String,
+    app: AppHandle,
+) -> Result<engine::quant_cache::ModelQuantCacheStatus, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::quant_cache::inspect_model_quant_cache(configured.as_deref(), &model_slug)
+    })
+    .await
+    .map_err(|e| format!("Quantization cache inspection did not complete: {e}"))?
+}
+
+#[tauri::command]
+async fn purge_model_quant_cache(
+    model_slug: String,
+    mode: Option<String>,
+    app: AppHandle,
+    serve_manager: State<'_, ServeManager>,
+) -> Result<engine::quant_cache::PurgeQuantCacheResult, String> {
+    if let Some(active) = serve_manager.active_owned_model() {
+        engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&active))?;
+    }
+    let app_data_dir = app.path().app_data_dir().map_err(|e| {
+        format!(
+            "Refusing to purge quantization cache: could not resolve application data directory to check active serve port ({e})."
+        )
+    })?;
+    let port = storage::load_settings(&app_data_dir).serve_port;
+    match serve_manager.status(port).await {
+        ServeStatus::RunningOwned { model, .. } => {
+            engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&model))?;
+        }
+        ServeStatus::RunningExternal { models, .. } => {
+            for served in &models {
+                engine::quant_cache::ensure_not_actively_served(&model_slug, Some(served))?;
+            }
+        }
+        ServeStatus::Stopped { .. } | ServeStatus::Failed { .. } => {}
+    }
+
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::quant_cache::purge_model_quant_cache(
+            configured.as_deref(),
+            &model_slug,
+            mode.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Quantization cache purge did not complete: {e}"))?
 }
 
 /// Preview the engine's execution plan before downloading (`neurobrix.plan/1`).
@@ -655,6 +716,8 @@ pub fn run() {
             serve_start,
             serve_stop,
             catalog_fetch,
+            inspect_model_quant_cache,
+            purge_model_quant_cache,
             preview_model_plan,
             storage_report,
             storage_clear,
