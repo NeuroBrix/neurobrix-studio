@@ -15,6 +15,7 @@ export type DetectedGpu = v.InferOutput<typeof detectedGpuSchema>;
 export const engineBranchesSchema = v.object({
   torch: v.optional(v.nullable(v.string())),
   triton: v.optional(v.nullable(v.string())),
+  validated_torch: v.optional(v.nullable(v.string())),
 });
 
 export type EngineBranches = v.InferOutput<typeof engineBranchesSchema>;

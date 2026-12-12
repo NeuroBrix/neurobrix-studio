@@ -269,6 +269,23 @@
     </div>
   </div>
 
+  {#if studio.backendSwitchedNotice}
+    <div
+      role="status"
+      data-testid="backend-switched-notice"
+      class="flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-950 dark:text-sky-100"
+    >
+      <span>{studio.backendSwitchedNotice}</span>
+      <button
+        type="button"
+        onclick={() => studio.dismissBackendSwitchedNotice()}
+        class="rounded border px-2 py-0.5 text-[11px] hover:bg-background/60"
+      >
+        {i18n.t.workspace.torchPreflightDismiss}
+      </button>
+    </div>
+  {/if}
+
   {#if studio.torchPreflightIssue}
     {@const issue = studio.torchPreflightIssue}
     <div
@@ -280,11 +297,20 @@
         <div class="space-y-1.5">
           <p class="font-semibold">{i18n.t.workspace.torchPreflightTitle}</p>
           <p>
-            {issue.installed
-              ? i18n.t.workspace.torchPreflightMismatch
-                  .replace("{installed}", issue.installed)
-                  .replace("{expected}", issue.expected)
-              : i18n.t.workspace.torchPreflightMissing.replace("{expected}", issue.expected)}
+            {#if issue.installed}
+              {issue.expected
+                ? i18n.t.workspace.torchPreflightMismatch
+                    .replace("{installed}", issue.installed)
+                    .replace("{expected}", issue.expected)
+                : i18n.t.workspace.torchPreflightMismatchUnknownExpected.replace(
+                    "{installed}",
+                    issue.installed,
+                  )}
+            {:else}
+              {issue.expected
+                ? i18n.t.workspace.torchPreflightMissing.replace("{expected}", issue.expected)
+                : i18n.t.workspace.torchPreflightMissingUnknownExpected}
+            {/if}
           </p>
           <div class="flex flex-wrap items-center gap-2 pt-1">
             {#if issue.tritonAvailable}
@@ -300,7 +326,7 @@
             <span class="text-muted-foreground">
               {i18n.t.workspace.torchPreflightInstallHint}
               <code class="ml-1 rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px]">
-                pip install torch=={issue.expected}
+                neurobrix setup --branch pytorch
               </code>
             </span>
           </div>

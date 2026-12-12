@@ -25,40 +25,49 @@ const SAMPLE_MODEL: CatalogModel = {
   conversational: true,
 };
 
-describe("StudioStore quantization flags & torch preflight", () => {
+describe("StudioStore optimization flags & torch preflight", () => {
   afterEach(() => {
     native.invoke.mockReset();
     studio.settings = { ...DEFAULT_SETTINGS };
     studio.engineAvailability = { state: "absent" };
     studio.serveStatus = { state: "stopped", port: DEFAULT_SETTINGS.servePort };
     studio.torchPreflightIssue = null;
+    studio.backendSwitchedNotice = null;
     studio.selectedModel = null;
     studio.serveStarting = false;
   });
 
-  test("ensureServing blocks compiled mode on torch mismatch and switchToTritonAndServe launches with 0.8.1 flags", async () => {
+  test("ensureServing refreshes availability when absent (autoCheckUpdates off), blocks mismatch, and switchToTritonAndServe notifies & launches", async () => {
     studio.settings = {
       ...DEFAULT_SETTINGS,
+      autoCheckUpdates: false,
       backend: "compiled",
-      weightQuant: "int4_hadamard",
-      keepOriginalWeights: false,
+      weightQuant: "int8",
       kvQuant: "fp8",
       ssdStreamBudgetMb: 512,
       chunkedPrefillTokens: 256,
       speculative: "ngram",
     };
-    studio.engineAvailability = {
-      state: "compatible",
-      engine_version: "0.8.1",
-      branches: { torch: "2.6.0+cu124", triton: "3.8.0" },
-    };
+    studio.engineAvailability = { state: "absent" };
     studio.selectedModel = SAMPLE_MODEL;
 
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_discovery") {
+        return {
+          state: "compatible",
+          engine_version: "0.8.2",
+          branches: { torch: "2.13.0+cu124", triton: "3.8.0", validated_torch: "2.14.0" },
+        };
+      }
+      return undefined;
+    });
+
     await studio.ensureServing(SAMPLE_MODEL);
-    expect(native.invoke).not.toHaveBeenCalled();
+    expect(native.invoke).toHaveBeenCalledWith("engine_discovery");
+    expect(native.invoke).not.toHaveBeenCalledWith("serve_start", expect.anything());
     expect(studio.torchPreflightIssue).toEqual({
       kind: "version_mismatch",
-      installed: "2.6.0+cu124",
+      installed: "2.13.0+cu124",
       expected: "2.14.0",
       tritonAvailable: true,
     });
@@ -71,7 +80,7 @@ describe("StudioStore quantization flags & torch preflight", () => {
           model: SAMPLE_MODEL.slug,
           baseUrl: "http://127.0.0.1:8765/v1",
           port: 8765,
-          runtimeQuant: { mode: "int4_hadamard", savedMb: 4096.0, quantTimeS: 2.5 },
+          runtimeQuant: { mode: "int8", savedMb: 984.9, quantTimeS: 0.125 },
         };
       }
       return undefined;
@@ -79,6 +88,7 @@ describe("StudioStore quantization flags & torch preflight", () => {
 
     await studio.switchToTritonAndServe(SAMPLE_MODEL);
     expect(studio.settings.backend).toBe("triton");
+    expect(studio.backendSwitchedNotice).toBeTruthy();
     expect(studio.torchPreflightIssue).toBeNull();
     expect(studio.serveStatus.state).toBe("running_owned");
 
@@ -87,8 +97,7 @@ describe("StudioStore quantization flags & torch preflight", () => {
       config: expect.objectContaining({
         model: SAMPLE_MODEL.slug,
         backend: "triton",
-        weightQuant: "int4_hadamard",
-        keepOriginalWeights: false,
+        weightQuant: "int8",
         kvQuant: "fp8",
         ssdStreamBudgetMb: 512,
         chunkedPrefillTokens: 256,
@@ -97,21 +106,29 @@ describe("StudioStore quantization flags & torch preflight", () => {
     });
   });
 
-  test("extracts torchPreflightIssue from serve_start failure diagnostics", async () => {
+  test("extracts torchPreflightIssue from verbatim engine v0.8.1 failure diagnostics", async () => {
     studio.settings = { ...DEFAULT_SETTINGS, backend: "auto" };
     studio.engineAvailability = { state: "absent" };
 
-    native.invoke.mockResolvedValueOnce({
-      state: "failed",
-      reason: "neurobrix serve exited before becoming ready (exit code: 1).",
-      diagnostics:
-        "RuntimeError: ZERO FALLBACK: this engine is validated with torch 2.14.0, no other; this environment has torch 2.6.0+cu124.",
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_discovery") {
+        return { state: "absent" };
+      }
+      if (command === "serve_start") {
+        return {
+          state: "failed",
+          reason: "neurobrix serve exited before becoming ready (exit code: 1).",
+          diagnostics:
+            "RuntimeError: ZERO FALLBACK: this engine is validated with torch 2.14.0, no other; this environment has torch 2.13.0+cu124: run 'neurobrix setup --branch pytorch' or use --triton.",
+        };
+      }
+      return undefined;
     });
 
     await studio.ensureServing(SAMPLE_MODEL);
     expect(studio.torchPreflightIssue).toEqual({
       kind: "version_mismatch",
-      installed: "2.6.0+cu124",
+      installed: "2.13.0+cu124",
       expected: "2.14.0",
       tritonAvailable: true,
     });

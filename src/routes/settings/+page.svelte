@@ -25,6 +25,7 @@
   import {
     formatBytes,
     type GpuSelectionMode,
+    getEngineServeFlags,
     type StudioSettings,
     type StudioTheme,
   } from "#lib/services/studio.js";
@@ -33,6 +34,11 @@
   let draft = $state<StudioSettings>({ ...studio.settings });
   let savedNotice = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
+  let supportedServeFlags = $state.raw<Set<string> | null>(null);
+
+  function isFlagSupported(flag: string): boolean {
+    return supportedServeFlags === null || supportedServeFlags.has(flag);
+  }
 
   const signedInUser = $derived(
     studio.authStatus.state === "signed_in" ? studio.authStatus.user : null,
@@ -89,6 +95,13 @@
 
   onMount(() => {
     void refreshEngine();
+    void getEngineServeFlags()
+      .then((flags) => {
+        if (flags.length > 0) {
+          supportedServeFlags = new Set(flags);
+        }
+      })
+      .catch(() => {});
   });
 
   $effect(() => {
@@ -624,40 +637,56 @@
           <span class="font-medium">{i18n.t.settings.weightQuantLabel}</span>
           <select
             bind:value={draft.weightQuant}
+            disabled={!isFlagSupported("--quantize-weights")}
             data-testid="setting-weight-quant"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
           >
             <option value="none">{i18n.t.settings.weightQuantNone}</option>
             <option value="int8">{i18n.t.settings.weightQuantInt8}</option>
-            <option value="int4">{i18n.t.settings.weightQuantInt4}</option>
-            <option value="int4_hadamard">{i18n.t.settings.weightQuantInt4Hadamard}</option>
           </select>
+          {#if !isFlagSupported("--quantize-weights")}
+            <span class="block text-[11px] text-muted-foreground">
+              {i18n.t.settings.flagUnsupportedByEngine}
+            </span>
+          {/if}
         </label>
 
         <label class="space-y-1 text-sm">
           <span class="font-medium">{i18n.t.settings.kvQuantLabel}</span>
           <select
             bind:value={draft.kvQuant}
+            disabled={!isFlagSupported("--kv-quant")}
             data-testid="setting-kv-quant"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
           >
             <option value="none">{i18n.t.settings.kvQuantNone}</option>
             <option value="int8">{i18n.t.settings.kvQuantInt8}</option>
             <option value="fp8">{i18n.t.settings.kvQuantFp8}</option>
             <option value="int4_asymmetric">{i18n.t.settings.kvQuantInt4Asymmetric}</option>
           </select>
+          {#if !isFlagSupported("--kv-quant")}
+            <span class="block text-[11px] text-muted-foreground">
+              {i18n.t.settings.flagUnsupportedByEngine}
+            </span>
+          {/if}
         </label>
 
         <label class="space-y-1 text-sm">
           <span class="font-medium">{i18n.t.settings.speculativeLabel}</span>
           <select
             bind:value={draft.speculative}
+            disabled={!isFlagSupported("--speculative")}
             data-testid="setting-speculative"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
           >
             <option value="none">{i18n.t.settings.speculativeNone}</option>
             <option value="ngram">{i18n.t.settings.speculativeNgram}</option>
           </select>
+          {#if !isFlagSupported("--speculative")}
+            <span class="block text-[11px] text-muted-foreground">
+              {i18n.t.settings.flagUnsupportedByEngine}
+            </span>
+          {/if}
         </label>
 
         <label class="space-y-1 text-sm">
@@ -666,6 +695,7 @@
             type="number"
             min="0"
             step="64"
+            disabled={!isFlagSupported("--ssd-stream-budget-mb")}
             value={draft.ssdStreamBudgetMb ?? ""}
             oninput={(e) => {
               draft = {
@@ -675,8 +705,13 @@
             }}
             placeholder={i18n.t.settings.ssdStreamBudgetPlaceholder}
             data-testid="setting-ssd-stream-budget"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
           >
+          {#if !isFlagSupported("--ssd-stream-budget-mb")}
+            <span class="block text-[11px] text-muted-foreground">
+              {i18n.t.settings.flagUnsupportedByEngine}
+            </span>
+          {/if}
         </label>
 
         <label class="space-y-1 text-sm">
@@ -685,6 +720,7 @@
             type="number"
             min="0"
             step="64"
+            disabled={!isFlagSupported("--chunked-prefill-tokens")}
             value={draft.chunkedPrefillTokens ?? ""}
             oninput={(e) => {
               draft = {
@@ -694,23 +730,15 @@
             }}
             placeholder={i18n.t.settings.chunkedPrefillPlaceholder}
             data-testid="setting-chunked-prefill"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
           >
+          {#if !isFlagSupported("--chunked-prefill-tokens")}
+            <span class="block text-[11px] text-muted-foreground">
+              {i18n.t.settings.flagUnsupportedByEngine}
+            </span>
+          {/if}
         </label>
       </div>
-
-      <label class="flex cursor-pointer items-start gap-2.5 text-xs">
-        <input
-          type="checkbox"
-          bind:checked={draft.keepOriginalWeights}
-          data-testid="setting-keep-original-weights"
-          class="mt-0.5 size-4 accent-primary"
-        >
-        <span>
-          <span class="font-medium">{i18n.t.settings.keepOriginalWeightsLabel}</span>
-          <span class="block text-muted-foreground">{i18n.t.settings.keepOriginalWeightsHelp}</span>
-        </span>
-      </label>
     </div>
   </div>
 

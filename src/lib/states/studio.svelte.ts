@@ -144,6 +144,7 @@ export class StudioState {
   serveStarting = $state(false);
   serveStopping = $state(false);
   torchPreflightIssue = $state.raw<TorchPreflightIssue | null>(null);
+  backendSwitchedNotice = $state<string | null>(null);
   activeServeConfig = $state<{
     backend: StudioSettings["backend"];
     hardwareProfile: string;
@@ -384,6 +385,16 @@ export class StudioState {
     if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
       return;
     }
+    if (this.engineAvailability.state !== "compatible" && isNativeRuntime()) {
+      try {
+        const refreshed = await getEngineAvailability();
+        if (refreshed && typeof refreshed === "object" && "state" in refreshed) {
+          this.engineAvailability = refreshed;
+        }
+      } catch {
+        // Best-effort probe; engine refusal diagnostics remain the fallback.
+      }
+    }
     const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
     if (preflightIssue) {
       this.torchPreflightIssue = preflightIssue;
@@ -422,7 +433,6 @@ export class StudioState {
           disableUpdateCheck: this.settings.disableUpdateCheck,
           extraArgs,
           weightQuant: this.settings.weightQuant,
-          keepOriginalWeights: this.settings.keepOriginalWeights,
           kvQuant: this.settings.kvQuant,
           ssdStreamBudgetMb: this.settings.ssdStreamBudgetMb,
           chunkedPrefillTokens: this.settings.chunkedPrefillTokens,
@@ -460,9 +470,14 @@ export class StudioState {
     this.torchPreflightIssue = null;
   }
 
+  dismissBackendSwitchedNotice(): void {
+    this.backendSwitchedNotice = null;
+  }
+
   async switchToTritonAndServe(model?: CatalogModel | null): Promise<void> {
     this.torchPreflightIssue = null;
     await this.updateSettings({ ...this.settings, backend: "triton" });
+    this.backendSwitchedNotice = i18n.t.workspace.torchPreflightSwitchedNotice;
     const target = model ?? this.selectedModel;
     if (target) {
       await this.ensureServing(target);

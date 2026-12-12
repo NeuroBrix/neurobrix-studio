@@ -71,10 +71,16 @@ export const ar: Messages = {
     torchPreflightTitle: "عدم تطابق إصدار PyTorch لوضع --compiled",
     torchPreflightMismatch:
       "تحتوي هذه البيئة على torch {installed}، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
+    torchPreflightMismatchUnknownExpected:
+      "تحتوي هذه البيئة على torch {installed}، وهو لا يطابق إصدار PyTorch المعتمد للمحرك.",
     torchPreflightMissing:
       "لم يتم تثبيت PyTorch في هذه البيئة، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
+    torchPreflightMissingUnknownExpected:
+      "لم يتم تثبيت PyTorch في هذه البيئة، بينما يتطلب وضع --compiled إصدار PyTorch المعتمد للمحرك.",
     torchPreflightSwitchTriton: "التبديل إلى --triton (بدون PyTorch) والتشغيل",
-    torchPreflightInstallHint: "أو قم بمواءمة PyTorch في تلك البيئة:",
+    torchPreflightSwitchedNotice:
+      "تم تحديث وضع المحرك الافتراضي في الإعدادات إلى --triton (بدون PyTorch).",
+    torchPreflightInstallHint: "أو قم بمواءمة PyTorch لهذه البيئة:",
     torchPreflightDismiss: "إغلاق",
   },
   hubModal: {
@@ -243,15 +249,11 @@ export const ar: Messages = {
     timeoutPlaceholder: "1800",
     apiKeyFileLabel: "ملف مفتاح API (--api-key-file)",
     apiKeyFilePlaceholder: "مسار اختياري لملف مفتاح المصادقة",
-    quantizationSection: "التكميم أثناء التشغيل وتحسينات 0.8.1",
+    quantizationSection: "تحسينات الاستدلال",
+    flagUnsupportedByEngine: "غير مدعوم من إصدار المحرك المثبت؛ سيتم تجاهله حتى التحديث.",
     weightQuantLabel: "تكميم النموذج",
     weightQuantNone: "بدون (الدقة الكاملة)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
-    weightQuantInt4: "INT4 (--quantize-weights int4)",
-    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
-    keepOriginalWeightsLabel: "الاحتفاظ بالأوزان الأصلية في الذاكرة المؤقتة",
-    keepOriginalWeightsHelp:
-      "عند إلغاء التحديد، يتم تمرير --drop-original-weights لتوفير مساحة القرص بعد التكميم.",
     kvQuantLabel: "تكميم ذاكرة KV المؤقتة",
     kvQuantNone: "بدون",
     kvQuantInt8: "INT8 (--kv-quant int8)",

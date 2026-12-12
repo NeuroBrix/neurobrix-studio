@@ -73,10 +73,16 @@ export const fr: Messages = {
     torchPreflightTitle: "Version PyTorch incompatible pour le mode --compiled",
     torchPreflightMismatch:
       "Cet environnement utilise torch {installed}, alors que le mode --compiled exige torch {expected}.",
+    torchPreflightMismatchUnknownExpected:
+      "Cet environnement utilise torch {installed}, qui ne correspond pas à la version PyTorch validée par le moteur.",
     torchPreflightMissing:
       "PyTorch n'est pas installé dans cet environnement, alors que le mode --compiled exige torch {expected}.",
+    torchPreflightMissingUnknownExpected:
+      "PyTorch n'est pas installé dans cet environnement, alors que le mode --compiled exige la version PyTorch validée par le moteur.",
     torchPreflightSwitchTriton: "Basculer en --triton (zéro PyTorch) et lancer",
-    torchPreflightInstallHint: "Ou alignez PyTorch dans cet environnement :",
+    torchPreflightSwitchedNotice:
+      "Le mode moteur par défaut dans Réglages a été mis à jour vers --triton (zéro PyTorch).",
+    torchPreflightInstallHint: "Ou alignez PyTorch pour cet environnement :",
     torchPreflightDismiss: "Fermer",
   },
   hubModal: {
@@ -253,15 +259,12 @@ export const fr: Messages = {
     timeoutPlaceholder: "1800",
     apiKeyFileLabel: "Fichier clé API (--api-key-file)",
     apiKeyFilePlaceholder: "Chemin optionnel vers la clé d'auth HTTP",
-    quantizationSection: "Quantification à l'exécution & Optimisations 0.8.1",
+    quantizationSection: "Optimisations d'inférence",
+    flagUnsupportedByEngine:
+      "Non pris en charge par la version installée du moteur ; sera ignoré jusqu'à la mise à jour.",
     weightQuantLabel: "Quantification du modèle",
     weightQuantNone: "Aucune (précision d'origine)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
-    weightQuantInt4: "INT4 (--quantize-weights int4)",
-    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
-    keepOriginalWeightsLabel: "Conserver les poids d'origine en cache",
-    keepOriginalWeightsHelp:
-      "Si décoché, passe --drop-original-weights pour économiser de l'espace disque après quantification.",
     kvQuantLabel: "Quantification du cache KV",
     kvQuantNone: "Aucune",
     kvQuantInt8: "INT8 (--kv-quant int8)",

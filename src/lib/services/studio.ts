@@ -29,7 +29,7 @@ export type StudioTheme = "system" | "light" | "dark";
 export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
-export type WeightQuantMode = "none" | "int8" | "int4" | "int4_hadamard";
+export type WeightQuantMode = "none" | "int8";
 export type KvQuantMode = "none" | "int8" | "fp8" | "int4_asymmetric";
 export type SpeculativeMode = "none" | "ngram";
 
@@ -79,7 +79,6 @@ export interface StudioSettings {
   autoCheckUpdates: boolean;
   extraServeFlags: string;
   weightQuant: WeightQuantMode;
-  keepOriginalWeights: boolean;
   kvQuant: KvQuantMode;
   ssdStreamBudgetMb: number | null;
   chunkedPrefillTokens: number | null;
@@ -119,7 +118,6 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   autoCheckUpdates: true,
   extraServeFlags: "",
   weightQuant: "none",
-  keepOriginalWeights: true,
   kvQuant: "none",
   ssdStreamBudgetMb: null,
   chunkedPrefillTokens: null,
@@ -519,7 +517,6 @@ export async function startServe(config: {
   disableUpdateCheck?: boolean;
   extraArgs?: string[];
   weightQuant?: WeightQuantMode;
-  keepOriginalWeights?: boolean;
   kvQuant?: KvQuantMode;
   ssdStreamBudgetMb?: number | null;
   chunkedPrefillTokens?: number | null;
@@ -534,6 +531,11 @@ export async function startServe(config: {
 export async function stopServe(port: number): Promise<ServeStatus> {
   if (!isTauri()) return { state: "stopped", port };
   return invoke<ServeStatus>("serve_stop", { port });
+}
+
+export async function getEngineServeFlags(): Promise<string[]> {
+  if (!isTauri()) return [];
+  return invoke<string[]>("engine_serve_flags");
 }
 
 export const releaseCheckSchema = v.object({

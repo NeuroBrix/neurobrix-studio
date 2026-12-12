@@ -89,8 +89,11 @@ export interface Messages {
     runtimeQuantBadge: string;
     torchPreflightTitle: string;
     torchPreflightMismatch: string;
+    torchPreflightMismatchUnknownExpected: string;
     torchPreflightMissing: string;
+    torchPreflightMissingUnknownExpected: string;
     torchPreflightSwitchTriton: string;
+    torchPreflightSwitchedNotice: string;
     torchPreflightInstallHint: string;
     torchPreflightDismiss: string;
   };
@@ -254,13 +257,10 @@ export interface Messages {
     apiKeyFileLabel: string;
     apiKeyFilePlaceholder: string;
     quantizationSection: string;
+    flagUnsupportedByEngine: string;
     weightQuantLabel: string;
     weightQuantNone: string;
     weightQuantInt8: string;
-    weightQuantInt4: string;
-    weightQuantInt4Hadamard: string;
-    keepOriginalWeightsLabel: string;
-    keepOriginalWeightsHelp: string;
     kvQuantLabel: string;
     kvQuantNone: string;
     kvQuantInt8: string;

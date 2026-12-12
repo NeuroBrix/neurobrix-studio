@@ -73,10 +73,16 @@ export const en: Messages = {
     torchPreflightTitle: "PyTorch version mismatch for --compiled mode",
     torchPreflightMismatch:
       "This environment has torch {installed}, while --compiled mode requires torch {expected}.",
+    torchPreflightMismatchUnknownExpected:
+      "This environment has torch {installed}, which does not match the engine's validated PyTorch version.",
     torchPreflightMissing:
       "PyTorch is not installed in this environment, while --compiled mode requires torch {expected}.",
+    torchPreflightMissingUnknownExpected:
+      "PyTorch is not installed in this environment, while --compiled mode requires the engine's validated PyTorch build.",
     torchPreflightSwitchTriton: "Switch to --triton (zero-PyTorch) & launch",
-    torchPreflightInstallHint: "Or align PyTorch in that environment:",
+    torchPreflightSwitchedNotice:
+      "Default engine mode in Settings was updated to --triton (zero-PyTorch).",
+    torchPreflightInstallHint: "Or align PyTorch for this environment:",
     torchPreflightDismiss: "Dismiss",
   },
   hubModal: {
@@ -248,15 +254,12 @@ export const en: Messages = {
     timeoutPlaceholder: "1800",
     apiKeyFileLabel: "API key file (--api-key-file)",
     apiKeyFilePlaceholder: "Optional path to HTTP bearer auth key file",
-    quantizationSection: "Runtime Quantization & 0.8.1 Optimizations",
+    quantizationSection: "Inference Optimizations",
+    flagUnsupportedByEngine:
+      "Not supported by the installed engine release; will be omitted until upgraded.",
     weightQuantLabel: "Model Quantization",
     weightQuantNone: "None (full precision)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
-    weightQuantInt4: "INT4 (--quantize-weights int4)",
-    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
-    keepOriginalWeightsLabel: "Keep original weights in cache",
-    keepOriginalWeightsHelp:
-      "When unchecked, passes --drop-original-weights to save disk space after quantization.",
     kvQuantLabel: "KV Cache Quantization",
     kvQuantNone: "None",
     kvQuantInt8: "INT8 (--kv-quant int8)",

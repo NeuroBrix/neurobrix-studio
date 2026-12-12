@@ -5,11 +5,14 @@ import {
   checkTorchPreflight,
   isTorchVersionValidated,
   parseTorchMismatchFromDiagnostics,
-  VALIDATED_TORCH_VERSION,
 } from "./torch-preflight.js";
 
 function makeCompatible(
-  branches: { torch?: string | null; triton?: string | null } | null,
+  branches: {
+    torch?: string | null;
+    triton?: string | null;
+    validated_torch?: string | null;
+  } | null,
 ): EngineAvailability {
   return {
     state: "compatible",
@@ -19,11 +22,11 @@ function makeCompatible(
 }
 
 describe("torch-preflight", () => {
-  test("validates torch 2.14.0 with or without PEP 440 local suffix", () => {
-    expect(isTorchVersionValidated("2.14.0")).toBe(true);
-    expect(isTorchVersionValidated("2.14.0+cu124")).toBe(true);
-    expect(isTorchVersionValidated("2.6.0+cu124")).toBe(false);
-    expect(isTorchVersionValidated("2.13.1")).toBe(false);
+  test("validates installed torch against engine-provided expected version", () => {
+    expect(isTorchVersionValidated("2.14.0", "2.14.0")).toBe(true);
+    expect(isTorchVersionValidated("2.14.0+cu124", "2.14.0")).toBe(true);
+    expect(isTorchVersionValidated("2.13.0+cu124", "2.14.0")).toBe(false);
+    expect(isTorchVersionValidated("2.15.0", "2.15.0")).toBe(true);
   });
 
   test("backendRequiresTorch identifies compiled/pytorch/sequential vs triton/auto", () => {
@@ -32,38 +35,45 @@ describe("torch-preflight", () => {
     expect(backendRequiresTorch("sequential")).toBe(true);
     expect(backendRequiresTorch("triton")).toBe(false);
     expect(backendRequiresTorch("triton_sequential")).toBe(false);
-    expect(backendRequiresTorch("auto", { torch: "2.6.0", triton: "3.8.0" })).toBe(false);
-    expect(backendRequiresTorch("auto", { torch: "2.6.0", triton: null })).toBe(true);
+    expect(backendRequiresTorch("auto", { torch: "2.13.0", triton: "3.8.0" })).toBe(false);
+    expect(backendRequiresTorch("auto", { torch: "2.13.0", triton: null })).toBe(true);
   });
 
-  test("checkTorchPreflight flags mismatch on compiled and allows triton", () => {
-    const avail = makeCompatible({ torch: "2.6.0+cu124", triton: "3.8.0" });
-    expect(checkTorchPreflight("compiled", avail)).toEqual({
+  test("checkTorchPreflight flags mismatch using engine validated_torch and flags missing torch", () => {
+    const availWithExpected = makeCompatible({
+      torch: "2.13.0+cu124",
+      triton: "3.8.0",
+      validated_torch: "2.14.0",
+    });
+    expect(checkTorchPreflight("compiled", availWithExpected)).toEqual({
       kind: "version_mismatch",
-      installed: "2.6.0+cu124",
-      expected: VALIDATED_TORCH_VERSION,
+      installed: "2.13.0+cu124",
+      expected: "2.14.0",
       tritonAvailable: true,
     });
-    expect(checkTorchPreflight("triton", avail)).toBeNull();
+    expect(checkTorchPreflight("triton", availWithExpected)).toBeNull();
     expect(
-      checkTorchPreflight("compiled", makeCompatible({ torch: "2.14.0+cu124", triton: "3.8.0" })),
+      checkTorchPreflight(
+        "compiled",
+        makeCompatible({ torch: "2.14.0+cu124", triton: "3.8.0", validated_torch: "2.14.0" }),
+      ),
     ).toBeNull();
     expect(
       checkTorchPreflight("compiled", makeCompatible({ torch: null, triton: "3.8.0" })),
     ).toEqual({
       kind: "missing",
       installed: null,
-      expected: VALIDATED_TORCH_VERSION,
+      expected: null,
       tritonAvailable: true,
     });
   });
 
-  test("parseTorchMismatchFromDiagnostics extracts version mismatch from ZERO FALLBACK error", () => {
-    const diag =
-      "RuntimeError: ZERO FALLBACK: this engine is validated with torch 2.14.0, no other; this environment has torch 2.6.0+cu124.";
-    expect(parseTorchMismatchFromDiagnostics(diag)).toEqual({
+  test("parseTorchMismatchFromDiagnostics parses verbatim engine v0.8.1 stderr without trailing colon", () => {
+    const verbatim =
+      "RuntimeError: ZERO FALLBACK: this engine is validated with torch 2.14.0, no other; this environment has torch 2.13.0+cu124: run 'neurobrix setup --branch pytorch' or use --triton.";
+    expect(parseTorchMismatchFromDiagnostics(verbatim)).toEqual({
       kind: "version_mismatch",
-      installed: "2.6.0+cu124",
+      installed: "2.13.0+cu124",
       expected: "2.14.0",
       tritonAvailable: true,
     });

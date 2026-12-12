@@ -73,10 +73,16 @@ export const es: Messages = {
     torchPreflightTitle: "Versión de PyTorch incompatible para el modo --compiled",
     torchPreflightMismatch:
       "Este entorno tiene torch {installed}, mientras que el modo --compiled requiere torch {expected}.",
+    torchPreflightMismatchUnknownExpected:
+      "Este entorno tiene torch {installed}, que no coincide con la versión de PyTorch validada por el motor.",
     torchPreflightMissing:
       "PyTorch no está instalado en este entorno, mientras que el modo --compiled requiere torch {expected}.",
+    torchPreflightMissingUnknownExpected:
+      "PyTorch no está instalado en este entorno, mientras que el modo --compiled requiere la versión de PyTorch validada por el motor.",
     torchPreflightSwitchTriton: "Cambiar a --triton (sin PyTorch) y ejecutar",
-    torchPreflightInstallHint: "O alinee PyTorch en ese entorno:",
+    torchPreflightSwitchedNotice:
+      "El modo de motor predeterminado en Ajustes se actualizó a --triton (sin PyTorch).",
+    torchPreflightInstallHint: "O alinee PyTorch para este entorno:",
     torchPreflightDismiss: "Cerrar",
   },
   hubModal: {
@@ -250,15 +256,12 @@ export const es: Messages = {
     timeoutPlaceholder: "1800",
     apiKeyFileLabel: "Archivo de clave API (--api-key-file)",
     apiKeyFilePlaceholder: "Ruta opcional al archivo de clave HTTP",
-    quantizationSection: "Cuantización en ejecución y optimizaciones 0.8.1",
+    quantizationSection: "Optimizaciones de inferencia",
+    flagUnsupportedByEngine:
+      "No compatible con la versión instalada del motor; se omitirá hasta actualizar.",
     weightQuantLabel: "Cuantización del modelo",
     weightQuantNone: "Ninguna (precisión original)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
-    weightQuantInt4: "INT4 (--quantize-weights int4)",
-    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
-    keepOriginalWeightsLabel: "Conservar pesos originales en caché",
-    keepOriginalWeightsHelp:
-      "Si se desmarca, pasa --drop-original-weights para ahorrar espacio en disco tras cuantizar.",
     kvQuantLabel: "Cuantización de caché KV",
     kvQuantNone: "Ninguna",
     kvQuantInt8: "INT8 (--kv-quant int8)",

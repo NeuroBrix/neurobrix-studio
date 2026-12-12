@@ -46,6 +46,8 @@ pub struct EngineBranches {
     pub torch: Option<String>,
     #[serde(default)]
     pub triton: Option<String>,
+    #[serde(default)]
+    pub validated_torch: Option<String>,
 }
 
 /// Read-only discovery result; every state is rendered explicitly, never a crash or silent fallback.

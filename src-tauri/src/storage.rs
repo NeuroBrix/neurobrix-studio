@@ -33,10 +33,6 @@ fn default_none_mode() -> String {
     "none".into()
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSettings {
@@ -118,12 +114,9 @@ pub struct StudioSettings {
     pub auto_check_updates: bool,
     /// Extra CLI flags passed to `neurobrix serve`
     pub extra_serve_flags: String,
-    /// Runtime 2D linear weight quantization mode: "none", "int8", "int4", "int4_hadamard"
+    /// Runtime 2D linear weight quantization mode: "none" or "int8"
     #[serde(default = "default_none_mode")]
     pub weight_quant: String,
-    /// Keep original unquantized weights in cache (when false, passes `--drop-original-weights`)
-    #[serde(default = "default_true")]
-    pub keep_original_weights: bool,
     /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric"
     #[serde(default = "default_none_mode")]
     pub kv_quant: String,
@@ -173,7 +166,6 @@ impl Default for StudioSettings {
             auto_check_updates: true,
             extra_serve_flags: String::new(),
             weight_quant: default_none_mode(),
-            keep_original_weights: true,
             kv_quant: default_none_mode(),
             ssd_stream_budget_mb: None,
             chunked_prefill_tokens: None,
@@ -709,7 +701,6 @@ mod tests {
         assert_eq!(loaded.schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
         assert_eq!(loaded.max_tokens, None);
         assert_eq!(loaded.weight_quant, "none");
-        assert!(loaded.keep_original_weights);
         assert_eq!(loaded.kv_quant, "none");
         assert_eq!(loaded.ssd_stream_budget_mb, None);
         assert_eq!(loaded.chunked_prefill_tokens, None);
