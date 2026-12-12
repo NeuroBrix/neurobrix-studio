@@ -105,4 +105,30 @@ describe("Models library page", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     spy.mockRestore();
   });
+
+  test("renders lifecycle error alert when serve fails and disables Stop while serveStarting", async () => {
+    const prevStatus = studio.serveStatus;
+    const prevError = studio.inferenceError;
+    const prevStarting = studio.serveStarting;
+    studio.serveStatus = {
+      state: "running_owned",
+      model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+      baseUrl: "http://127.0.0.1:8765",
+      port: 8765,
+    };
+    studio.serveStarting = true;
+    studio.inferenceError = "Engine exited with status 1";
+
+    const screen = await render(ModelsPage);
+    await expect
+      .element(
+        screen.getByTestId("models-lifecycle-error").getByText("Engine exited with status 1"),
+      )
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Stop" })).toBeDisabled();
+
+    studio.serveStatus = prevStatus;
+    studio.inferenceError = prevError;
+    studio.serveStarting = prevStarting;
+  });
 });

@@ -22,6 +22,7 @@ export const en: Messages = {
     modelButton: "Model",
     selectModel: "Select a model",
     noModelSelected: "No model selected",
+    engineNotReady: "Engine is not ready to serve the selected model.",
     familiesHeading: "Model families",
     cachedLocal: "Cached locally",
     availableOnHub: "Download from Hub",

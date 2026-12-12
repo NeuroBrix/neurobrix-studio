@@ -47,4 +47,18 @@ describe("StudioState signOut failure handling", () => {
     expect(state.authError).toBeNull();
     expect(state.authStatus).toEqual({ state: "signed_out" });
   });
+
+  test("surfaces avatar cleanup warning in authError when sign-out returns a warning", async () => {
+    const state = new StudioState();
+    state.authStatus = SIGNED_IN;
+    mockSignOutFromHub.mockResolvedValueOnce({
+      state: "signed_out",
+      warning: "Could not remove cached avatar",
+    });
+
+    await state.signOut();
+
+    expect(state.authStatus.state).toBe("signed_out");
+    expect(state.authError).toBe("Could not remove cached avatar");
+  });
 });

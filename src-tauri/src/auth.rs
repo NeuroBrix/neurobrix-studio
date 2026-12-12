@@ -1049,4 +1049,32 @@ mod tests {
         assert!(parse_callback_query("/callback?code=abc.123&state=wrong", "xyz999").is_err());
         assert!(parse_callback_query("/callback?state=xyz999", "xyz999").is_err());
     }
+
+    #[test]
+    fn clear_stored_auth_returns_warning_when_avatar_removal_fails_but_still_clears_credentials() {
+        let dir =
+            std::env::temp_dir().join(format!("studio-auth-clear-warn-{}", random_base64url(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let stored = StoredAuth {
+            token: "tok".into(),
+            expires_at: None,
+            user: user("u1"),
+        };
+        save_stored_auth(&dir, &stored).unwrap();
+        // A directory at avatar_cache.png makes fs::remove_file fail on all platforms.
+        fs::create_dir_all(dir.join("avatar_cache.png")).unwrap();
+
+        let warning = clear_stored_auth(&dir);
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("Could not remove cached avatar")),
+            "expected avatar removal warning, got {warning:?}"
+        );
+        assert!(
+            !auth_file_path(&dir).exists(),
+            "credentials must still be removed when avatar cleanup fails"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

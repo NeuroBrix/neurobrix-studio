@@ -738,7 +738,7 @@ export class StudioState {
       this.serveStatus.state !== "running_external" &&
       !(this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug)
     ) {
-      this.inferenceError = "Engine is not ready to serve the selected model.";
+      this.inferenceError = i18n.t.workspace.engineNotReady;
       return false;
     }
     return true;
@@ -778,7 +778,7 @@ export class StudioState {
       const ready = await this.loadModel(target);
       if (!ready) {
         if (this.inferenceError === null) this.noteServeFailure(target);
-        this.inferenceError ??= "Engine is not ready to serve the selected model.";
+        this.inferenceError ??= i18n.t.workspace.engineNotReady;
       }
     } catch (err: unknown) {
       this.inferenceError = err instanceof Error ? err.message : String(err);
@@ -817,7 +817,7 @@ export class StudioState {
     // The serve's own note first: an engine refusal (with the model update for an outdated
     // container), or the update a container outside the engine's range was already offered.
     if (this.inferenceError === null) this.noteServeFailure(model);
-    this.inferenceError ??= "Engine is not ready to serve the selected model.";
+    this.inferenceError ??= i18n.t.workspace.engineNotReady;
     const reason =
       this.serveStatus.state === "failed" ? this.serveStatus.reason : this.inferenceError;
     this.modelLoadLine = { model: model.name, replaced, phase: "error", reason };
