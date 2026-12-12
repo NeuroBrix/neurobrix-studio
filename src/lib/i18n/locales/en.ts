@@ -55,7 +55,7 @@ export const en: Messages = {
     cutAtContextEnd: "This answer stopped at the end of the context.",
     cutAtLengthLimit: "This answer stopped at its length limit.",
     engineNoteLabel: "A note from the engine",
-    statelessNotice: "Stateless generation mode — model weights remain warm in memory.",
+    statelessNotice: "Stateless generation mode - model weights remain warm in memory.",
     mediaPending: "Generating media on local hardware…",
     codeAgentBanner: "Background coding agent powered by nibux (NBX Code).",
     nibuxMissing:
@@ -101,7 +101,7 @@ export const en: Messages = {
     slowConsentNote:
       "On your current hardware, running this model uses a slower plan and will ask for your confirmation before starting generation.",
     slowPlanNotice:
-      "Slow execution plan — running on your current hardware will be slower than GPU execution.",
+      "Slow execution plan - running on your current hardware will be slower than GPU execution.",
     daemonCliNote: "Plan computed via CLI neurobrix plan ({daemon}).",
     planErrors: {
       unavailableFallback: "Pre-download plan is currently unavailable.",
@@ -171,7 +171,7 @@ export const en: Messages = {
     refresh: "Refresh",
     searchPlaceholder: "Filter by name, organization, or family…",
     totalCount: "Catalogue total",
-    hubOffline: "NeuroBrix Hub is unreachable — showing locally cached models only.",
+    hubOffline: "NeuroBrix Hub is unreachable - showing locally cached models only.",
     installedBadge: "Local",
     hubBadge: "Hub",
     useModel: "Load",
@@ -217,7 +217,7 @@ export const en: Messages = {
     installEngine: "Install the engine",
     upgradeNow: "Update engine now",
     upToDate: "Engine is up to date.",
-    upToDateAhead: "Engine is up to date ({installed} — newer than published {latest}).",
+    upToDateAhead: "Engine is up to date ({installed} - newer than published {latest}).",
     updateAvailable: "New engine release available:",
     engineFlagsSection: "Engine Configuration (neurobrix serve --http)",
     hardwareSection: "Hardware & Prism Placement",
@@ -235,7 +235,7 @@ export const en: Messages = {
     noGpusDetected: "No GPUs reported by neurobrix info --json (or engine not yet detected).",
     servingSection: "Execution Engine & Serving Daemon",
     backendLabel: "Execution mode",
-    backendAuto: "Auto (engine default — Triton)",
+    backendAuto: "Auto (engine default - Triton)",
     backendTriton: "Triton compiled (--triton)",
     backendTritonSeq: "Triton eager (--triton-sequential)",
     backendCompiled: "PyTorch compiled (--compiled)",
@@ -327,7 +327,7 @@ export const en: Messages = {
     gateSubtitle:
       "A free NeuroBrix Hub account is required to use Studio, download certified models, and sync your preferences.",
     gateProvidersNote:
-      "Opens your browser securely (RFC 8252 PKCE) — supports Google, GitHub, X, and Email & Password.",
+      "Opens your browser securely (RFC 8252 PKCE) - supports Google, GitHub, X, and Email & Password.",
     waitingForBrowser: "Waiting for sign-in in your browser…",
     cancelSignIn: "Cancel",
     signedInAs: "Signed in",

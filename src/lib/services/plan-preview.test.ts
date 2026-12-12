@@ -151,9 +151,9 @@ describe("modelPlanPreviewSchema & previewModelPlan", () => {
     expect(resolvePlanBytes(0, 0)).toBeNull();
     expect(resolvePlanBytes(null, 0, { allowZero: true })).toBe(0);
     expect(resolvePlanBytes(0, null, { allowZero: true })).toBe(0);
-    expect(formatBytes(0)).toBe("—");
+    expect(formatBytes(0)).toBe("-");
     expect(formatPlanBytes(0)).toBe("0 B");
-    expect(formatPlanBytes(null)).toBe("—");
+    expect(formatPlanBytes(null)).toBe("-");
   });
 
   test("localizes structured unavailable reasons and daemon CLI notes across all locales without 'cannot run'", () => {

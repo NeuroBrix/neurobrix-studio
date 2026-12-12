@@ -81,7 +81,7 @@ impl ProcessRunner for SystemProcessRunner {
     ) -> Result<ProcessOutcome, ProcessFailure> {
         let mut child = hidden_command(program)
             .args(args)
-            // The parent environment is inherited, never cleared — the
+            // The parent environment is inherited, never cleared - the
             // engine resolves PATH and home the way an interactive call
             // would. Explicit pairs name an instance (NBX_SOCKET_PATH).
             .envs(env.iter().cloned())

@@ -1,8 +1,8 @@
-# CodeRabbit — second reader on pull requests.
+# CodeRabbit - second reader on pull requests.
 #
 # It reads diffs; it runs nothing, so every finding is a hypothesis to check
 # against the code, not a verdict. Configured narrow on purpose: Biome already
-# handles formatting and lint, svelte-check handles types — CodeRabbit is here
+# handles formatting and lint, svelte-check handles types - CodeRabbit is here
 # for the defects a linter cannot see.
 #
 # The path instructions below restate rules that already live in CONVENTIONS.md
@@ -34,13 +34,13 @@ reviews:
   path_instructions:
     - path: "src/lib/services/**"
       instructions: >-
-        This is the trust boundary. External data — engine CLI output, daemon HTTP
-        responses, IPC payloads — starts as `unknown` and is validated with Valibot
+        This is the trust boundary. External data - engine CLI output, daemon HTTP
+        responses, IPC payloads - starts as `unknown` and is validated with Valibot
         before it is treated as a domain type. Flag any external value used as a model,
         progress event or response without passing a schema; any `as` cast or
         non-null assertion standing in for validation; any parse failure swallowed or
-        turned into a default value rather than surfaced; and any fabricated result —
-        a placeholder model, a fake progress figure, an invented capability — where the
+        turned into a default value rather than surfaced; and any fabricated result -
+        a placeholder model, a fake progress figure, an invented capability - where the
         engine has not answered. Studio reaches the engine only through its public CLI
         and serving daemon: flag any import of engine internals or any logic that
         duplicates what the engine owns.
@@ -54,8 +54,8 @@ reviews:
       instructions: >-
         Routes orchestrate; they do not transport. Flag fetch, IPC or response parsing
         done inline in a route or component instead of in a service. For Svelte 5, flag
-        newly introduced legacy syntax — `export let`, `on:` directives, slots, event
-        dispatchers — and props mutated instead of treated as read-only inputs.
+        newly introduced legacy syntax - `export let`, `on:` directives, slots, event
+        dispatchers - and props mutated instead of treated as read-only inputs.
     - path: "**/*.{ts,svelte}"
       instructions: >-
         Flag any user-facing text that presents scaffolded or planned behaviour as

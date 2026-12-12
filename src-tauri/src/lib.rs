@@ -648,7 +648,7 @@ async fn auth_sign_out(
 }
 
 /// Read-only: what answers on Studio's engine instance. A read never
-/// starts or stops anything — mutations happen only on explicit user
+/// starts or stops anything - mutations happen only on explicit user
 /// action. The `Result` wrapper satisfies Tauri's requirement for async
 /// commands with borrowed state; the error arm is never constructed.
 #[tauri::command]
@@ -668,7 +668,7 @@ async fn start_owned_daemon(
     manager.start(model_id).await
 }
 
-/// Stop the daemon this session owns — never one it does not. A stop is
+/// Stop the daemon this session owns - never one it does not. A stop is
 /// confirmed by process exit and instance-file cleanup; a timeout falls back
 /// to forced termination so no owned child is ever stranded.
 #[tauri::command]
@@ -696,7 +696,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // The Studio-named instance lives under the application cache
-            // directory — Tauri's path API, never a hand-built location.
+            // directory - Tauri's path API, never a hand-built location.
             let cache_dir = app.path().app_cache_dir()?;
             app.manage(DaemonManager::new(&cache_dir));
             Ok(())

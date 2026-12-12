@@ -368,7 +368,7 @@
               .replace("{latest}", latestVersion)}
           {:else}
             {i18n.t.settings.upToDate}
-            ({installedVersion ?? latestVersion ?? "—"})
+            ({installedVersion ?? latestVersion ?? "-"})
           {/if}
         </p>
       {/if}
@@ -503,10 +503,10 @@
                   class="size-4 accent-primary"
                 >
                 <span class="min-w-0 flex-1">
-                  <span class="block font-medium">GPU {gpu.index} — {gpu.name}</span>
+                  <span class="block font-medium">GPU {gpu.index} - {gpu.name}</span>
                   <span class="block text-muted-foreground">
                     {formatBytes(gpu.memory_bytes)}
-                    · {gpu.brand || "—"} · {gpu.architecture || "—"}
+                    · {gpu.brand || "-"} · {gpu.architecture || "-"}
                   </span>
                 </span>
               </label>

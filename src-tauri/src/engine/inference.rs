@@ -70,7 +70,7 @@ pub struct ChatStreamRequest {
 
 /// Wire payload sent to `/v1/chat/completions`.
 ///
-/// Optional sampling fields — notably `max_tokens` — are omitted when `None` so
+/// Optional sampling fields - notably `max_tokens` - are omitted when `None` so
 /// the engine applies the container's own default generation budget.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatCompletionBody<'a> {

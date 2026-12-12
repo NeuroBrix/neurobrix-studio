@@ -95,9 +95,9 @@ describe("Stopping a model download", () => {
         channel.onmessage?.({
           event: "failed",
           slug: BIG_MODEL.slug,
-          reason: "Model import failed (exit code: 1) — the disk is full",
+          reason: "Model import failed (exit code: 1) - the disk is full",
         });
-        throw new Error("Model import failed (exit code: 1) — the disk is full");
+        throw new Error("Model import failed (exit code: 1) - the disk is full");
       }
       if (command === "catalog_cancel_import") {
         stop?.();

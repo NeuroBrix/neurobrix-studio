@@ -51,7 +51,7 @@
   }
 
   function sizeText(part: StoragePart): string {
-    if (!reports[part]) return errors[part] ? "—" : i18n.t.storage.reading;
+    if (!reports[part]) return errors[part] ? "-" : i18n.t.storage.reading;
     const bytes = bytesOf(part);
     return bytes > 0 ? formatBytes(bytes) : i18n.t.storage.empty;
   }

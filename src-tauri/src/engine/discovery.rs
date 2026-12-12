@@ -115,7 +115,7 @@ mod tests {
 
     /// What the fake recorded: the program it was asked to run, its
     /// arguments, and the environment pairs it was asked to set. Named
-    /// fields, not tuple positions — call sites assert what they mean.
+    /// fields, not tuple positions - call sites assert what they mean.
     #[derive(Clone, Default)]
     struct RecordedCall {
         program: Option<PathBuf>,
@@ -176,7 +176,7 @@ mod tests {
     /// Verified 0.6.2 record (paths redacted); unknown fields kept to prove
     /// they are ignored. The schema-2 record carries the compute branches
     /// and the detected devices where schema-1 carried `torch` and
-    /// `cuda_available` — Studio consumes neither. The interpreter key is
+    /// `cuda_available` - Studio consumes neither. The interpreter key is
     /// omitted because the guard bans that literal in this module.
     fn info_record(engine_version: &str) -> String {
         format!(
@@ -324,7 +324,7 @@ mod tests {
         let seen = runner.seen.lock().expect("fake runner lock").clone();
         assert_eq!(seen.program.as_deref(), Some(Path::new(EXECUTABLE)));
         assert_eq!(seen.args, vec!["info".to_owned(), "--json".to_owned()]);
-        // The availability probe must not name an engine instance —
+        // The availability probe must not name an engine instance -
         // availability is about the installed engine, not a daemon.
         assert!(seen.env.is_empty());
         for arg in DISCOVERY_ARGS {

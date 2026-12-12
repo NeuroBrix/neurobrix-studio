@@ -1,4 +1,4 @@
-//! The `info --json` record contract — one owner for the record both
+//! The `info --json` record contract - one owner for the record both
 //! consumers parse: discovery maps it to an availability state, and the
 //! daemon work reads it (with the Studio-named instance in the
 //! environment) to learn where to connect.
@@ -10,15 +10,15 @@ use super::{DetectedGpu, EngineBranches};
 
 /// Schema stamp the engine puts on every info record
 /// (`cli/json_out.py`, one table for every read command). Refusing an
-/// unknown schema is refusing to guess what it might mean — an engine
+/// unknown schema is refusing to guess what it might mean - an engine
 /// answering `info/1` (0.5.x) is told so rather than half-parsed.
 pub const INFO_SCHEMA: &str = "neurobrix.info/2";
 
 /// Engine→Rust contract for `info --json` (schema `neurobrix.info/2`).
-/// Unknown fields are ignored — the record also carries the compute
+/// Unknown fields are ignored - the record also carries the compute
 /// branches, the detected devices, models and paths that other callers
 /// read; `protocol`, `operations` and `endpoint` absent means "not
-/// supplied" — the serving module may not import on a minimal install,
+/// supplied" - the serving module may not import on a minimal install,
 /// and info.py records that as a string instead of hiding it.
 #[derive(Debug, Deserialize)]
 pub struct InfoRecord {
@@ -27,7 +27,7 @@ pub struct InfoRecord {
     pub engine: String,
     /// The protocol version this engine serves (wire-protocol.md §5).
     pub protocol: Option<u64>,
-    /// The dispatcher's method names — where Studio checks the ones it
+    /// The dispatcher's method names - where Studio checks the ones it
     /// calls (`status`, `shutdown`); in 0.6.x this includes `cancel`.
     pub operations: Option<Vec<String>>,
     /// Where this instance's daemon listens, exactly as the engine reports
@@ -54,7 +54,7 @@ pub struct InfoRecord {
 /// Every way an info record can fail its contract; none is a crash.
 #[derive(Debug, PartialEq)]
 pub enum InfoError {
-    /// The payload is not the record contract at all — including an
+    /// The payload is not the record contract at all - including an
     /// unexpected variant, which fails the record instead of being
     /// silently dropped.
     InvalidJson(String),

@@ -213,7 +213,7 @@ test("when saving settings switches engine from 0.7.11 to 0.7.9, invalidates sta
   };
 
   const screen = await render(SettingsPage);
-  await expect.element(screen.getByText(/0\.7\.11 — newer than published 0\.7\.10/)).toBeVisible();
+  await expect.element(screen.getByText(/0\.7\.11 - newer than published 0\.7\.10/)).toBeVisible();
   expect(checkedVersions).toEqual([]);
 
   installedVersion = "0.7.9";

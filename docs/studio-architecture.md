@@ -1,4 +1,4 @@
-# NeuroBrix Studio — Architecture & Product Plan
+# NeuroBrix Studio - Architecture & Product Plan
 
 _Status: Active direction approved by project owner (2026-11-30), targeting the `0.0.x` alpha series (`0.0.5`+). Supersedes the legacy binary-daemon parts of [studio-engine-integration-plan.md](studio-engine-integration-plan.md)._
 
@@ -54,7 +54,7 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
 
 ### 3.4 History, Projects & File-Based Memory
 - **Conversation & generation history**: stored locally on disk (managed by Rust under `appDataDir`) with search, reload, export, and deletion.
-- **Projects & shared file memory**: each Project maps to a workspace directory containing `nibux.md` and `.nibux/memory/*.md` — the exact same convention used by `nibux`, so project memory is natively shared between `Chat` and `Code` modes.
+- **Projects & shared file memory**: each Project maps to a workspace directory containing `nibux.md` and `.nibux/memory/*.md` - the exact same convention used by `nibux`, so project memory is natively shared between `Chat` and `Code` modes.
 
 ### 3.5 Dynamic Settings & Engine Auto-Update
 - **Language selector**: `en`, `fr`, `ar` (RTL), `es`.
@@ -63,7 +63,7 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
 
 ## 4. Incremental Delivery Plan
 
-1. **Increment A — Lightweight `serve --http` lifecycle & `0.8.x` discovery**: update `SUPPORTED_ENGINE_RANGE` to `>=0.8.0,<0.9`, implement Rust `serve --http` process manager + `/v1/models` healthcheck + Hub catalogue & local cache merger + `neurobrix import` runner.
-2. **Increment B — i18n core (EN/FR/AR/ES + RTL) & Hybrid UI shell**: cascading Family → Model picker with Hub cloud download confirmation modal, unified bottom composer, adaptive multi-family canvas, top-right `Chat` | `Code` switcher.
-3. **Increment C — History, Projects/Memory (`NEUROBRIX.md`), Dynamic Settings & Engine Updater**: local disk persistence for conversations and projects, Settings mapped to engine flags, release check against `neurobrix.org/api/release/latest`.
-4. **Increment D — `nibux` background runner & Packaging**: live NDJSON terminal streaming in `Code` tab, embedded `uv` + isolated Python runtime installer across macOS, Linux, and Windows.
+1. **Increment A - Lightweight `serve --http` lifecycle & `0.8.x` discovery**: update `SUPPORTED_ENGINE_RANGE` to `>=0.8.0,<0.9`, implement Rust `serve --http` process manager + `/v1/models` healthcheck + Hub catalogue & local cache merger + `neurobrix import` runner.
+2. **Increment B - i18n core (EN/FR/AR/ES + RTL) & Hybrid UI shell**: cascading Family → Model picker with Hub cloud download confirmation modal, unified bottom composer, adaptive multi-family canvas, top-right `Chat` | `Code` switcher.
+3. **Increment C - History, Projects/Memory (`NEUROBRIX.md`), Dynamic Settings & Engine Updater**: local disk persistence for conversations and projects, Settings mapped to engine flags, release check against `neurobrix.org/api/release/latest`.
+4. **Increment D - `nibux` background runner & Packaging**: live NDJSON terminal streaming in `Code` tab, embedded `uv` + isolated Python runtime installer across macOS, Linux, and Windows.

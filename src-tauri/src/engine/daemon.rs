@@ -1,7 +1,7 @@
 //! The daemon manager: one owner of the daemon lifecycle for the whole
 //! session. A daemon is Studio's only while the child handle from THIS
 //! session exists; anything else that answers on the instance is
-//! external — reported with its identity, never stopped.
+//! external - reported with its identity, never stopped.
 //!
 //! Locks are short and never held across an await: flows snapshot the
 //! core state, run their probes and deadlines outside the lock, then
@@ -29,7 +29,7 @@ use super::{excerpt, non_empty_excerpt, DISCOVERY_ARGS, DISCOVERY_TIMEOUT};
 
 /// The operations Stage 2 invokes, validated against the method names the
 /// info record publishes. In 0.6.x the status result's `operations` key is
-/// the daemon's LIVE operations, not the method names — so this check
+/// the daemon's LIVE operations, not the method names - so this check
 /// belongs to the record that still carries them.
 const REQUIRED_OPERATIONS: &[&str] = &["status", "shutdown"];
 
@@ -44,9 +44,9 @@ pub struct DaemonConfig {
     pub readiness: ReadinessConfig,
     pub stop: StopConfig,
     /// The idle timeout Studio passes to `serve --timeout`. Recorded in
-    /// the invocation and read back from it — never hardcoded at read.
+    /// the invocation and read back from it - never hardcoded at read.
     pub idle_timeout_secs: u64,
-    /// The `info --json` probe budget — the same probe Stage 1 discovery
+    /// The `info --json` probe budget - the same probe Stage 1 discovery
     /// runs, here with the instance env so it reports THIS instance's
     /// endpoint.
     pub info_timeout: Duration,
@@ -74,13 +74,13 @@ impl Default for DaemonConfig {
     }
 }
 
-/// The state of the daemon on Studio's instance, as one explicit value —
+/// The state of the daemon on Studio's instance, as one explicit value -
 /// never a crash, never a silent fallback.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DaemonStatus {
     /// Nothing answers on the instance. `stale_files`: files a dead
-    /// daemon left behind — reported; the engine cleans them on the next
+    /// daemon left behind - reported; the engine cleans them on the next
     /// start.
     Stopped {
         stale_files: bool,
@@ -143,12 +143,12 @@ pub enum DaemonStatus {
     },
 }
 
-/// Structured failures for the mutation commands — validated by the
+/// Structured failures for the mutation commands - validated by the
 /// frontend too, never swallowed, never silently retried.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MutationFailure {
-    /// A daemon this session did not start is already on the instance —
+    /// A daemon this session did not start is already on the instance -
     /// reported with its identity, never killed or adopted.
     Conflict {
         message: String,
@@ -158,7 +158,7 @@ pub enum MutationFailure {
     DuplicateSubmission {
         message: String,
     },
-    /// Nothing this session owns — an external daemon is never Studio's
+    /// Nothing this session owns - an external daemon is never Studio's
     /// to stop.
     NoOwnedDaemon {
         message: String,
@@ -222,7 +222,7 @@ enum ResolutionError {
 /// The outcome of one status probe, with "nothing to dial or nothing
 /// answering" kept apart from real failures: a named Windows instance
 /// that exited cleanly removes its port file, and that is the normal
-/// stopped state — never a contract failure.
+/// stopped state - never a contract failure.
 #[derive(Debug, PartialEq)]
 enum ProbeError {
     NotListening,
@@ -404,7 +404,7 @@ impl DaemonManager {
             // An active start owns its transition and holds its child; a
             // start that handed the child back (its window passed, or the
             // daemon answered something refused) gets one bounded probe
-            // per read — if it came up, the read finds it ready.
+            // per read - if it came up, the read finds it ready.
             Phase::Starting => {
                 if !snapshot.has_child {
                     return starting_status(&snapshot);
@@ -427,7 +427,7 @@ impl DaemonManager {
                     }
                     // Nothing listening is still loading; a probe that
                     // FAILED is the daemon answering something Studio must
-                    // refuse — reported, not hidden behind "starting", so
+                    // refuse - reported, not hidden behind "starting", so
                     // the panel never shows progress for a refused start.
                     Err(ProbeError::NotListening) => starting_status(&snapshot),
                     Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
@@ -468,7 +468,7 @@ impl DaemonManager {
                     // A start may have committed while the probe was in
                     // flight: the manager's phase owns the truth, and the
                     // answering daemon is not reported external in that
-                    // case — the stop control must not vanish behind it.
+                    // case - the stop control must not vanish behind it.
                     let status = {
                         let mut core = self.lock_core();
                         let status = external_probe_status(
@@ -508,7 +508,7 @@ impl DaemonManager {
     }
 
     /// Reap the owned child if it exited (classifying the death), then
-    /// take a consistent snapshot — one short lock.
+    /// take a consistent snapshot - one short lock.
     fn reap_and_snapshot(&self) -> Snapshot {
         let mut core = self.lock_core();
         if let Some(child) = core.child.as_mut() {
@@ -654,7 +654,7 @@ impl DaemonManager {
                 diagnostics: Some(error.to_string()),
             }));
         }
-        // A pre-existing daemon on the instance is a conflict — reported
+        // A pre-existing daemon on the instance is a conflict - reported
         // with its identity, never killed or adopted. Only a validated
         // answer counts; anything else proceeds to the spawn, whose
         // already-running refusal is the engine's own diagnosis.
@@ -750,7 +750,7 @@ impl DaemonManager {
                 stderr_excerpt,
             } => {
                 // The window passed, but the child is alive and still
-                // loading — it stays owned: a later read finds it if it
+                // loading - it stays owned: a later read finds it if it
                 // comes up, and its death is classified if it does not.
                 let mut core = self.lock_core();
                 core.in_flight_child = None;
@@ -843,8 +843,8 @@ impl DaemonManager {
                         });
                     }
                     // A start whose window passed still owns its child:
-                    // attempt the stop anyway — a slow daemon may have bound
-                    // since the last read — and report the refusal honestly
+                    // attempt the stop anyway - a slow daemon may have bound
+                    // since the last read - and report the refusal honestly
                     // when nothing answers. Without this, a wedged start
                     // has no recovery at all.
                     core.phase = Phase::Stopping;
@@ -1098,7 +1098,7 @@ fn external_status(record: &StatusRecord) -> DaemonStatus {
 /// Classify a probe that found a live daemon, reconciled with the core:
 /// a mutation that committed while the probe was in flight owns the
 /// truth. Without this, a start racing the probe would see its own daemon
-/// reported external — and the stop control vanish behind it — until the
+/// reported external - and the stop control vanish behind it - until the
 /// next poll.
 fn external_probe_status(
     phase: Phase,
@@ -1218,7 +1218,7 @@ mod tests {
     const MODEL: &str = "TinyLlama-1.1B-Chat-v1.0";
 
     /// The info record the fake engine serves, naming the endpoint the
-    /// tests control — the schema-2 record shape `info --json` produces
+    /// tests control - the schema-2 record shape `info --json` produces
     /// in 0.6.x, with the method names Studio's daemon work requires.
     fn info_stdout(endpoint: &EndpointRecord) -> String {
         serde_json::to_string(&json!({
@@ -1450,7 +1450,7 @@ mod tests {
 
     /// A named-instance endpoint whose port file the tests control: the
     /// real Windows flow, where the port file only appears when the
-    /// daemon binds — and where a start can succeed because the pre-spawn
+    /// daemon binds - and where a start can succeed because the pre-spawn
     /// probe finds nothing to dial.
     fn port_file_endpoint(dir: &Path) -> (EndpointRecord, PathBuf) {
         let port_file = dir.join("engine").join("daemon.port");
@@ -1468,7 +1468,7 @@ mod tests {
     /// pre-spawn probe finds nothing (the port file does not exist yet),
     /// a child is spawned, and the daemon records its port while the
     /// readiness poll runs. The only honest way a start can succeed
-    /// against a live fixture — a daemon answering at probe time is a
+    /// against a live fixture - a daemon answering at probe time is a
     /// conflict, by design.
     async fn start_with_daemon_coming_up(
         manager: Arc<DaemonManager>,
@@ -1505,7 +1505,7 @@ mod tests {
     #[test]
     fn an_external_probe_reconciles_with_the_phase_after_the_await() {
         // A start that committed while the probe was in flight owns the
-        // truth: its daemon is never reported external — the stop control
+        // truth: its daemon is never reported external - the stop control
         // must not vanish behind the race.
         let record: StatusRecord = serde_json::from_value(status_body()).expect("the fixture");
         let model = Some(MODEL.to_owned());
@@ -1805,7 +1805,7 @@ mod tests {
             Err(MutationFailure::ReadinessTimeout { .. })
         ));
         // The daemon comes up and records its port where its clients read
-        // it — the read resolves the endpoint fresh and finds it ready.
+        // it - the read resolves the endpoint fresh and finds it ready.
         let (daemon_endpoint, _) = persistent_fake_daemon(envelope_with(status_body())).await;
         let EndpointRecord::Tcp {
             port: Some(bound_port),
@@ -1834,7 +1834,7 @@ mod tests {
             Err(MutationFailure::ContractFailure { .. })
         ));
         // The refused daemon is still owned and starting, and reads say why
-        // — a probe that FAILED is the answer it gave, never "starting".
+        // - a probe that FAILED is the answer it gave, never "starting".
         match manager.read_status().await {
             DaemonStatus::ContractFailure { reason, .. } => {
                 assert!(reason.contains("protocol"), "reason: {reason}");
@@ -1873,7 +1873,7 @@ mod tests {
             }
             other => panic!("expected the death to be reported, got {other:?}"),
         }
-        // A start after the confirmed death proceeds — the record does not
+        // A start after the confirmed death proceeds - the record does not
         // block it. (This fixture has no daemon to answer, so the next
         // start's own window passes; the scripted child is made alive
         // again first.)
@@ -1891,7 +1891,7 @@ mod tests {
         let (endpoint, port_file) = port_file_endpoint(&dir);
         let (spawner, alive) = ScriptedSpawner::alive_exiting_with(lifecycle::ExitSummary {
             code: Some(0),
-            stdout_excerpt: "[Daemon] Idle timeout (1800s) — shutting down".to_owned(),
+            stdout_excerpt: "[Daemon] Idle timeout (1800s) - shutting down".to_owned(),
             stderr_excerpt: String::new(),
         });
         let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
@@ -1922,7 +1922,7 @@ mod tests {
     async fn a_live_owned_daemon_stops_through_the_shutdown_request() {
         // The full confirmed path with a LIVE child: the daemon is alive
         // when the stop begins, exits when the engine's shutdown method
-        // reaches it, and its instance file is cleaned — the pre-dead
+        // reaches it, and its instance file is cleaned - the pre-dead
         // fixture covers only the exit-first branch of the same flow.
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
@@ -2058,7 +2058,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_a_starting_daemon_that_has_bound_sends_the_shutdown() {
         // The readiness window passed with nothing to dial; the daemon
-        // binds afterwards — the slow-start recovery path: the attempted
+        // binds afterwards - the slow-start recovery path: the attempted
         // stop reaches the engine method, and falls back to forced kill
         // if the child ignores the graceful shutdown request.
         let dir = temp_dir();
@@ -2113,7 +2113,7 @@ mod tests {
         alive.store(false, Ordering::Relaxed); // it died before coming up
         match manager.stop().await {
             Ok(DaemonStatus::Died { .. }) => {
-                // its own classified state — not a stop, not a guess
+                // its own classified state - not a stop, not a guess
             }
             other => panic!("expected the death, got {other:?}"),
         }
@@ -2228,7 +2228,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // Native verification against a real engine — issue #15's recorded
+    // Native verification against a real engine - issue #15's recorded
     // evidence layer. Ignored in every normal run: these need the
     // engine's CLI on PATH and a model its cache can plan. Run:
     //
@@ -2247,7 +2247,7 @@ mod tests {
 
     /// The hardware profile a TERMINAL actor chooses. A terminal user
     /// may pass one; Studio's owned start passes none and takes the
-    /// engine's auto-detection — so the external test exercises a real
+    /// engine's auto-detection - so the external test exercises a real
     /// ready daemon while the owned test exercises whichever branch the
     /// machine's hardware allows.
     fn native_hardware() -> String {
@@ -2263,7 +2263,7 @@ mod tests {
         let socket = instance.join("engine").join("daemon.sock");
         std::fs::create_dir_all(socket.parent().expect("a parent")).expect("instance dir");
 
-        // The terminal actor: the public CLI with the instance env — the
+        // The terminal actor: the public CLI with the instance env - the
         // command a user runs, with its own hardware choice. Wrapped in a
         // Drop guard so a panic or timeout terminates and reaps the child.
         let mut terminal = NativeChildGuard::new(
@@ -2316,7 +2316,7 @@ mod tests {
         let transport = native_transport_label(&manager);
         println!(
             "native evidence [external daemon]: engine {engine_version}, protocol \
-             {protocol_version}, {} {}, {transport} — reported external with its identity",
+             {protocol_version}, {} {}, {transport} - reported external with its identity",
             std::env::consts::OS,
             std::env::consts::ARCH,
         );
@@ -2516,7 +2516,7 @@ mod tests {
                 diagnostics,
                 ..
             }) => {
-                // The engine's own refusal — surfaced, not swallowed.
+                // The engine's own refusal - surfaced, not swallowed.
                 let exit = exit_code.expect("the child's exit code is reported");
                 let diagnostics = diagnostics.expect("the engine's diagnostics are surfaced");
                 println!(

@@ -90,13 +90,13 @@ pub enum EngineAvailability {
     },
 }
 
-/// Fixed probe, argument array only — never a shell string. Shipped
+/// Fixed probe, argument array only - never a shell string. Shipped
 /// contract: `neurobrix info --json` (schema `neurobrix.info/2`). The
 /// daemon work runs the SAME probe with the Studio-named instance in the
 /// environment, to read the endpoint it must dial.
 pub const DISCOVERY_ARGS: &[&str] = &["info", "--json"];
 /// Bounded so a wedged engine cannot hang the await. Since 0.6.x the
-/// probe imports no framework at all — it reads the engine's own
+/// probe imports no framework at all - it reads the engine's own
 /// hardware detection and the package metadata, so it answers in the
 /// time of the OS probes; the budget covers a cold interpreter start on
 /// a slow machine.

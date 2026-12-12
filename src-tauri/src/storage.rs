@@ -4,7 +4,7 @@
 //! - Application settings & engine flag defaults (`settings.json`)
 //! - Conversation / generation history (`conversations/*.json`)
 //! - Projects & shared file-based memory (`projects.json`, `<root>/nibux.md`,
-//!   `<root>/.nibux/memory/*.md`) — natively compatible with `nibux` (NBX Code).
+//!   `<root>/.nibux/memory/*.md`) - natively compatible with `nibux` (NBX Code).
 
 use serde::{Deserialize, Serialize};
 use std::fs;

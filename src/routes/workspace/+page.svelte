@@ -544,9 +544,9 @@
         {i18n.t.workspace.loadingLine} {line.model}… {loadSeconds} s
       {:else if line.phase === "ready"}
         {line.model}
-        — {i18n.t.workspace.running}
+        - {i18n.t.workspace.running}
       {:else}
-        {`${line.model} — ${i18n.t.workspace.modelError}${line.reason ? `: ${line.reason}` : ""}`}
+        {`${line.model} - ${i18n.t.workspace.modelError}${line.reason ? `: ${line.reason}` : ""}`}
       {/if}
     </p>
   {/if}

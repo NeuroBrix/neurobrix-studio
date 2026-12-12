@@ -137,7 +137,7 @@
             {:else if plan}
               {i18n.t.hubModal.cpuOnlyCard}
             {:else}
-              —
+              -
             {/if}
           </div>
           {#if plan && cardFreeBytes !== null}

@@ -1,9 +1,9 @@
-# NeuroBrix Studio — Roadmap
+# NeuroBrix Studio - Roadmap
 
 **Status: in development. Not alpha. No tags, no releases, no downloads.**
 
 The first version, `0.0.1`, is published when the application is judged functional by its
-author — not on a date, and not because a stage number was reached. Until then this
+author - not on a date, and not because a stage number was reached. Until then this
 repository holds work in progress and nothing here is announced as available.
 
 ---
@@ -14,7 +14,7 @@ Studio's user is not a developer. They download one file, install it, and use it
 
 That single sentence decides most of the engineering. It means the application cannot assume
 Python, cannot assume the engine, cannot assume a package manager, and cannot ask the user to
-open a terminal — not once, not for a first run, not to recover from an error. Stage 7 is
+open a terminal - not once, not for a first run, not to recover from an error. Stage 7 is
 where that promise is actually kept, and every stage before it is built knowing stage 7 is
 coming.
 
@@ -33,8 +33,8 @@ Every increment during construction raises the patch digit and nothing else.
 application is fit for someone other than its author to run, so it is not reached by
 accident and not carried in a branch ahead of time.
 
-Until then the three declared versions — `package.json`, `tauri.conf.json` and
-`Cargo.toml` — say `0.0.x` and say the same thing as each other. Raising the minor
+Until then the three declared versions - `package.json`, `tauri.conf.json` and
+`Cargo.toml` - say `0.0.x` and say the same thing as each other. Raising the minor
 digit is a decision in its own right, so it gets its own pull request rather than
 riding along with something else.
 
@@ -48,7 +48,7 @@ file is a defect, and so is a path assembled by hand from a home directory.
 `/Applications` on macOS, `Program Files` on Windows, the distribution's own location
 on Linux. The bundler decides this; Studio does not.
 
-**Studio's own data** — conversation history, settings, logs, caches — lives in the
+**Studio's own data** - conversation history, settings, logs, caches - lives in the
 per-user location each platform defines for application data, under the application
 identifier `es.neurobrix.studio`. Studio obtains these paths from Tauri's path API
 (`appDataDir`, `appConfigDir`, `appLogDir`, `appCacheDir`) and never constructs them.
@@ -66,13 +66,13 @@ application's own data location, isolated from any Python already on the machine
 
 ---
 
-## Stage 0 — Foundation
+## Stage 0 - Foundation
 
 The native shell and the interface skeleton, with no engine integration at all.
 
 Tauri 2 with a SvelteKit static single-page application. Workspace, Models, History and
 Settings navigation that works by keyboard and identifies the active page. One real native
-command that reports application version, operating system and architecture — and that
+command that reports application version, operating system and architecture - and that
 reports nothing about GPU compatibility, because at this stage nothing knows. Dependency
 locks, formatting, type checks, behavioural tests and CI. Developer documentation
 covering commands, architecture, tests and remaining work.
@@ -86,7 +86,7 @@ results.
 *Out of scope: real inference, engine installation, model downloads, persistence, signed
 installers, automatic updates.*
 
-## Stage 1 — Finding the engine
+## Stage 1 - Finding the engine
 
 Studio detects whether an engine is installed, reads its version, and decides whether that
 version is inside the range this Studio build was tested against.
@@ -96,7 +96,7 @@ outside the tested range, engine absent. Each is shown to the user in plain lang
 what it means and what happens next. None of them is a crash, and none is a silent
 degradation.
 
-## Stage 2 — The engine contract
+## Stage 2 - The engine contract
 
 A structured, versioned contract between Studio and the engine's command line and daemon,
 plus the runtime lifecycle: starting the daemon, knowing it is healthy, stopping it cleanly,
@@ -106,7 +106,7 @@ The contract is what makes the rest testable. It is written down, it declares wh
 sends and what it expects back, and the tests cover malformed responses and transport
 failures as well as the happy path.
 
-## Stage 3 — Running a model
+## Stage 3 - Running a model
 
 Inference with streaming output and working cancellation.
 
@@ -114,7 +114,7 @@ Cancellation matters more than it sounds: a user who starts a video generation b
 must be able to stop it, and the daemon must be left in a state that accepts the next
 request.
 
-## Stage 4 — Managing models
+## Stage 4 - Managing models
 
 Inventory of what is installed, import from the model hub with real progress, and removal
 that actually frees the disk.
@@ -122,18 +122,18 @@ that actually frees the disk.
 Progress comes from the engine, never from a timer. Disk space is checked before a download
 begins, not discovered when it fails.
 
-## Stage 5 — Chat and history
+## Stage 5 - Chat and history
 
 A conversation workspace with local history in SQLite. History is the user's data: it stays
 on their machine, it can be exported, and it can be deleted.
 
-## Stage 6 — Media workspaces
+## Stage 6 - Media workspaces
 
 Separate spaces for image, audio and video, because their inputs, their waiting times and
 their outputs have nothing in common. A video generation that takes twenty minutes needs a
 different interface from a chat reply.
 
-## Stage 7 — The self-contained installer
+## Stage 7 - The self-contained installer
 
 **This is the stage that makes Studio what it is meant to be, and it is a project in itself.**
 
@@ -144,7 +144,7 @@ opens a terminal.
 What this stage must solve, written honestly because none of it is small:
 
 - **Embedded Python runtime**, shipped inside the installer, isolated from anything already
-  on the machine — a user's existing Python must not be modified or shadowed.
+  on the machine - a user's existing Python must not be modified or shadowed.
 - **Engine and dependencies installed offline**, from artefacts carried in the package, so
   the installation works on a slow or absent connection and produces the same result on every
   machine.
@@ -156,17 +156,17 @@ What this stage must solve, written honestly because none of it is small:
   vendor.
 - **First run**, which does the heavy work once, shows real progress, and can be resumed after
   an interruption rather than starting over.
-- **Uninstall**, which removes what was installed and says what it is leaving behind — models
+- **Uninstall**, which removes what was installed and says what it is leaving behind - models
   and history are the user's data and are not deleted without asking.
 - **Updating the engine underneath a Studio that keeps working**, and refusing an engine
   version outside the tested range rather than running it and hoping.
 
-## Stage 8 — Distribution
+## Stage 8 - Distribution
 
 Code signing and Apple notarization, Windows signing, Linux packaging, and an update path.
 Three artefacts per release with the same version number.
 
-## Stage 9 — `0.0.1`
+## Stage 9 - `0.0.1`
 
 The first version, published when the author judges the application functional.
 
@@ -177,7 +177,7 @@ and how, and which checks did not run.
 
 ## How work happens here
 
-Each increment is **an issue, then a branch, then tests, then a pull request** — in that
+Each increment is **an issue, then a branch, then tests, then a pull request** - in that
 order, and none of them skipped. Commits stay focused. Pull requests complete the template,
 link their issue and carry the evidence of verification: the exact commands, the environment,
 and the checks that were *not* run.

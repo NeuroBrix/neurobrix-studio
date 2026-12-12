@@ -32,7 +32,7 @@ describe("DaemonLifecycle", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  test("dispose stops the loop — leaving the page stops asking", async () => {
+  test("dispose stops the loop - leaving the page stops asking", async () => {
     const read = vi.fn().mockResolvedValue(stopped);
     const daemon = new DaemonLifecycle(5_000, read);
     daemon.startPolling();
@@ -166,7 +166,7 @@ describe("DaemonLifecycle", () => {
 
   test("a read running concurrently with a mutation cannot overwrite it", async () => {
     // The read answered the state from BEFORE the mutation committed. It
-    // is not merely late — it is wrong, and rendering it would show a
+    // is not merely late - it is wrong, and rendering it would show a
     // serving daemon after a confirmed stop.
     const readGate = Promise.withResolvers<DaemonStatus>();
     const mutationGate = Promise.withResolvers<DaemonStatus>();
@@ -190,7 +190,7 @@ describe("DaemonLifecycle", () => {
 
   test("a superseded read does not stop the poll loop", async () => {
     // A mutation during an in-flight read bumps the epoch. That read is
-    // discarded — but it must still fall through to scheduling the next
+    // discarded - but it must still fall through to scheduling the next
     // one, or the panel silently freezes on the last status forever.
     const gate = Promise.withResolvers<DaemonStatus>();
     const read = vi.fn(() => gate.promise);
@@ -220,7 +220,7 @@ describe("DaemonLifecycle", () => {
     await first;
   });
 
-  test("a starting daemon can be stopped — the manager's recovery path", async () => {
+  test("a starting daemon can be stopped - the manager's recovery path", async () => {
     // The manager deliberately allows stopping a start whose window
     // passed: a slow daemon may have bound since. A frontend that
     // refused on its own reading of the status disabled that recovery

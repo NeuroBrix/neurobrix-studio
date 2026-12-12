@@ -201,7 +201,7 @@
               <div class="mt-4 flex items-center justify-between border-t pt-3 text-xs">
                 <span class="text-muted-foreground">
                   {formatBytes(model.fileSizeBytes)}
-                  · {model.license || "—"}
+                  · {model.license || "-"}
                 </span>
                 {#if model.installed}
                   {@const isOwnedRunning =
