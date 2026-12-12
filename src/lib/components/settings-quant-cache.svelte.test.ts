@@ -31,6 +31,7 @@ beforeEach(() => {
   };
   studio.selectedModel = SAMPLE_MODEL;
   studio.pendingDownloadModel = null;
+  studio.serveStatus = { state: "stopped", port: DEFAULT_SETTINGS.servePort };
   vi.stubGlobal("isTauri", true);
 });
 
@@ -39,6 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   studio.selectedModel = null;
   studio.pendingDownloadModel = null;
+  studio.serveStatus = { state: "stopped", port: DEFAULT_SETTINGS.servePort };
   studio.catalog = { families: [], totalModels: 0, hubReachable: true };
   i18n.setLocale("en");
 });
@@ -192,6 +194,72 @@ test("does not false-lock Original (none) when cacheStatus is unknown or not_ins
   await expect.element(screen.getByText(/Disk cache status unavailable/)).toBeVisible();
   expect(screen.getByTestId("quant-originals-locked-banner").query()).toBeNull();
 
+  (screen.getByTestId("weight-quant-option-int4").element() as HTMLButtonElement).click();
+  expect(onSelectWeightQuant).not.toHaveBeenCalled();
+});
+
+test("refuses purge in UI when the inspected model is currently being served", async () => {
+  const withOriginals: ModelQuantCacheStatus = {
+    modelSlug: SAMPLE_MODEL.slug,
+    cacheStatus: "ready",
+    hasOriginalWeights: true,
+    originalBytes: 14_800_000_000,
+    cachedQuantModes: ["int8"],
+    variantBytes: { int8: 7_400_000_000 },
+  };
+  studio.serveStatus = {
+    state: "running_owned",
+    model: SAMPLE_MODEL.slug,
+    baseUrl: "http://127.0.0.1:8765/v1",
+    port: 8765,
+  };
+  let purgeCalled = false;
+  mockIPC((cmd) => {
+    if (cmd === "inspect_model_quant_cache") return withOriginals;
+    if (cmd === "purge_model_quant_cache") {
+      purgeCalled = true;
+      throw new Error("Should not purge while serving");
+    }
+    throw new Error(`Unexpected command: ${cmd}`);
+  });
+
+  const screen = await render(SettingsQuantCache, {
+    weightQuant: "int4",
+    dropOriginalWeights: false,
+    quantSupported: true,
+    dropFlagSupported: true,
+    onSelectWeightQuant: vi.fn(),
+    onToggleDropOriginalWeights: vi.fn(),
+  });
+
+  await expect.element(screen.getByTestId("quant-cache-serve-active-notice")).toBeVisible();
+  await expect.element(screen.getByTestId("clear-quant-cache-int8")).toBeDisabled();
+  await expect.element(screen.getByTestId("purge-previous-quant-btn-int8")).toBeDisabled();
+  expect(purgeCalled).toBe(false);
+});
+
+test("blocks mode selection when cache inspection is unresolved or failed", async () => {
+  mockIPC((cmd) => {
+    if (cmd === "inspect_model_quant_cache") {
+      throw new Error("Engine cache inspection failed");
+    }
+    throw new Error(`Unexpected command: ${cmd}`);
+  });
+
+  const onSelectWeightQuant = vi.fn();
+  const screen = await render(SettingsQuantCache, {
+    weightQuant: "none",
+    dropOriginalWeights: false,
+    quantSupported: true,
+    dropFlagSupported: true,
+    onSelectWeightQuant,
+    onToggleDropOriginalWeights: vi.fn(),
+  });
+
+  await expect.element(screen.getByText(/Engine cache inspection failed/)).toBeVisible();
+  await expect
+    .element(screen.getByTestId("weight-quant-option-int4"))
+    .toHaveAttribute("aria-disabled", "true");
   (screen.getByTestId("weight-quant-option-int4").element() as HTMLButtonElement).click();
   expect(onSelectWeightQuant).not.toHaveBeenCalled();
 });

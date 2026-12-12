@@ -327,10 +327,10 @@ type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), ServeHelpCapa
 static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
 const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn is_pytorch_backend(backend: Option<&str>) -> bool {
+pub fn is_triton_backend(backend: Option<&str>) -> bool {
     matches!(
         backend.map(str::trim),
-        Some("compiled" | "pytorch" | "sequential")
+        Some("triton" | "triton_sequential" | "triton-sequential")
     )
 }
 
@@ -373,10 +373,6 @@ pub fn parse_serve_help_capabilities(text: &str) -> ServeHelpCapabilities {
             if words.contains(mode) {
                 weight_quant_modes.push(mode.to_owned());
             }
-        }
-        if weight_quant_modes.is_empty() {
-            weight_quant_modes.push("none".to_owned());
-            weight_quant_modes.push("int8".to_owned());
         }
     }
 
@@ -679,12 +675,10 @@ impl ServeManager {
             match mode {
                 "" | "none" => {}
                 "int8" | "int4" => {
-                    let mode_allowed_by_engine = caps.is_some_and(|c| {
-                        c.weight_quant_modes.is_empty()
-                            || c.weight_quant_modes.iter().any(|m| m == mode)
-                    });
+                    let mode_allowed_by_engine =
+                        caps.is_some_and(|c| c.weight_quant_modes.iter().any(|m| m == mode));
                     let mode_allowed_by_backend =
-                        mode != "int4" || !is_pytorch_backend(config.backend.as_deref());
+                        mode != "int4" || is_triton_backend(config.backend.as_deref());
                     if supports("--quantize-weights")
                         && mode_allowed_by_engine
                         && mode_allowed_by_backend
@@ -853,6 +847,21 @@ impl ServeManager {
 
     pub fn base_url(port: u16) -> String {
         Self::base_url_for_host(None, port)
+    }
+
+    /// Return the model slug currently served by the Studio-owned `neurobrix serve` process,
+    /// if an owned process is still alive.
+    pub fn active_owned_model(&self) -> Option<String> {
+        let mut guard = self.state.lock().expect("serve manager lock");
+        let daemon = guard.owned.as_mut()?;
+        match daemon.child.try_wait() {
+            Ok(None) => Some(daemon.model.clone()),
+            Ok(Some(_)) => {
+                guard.owned = None;
+                None
+            }
+            Err(_) => Some(daemon.model.clone()),
+        }
     }
 
     /// Query current status: checks owned child health first, then probes loopback `/v1/models`.
@@ -1836,10 +1845,11 @@ mod tests {
             );
         }
 
-        // Verify int4 + --drop-original-weights capability gating and that none omits drop flag.
+        // Verify int4 + --drop-original-weights capability gating on Triton and that none omits drop flag.
         let int4_cfg = ServeStartConfig {
             model: "Qwen/Qwen3-8B".into(),
             port: 8765,
+            backend: Some("triton".into()),
             weight_quant: Some("int4".into()),
             drop_original_weights: true,
             ..Default::default()
@@ -2002,12 +2012,56 @@ INFO neurobrix: ready\n";
 
         let pytorch_cfg = ServeStartConfig {
             backend: Some("compiled".into()),
-            ..int4_triton_cfg
+            ..int4_triton_cfg.clone()
         };
         let pytorch_args =
             ServeManager::build_args_with_capabilities(&pytorch_cfg, Some(&triton_caps))
                 .expect("omits int4 on pytorch backend");
         assert!(!pytorch_args.contains(&"--quantize-weights".to_owned()));
         assert!(!pytorch_args.contains(&"--drop-original-weights".to_owned()));
+
+        // `auto` (None or "auto") must also gate out int4 because engine serve without a backend
+        // flag applies PyTorch rules and refuses int4.
+        for auto_backend in [None, Some("auto".to_owned())] {
+            let auto_cfg = ServeStartConfig {
+                backend: auto_backend,
+                ..int4_triton_cfg.clone()
+            };
+            let auto_args =
+                ServeManager::build_args_with_capabilities(&auto_cfg, Some(&triton_caps))
+                    .expect("omits int4 on auto backend");
+            assert!(!auto_args.contains(&"--quantize-weights".to_owned()));
+            assert!(!auto_args.contains(&"--drop-original-weights".to_owned()));
+        }
+
+        // `triton_sequential` allows int4 when the engine reports int4 support.
+        let triton_seq_cfg = ServeStartConfig {
+            backend: Some("triton_sequential".into()),
+            ..int4_triton_cfg
+        };
+        let triton_seq_args =
+            ServeManager::build_args_with_capabilities(&triton_seq_cfg, Some(&triton_caps))
+                .expect("allows int4 on triton_sequential");
+        assert!(triton_seq_args
+            .windows(2)
+            .any(|w| w == ["--quantize-weights", "int4"]));
+
+        // No hardcoded [none, int8] fallback when --quantize-weights has no parseable choices.
+        let opaque_help = "  --quantize-weights MODE\n                        Weight quantization mode\n";
+        let opaque_caps = parse_serve_help_capabilities(opaque_help);
+        assert!(opaque_caps.flags.contains("--quantize-weights"));
+        assert!(opaque_caps.weight_quant_modes.is_empty());
+
+        let opaque_int8_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            backend: Some("triton".into()),
+            weight_quant: Some("int8".into()),
+            ..Default::default()
+        };
+        let opaque_args =
+            ServeManager::build_args_with_capabilities(&opaque_int8_cfg, Some(&opaque_caps))
+                .expect("omits int8 when choices are unknown");
+        assert!(!opaque_args.contains(&"--quantize-weights".to_owned()));
     }
 }

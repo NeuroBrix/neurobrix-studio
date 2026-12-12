@@ -92,14 +92,7 @@ function parseWith<T extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>
 
 export async function inspectModelQuantCache(modelSlug: string): Promise<ModelQuantCacheStatus> {
   if (!isTauri()) {
-    return {
-      modelSlug,
-      cacheStatus: "unknown",
-      hasOriginalWeights: false,
-      originalBytes: 0,
-      cachedQuantModes: [],
-      variantBytes: {},
-    };
+    throw new Error("Native Tauri runtime required to inspect quantization cache.");
   }
   const raw = await invoke<unknown>("inspect_model_quant_cache", { modelSlug });
   return parseWith(modelQuantCacheStatusSchema, "quant cache inspection", raw);
@@ -110,17 +103,7 @@ export async function purgeModelQuantCache(
   mode?: string | null,
 ): Promise<PurgeQuantCacheResult> {
   if (!isTauri()) {
-    return {
-      freedBytes: 0,
-      status: {
-        modelSlug,
-        cacheStatus: "unknown",
-        hasOriginalWeights: false,
-        originalBytes: 0,
-        cachedQuantModes: [],
-        variantBytes: {},
-      },
-    };
+    throw new Error("Native Tauri runtime required to purge quantization cache.");
   }
   const raw = await invoke<unknown>("purge_model_quant_cache", {
     modelSlug,

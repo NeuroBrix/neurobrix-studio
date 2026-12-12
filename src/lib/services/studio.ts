@@ -441,12 +441,17 @@ function normalizeOptionalPositiveInt(value: unknown): number | null {
   return value;
 }
 
+const settingsQuantFlagsSchema = v.object({
+  dropOriginalWeights: v.optional(v.boolean(), false),
+});
+
 export function migrateSettings(settings: StudioSettings): StudioSettings {
   const version = typeof settings.schemaVersion === "number" ? settings.schemaVersion : 0;
   const weightQuant: WeightQuantMode = VALID_WEIGHT_QUANT_MODES.has(settings.weightQuant)
     ? settings.weightQuant
     : "none";
-  const dropOriginalWeights = Boolean(settings.dropOriginalWeights);
+  const dropOriginalWeights =
+    typeof settings.dropOriginalWeights === "boolean" ? settings.dropOriginalWeights : false;
   const kvQuant: KvQuantMode = VALID_KV_QUANT_MODES.has(settings.kvQuant)
     ? settings.kvQuant
     : "none";
@@ -482,8 +487,19 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
 
 export async function loadSettings(): Promise<StudioSettings> {
   if (!isTauri()) return migrateSettings({ ...DEFAULT_SETTINGS });
-  const loaded = await invoke<StudioSettings>("settings_load");
-  return migrateSettings(loaded);
+  const raw = await invoke<unknown>("settings_load");
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("Invalid settings payload from native runtime.");
+  }
+  const parsedFlags = v.safeParse(settingsQuantFlagsSchema, raw);
+  if (!parsedFlags.success) {
+    const issue = parsedFlags.issues[0];
+    throw new Error(`Invalid dropOriginalWeights setting: ${issue?.message ?? "type mismatch"}`);
+  }
+  return migrateSettings({
+    ...(raw as StudioSettings),
+    dropOriginalWeights: parsedFlags.output.dropOriginalWeights,
+  });
 }
 
 export async function saveSettings(settings: StudioSettings): Promise<void> {

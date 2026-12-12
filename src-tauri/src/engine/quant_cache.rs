@@ -1,14 +1,13 @@
 //! Local disk cache inspector & selective purge for quantized model weights.
 //!
-//! Reads the engine's authoritative cache report (`neurobrix quant-cache inspect <model> --json`
-//! when available) or inspects the engine's documented `quant_cache_layout.py` files directly:
+//! Inspects the engine's documented `quant_cache_layout.py` files directly:
 //! - Original weight shards under `cache/<entry>/components/<comp>/*.{safetensors,bin,pt}`
 //! - Dropped-shard markers at `cache/<entry>/components/<comp>/.shards_dropped.json`
 //! - Quantized NBXQ1 caches under `cache/quant/<fingerprint>/` (`component_index.json` or
 //!   `manifest.json` + `.nbxq1` payloads)
 //!
-//! Never guesses unverified directory layouts and never falls back to `~/.neurobrix/cache` for
-//! inspection or deletion.
+//! Never guesses unverified directory layouts and never falls back to `~/.neurobrix/cache` or
+//! `NEUROBRIX_HOME/cache` for inspection or deletion.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -88,28 +87,19 @@ fn validate_safe_segment(segment: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve the engine's `cache` directory authoritatively from `neurobrix info --json`,
-/// or an explicitly configured `NEUROBRIX_HOME`. Never falls back to guessing `~/.neurobrix/cache`.
+/// Resolve the engine's `cache` directory authoritatively from `neurobrix info --json`.
+/// Never falls back to `NEUROBRIX_HOME/cache` or `~/.neurobrix/cache`.
 pub fn resolve_cache_dir(configured_engine: Option<&Path>) -> Option<PathBuf> {
-    if let Some(executable) = locate_executable(EXECUTABLE_NAME, configured_engine) {
-        let runner = SystemProcessRunner;
-        if let Ok(outcome) = runner.run(&executable, &["info", "--json"], &[], Duration::from_secs(10))
-        {
-            if outcome.exit_code == Some(0) {
-                if let Ok(record) = parse_info(&outcome.stdout) {
-                    if let Some(cache) = record.cache {
-                        return Some(cache);
-                    }
-                }
-            }
-        }
+    let executable = locate_executable(EXECUTABLE_NAME, configured_engine)?;
+    let runner = SystemProcessRunner;
+    let outcome = runner
+        .run(&executable, &["info", "--json"], &[], Duration::from_secs(10))
+        .ok()?;
+    if outcome.exit_code != Some(0) {
+        return None;
     }
-
-    if let Some(home) = std::env::var_os("NEUROBRIX_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(home).join("cache"));
-    }
-
-    None
+    let record = parse_info(&outcome.stdout).ok()?;
+    record.cache
 }
 
 fn resolve_mapped_entry(
@@ -133,55 +123,6 @@ fn resolve_mapped_entry(
     };
     validate_safe_segment(&mapped, "model entry")?;
     Ok(Some(mapped))
-}
-
-#[derive(Debug, Deserialize)]
-struct EngineCliInspectReport {
-    has_original_weights: bool,
-    #[serde(default)]
-    original_weights_bytes: u64,
-    #[serde(default)]
-    dropped_components: serde_json::Map<String, serde_json::Value>,
-    #[serde(default)]
-    cached_quant_modes: Vec<String>,
-    #[serde(default)]
-    quant_cache_bytes_by_mode: BTreeMap<String, u64>,
-}
-
-/// Ask the engine CLI directly for a JSON quant cache report when supported.
-fn try_inspect_via_engine_cli(
-    configured_engine: Option<&Path>,
-    model_slug: &str,
-) -> Option<ModelQuantCacheStatus> {
-    let executable = locate_executable(EXECUTABLE_NAME, configured_engine)?;
-    let runner = SystemProcessRunner;
-    let outcome = runner
-        .run(
-            &executable,
-            &["quant-cache", "inspect", model_slug, "--json"],
-            &[],
-            Duration::from_secs(10),
-        )
-        .ok()?;
-    if outcome.exit_code != Some(0) {
-        return None;
-    }
-    let report: EngineCliInspectReport = serde_json::from_str(&outcome.stdout).ok()?;
-    let cache_status = if report.has_original_weights {
-        QuantCacheState::Ready
-    } else if !report.dropped_components.is_empty() {
-        QuantCacheState::OriginalsDropped
-    } else {
-        QuantCacheState::Unknown
-    };
-    Some(ModelQuantCacheStatus {
-        model_slug: model_slug.to_owned(),
-        cache_status,
-        has_original_weights: report.has_original_weights,
-        original_bytes: report.original_weights_bytes,
-        cached_quant_modes: report.cached_quant_modes,
-        variant_bytes: report.quant_cache_bytes_by_mode,
-    })
 }
 
 fn dir_or_file_bytes(path: &Path) -> u64 {
@@ -220,16 +161,20 @@ fn has_valid_dropped_marker(comp_dir: &Path) -> bool {
         .is_some_and(|m| !m.trim().is_empty())
 }
 
-fn scan_model_components(model_dir: &Path) -> (bool, u64, bool) {
+fn scan_model_components(model_dir: &Path) -> Result<(bool, u64, bool), String> {
     let comp_root = model_dir.join("components");
-    let Ok(read_dir) = fs::read_dir(&comp_root) else {
-        return (false, 0, false);
+    let read_dir = match fs::read_dir(&comp_root) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, 0, false)),
+        Err(e) => return Err(format!("Failed to read '{}': {e}", comp_root.display())),
     };
     let mut has_orig = false;
     let mut orig_bytes = 0u64;
     let mut has_dropped = false;
 
-    for comp_entry in read_dir.flatten() {
+    for comp_entry in read_dir {
+        let comp_entry = comp_entry
+            .map_err(|e| format!("Failed to read entry in '{}': {e}", comp_root.display()))?;
         let comp_path = comp_entry.path();
         if !comp_path.is_dir() {
             continue;
@@ -237,10 +182,14 @@ fn scan_model_components(model_dir: &Path) -> (bool, u64, bool) {
         if has_valid_dropped_marker(&comp_path) {
             has_dropped = true;
         }
-        let Ok(files) = fs::read_dir(&comp_path) else {
-            continue;
+        let files = match fs::read_dir(&comp_path) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Failed to read '{}': {e}", comp_path.display())),
         };
-        for f in files.flatten() {
+        for f in files {
+            let f = f
+                .map_err(|e| format!("Failed to read entry in '{}': {e}", comp_path.display()))?;
             let fpath = f.path();
             let is_shard = fpath.is_file()
                 && fpath
@@ -253,14 +202,15 @@ fn scan_model_components(model_dir: &Path) -> (bool, u64, bool) {
                     });
             if is_shard {
                 has_orig = true;
-                if let Ok(meta) = f.metadata() {
-                    orig_bytes = orig_bytes.saturating_add(meta.len());
-                }
+                let meta = f
+                    .metadata()
+                    .map_err(|e| format!("Failed to stat '{}': {e}", fpath.display()))?;
+                orig_bytes = orig_bytes.saturating_add(meta.len());
             }
         }
     }
 
-    (has_orig, orig_bytes, has_dropped)
+    Ok((has_orig, orig_bytes, has_dropped))
 }
 
 fn normalize_model_token(raw: &str) -> String {
@@ -275,8 +225,6 @@ fn match_quant_fingerprint_dir(
     model_slug: &str,
     entries: &[String],
 ) -> Option<String> {
-    let dir_name = cdir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
     // PyTorch NBXQ1 layout: `component_index.json`
     let idx_path = cdir.join("component_index.json");
     if idx_path.is_file() {
@@ -287,19 +235,12 @@ fn match_quant_fingerprint_dir(
             .and_then(serde_json::Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())?;
-
-        let belongs = if let Some(nbx_path) = val.get("nbx_path").and_then(serde_json::Value::as_str)
-        {
-            let p = Path::new(nbx_path);
-            let fname = p.file_name().and_then(|n| n.to_str());
-            entries
-                .iter()
-                .any(|e| p == cache_dir.join(e) || fname == Some(e.as_str()))
-        } else {
-            entries
-                .iter()
-                .any(|e| dir_name.starts_with(&format!("{e}_")))
-        };
+        let nbx_path = val.get("nbx_path").and_then(serde_json::Value::as_str)?;
+        let p = Path::new(nbx_path);
+        let fname = p.file_name().and_then(|n| n.to_str());
+        let belongs = entries
+            .iter()
+            .any(|e| p == cache_dir.join(e) || fname == Some(e.as_str()));
         return belongs.then_some(mode);
     }
 
@@ -364,7 +305,7 @@ pub fn inspect_quant_cache_in_dir(
     let mut has_dropped_marker = false;
 
     for model_dir in &existing_dirs {
-        let (orig, bytes, dropped) = scan_model_components(model_dir);
+        let (orig, bytes, dropped) = scan_model_components(model_dir)?;
         has_original_weights |= orig;
         original_bytes = original_bytes.saturating_add(bytes);
         has_dropped_marker |= dropped;
@@ -372,20 +313,28 @@ pub fn inspect_quant_cache_in_dir(
 
     let mut variant_bytes: BTreeMap<String, u64> = BTreeMap::new();
     let quant_root = cache_dir.join("quant");
-    if let Ok(read_dir) = fs::read_dir(&quant_root) {
-        for item in read_dir.flatten() {
-            let cdir = item.path();
-            if !cdir.is_dir() {
-                continue;
-            }
-            if let Some(mode) = match_quant_fingerprint_dir(&cdir, cache_dir, model_slug, entries) {
-                let bytes = dir_or_file_bytes(&cdir);
-                if bytes > 0 {
-                    let slot = variant_bytes.entry(mode).or_insert(0);
-                    *slot = slot.saturating_add(bytes);
+    match fs::read_dir(&quant_root) {
+        Ok(read_dir) => {
+            for item in read_dir {
+                let item = item.map_err(|e| {
+                    format!("Failed to read entry in '{}': {e}", quant_root.display())
+                })?;
+                let cdir = item.path();
+                if !cdir.is_dir() {
+                    continue;
+                }
+                if let Some(mode) = match_quant_fingerprint_dir(&cdir, cache_dir, model_slug, entries)
+                {
+                    let bytes = dir_or_file_bytes(&cdir);
+                    if bytes > 0 {
+                        let slot = variant_bytes.entry(mode).or_insert(0);
+                        *slot = slot.saturating_add(bytes);
+                    }
                 }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed to read '{}': {e}", quant_root.display())),
     }
 
     let cached_quant_modes = variant_bytes.keys().cloned().collect();
@@ -407,9 +356,73 @@ pub fn inspect_quant_cache_in_dir(
     })
 }
 
+fn is_lock_file_name(name: &str) -> bool {
+    name == ".lock" || name.ends_with(".lock")
+}
+
+fn find_active_lock_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_lock_file_name)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn ensure_no_active_component_locks(
+    cache_dir: &Path,
+    model_slug: &str,
+    entries: &[String],
+    target_dirs: &[PathBuf],
+) -> Result<(), String> {
+    for entry in entries {
+        let model_dir = cache_dir.join(entry);
+        if !model_dir.is_dir() {
+            continue;
+        }
+        if let Some(lock) = find_active_lock_in_dir(&model_dir) {
+            return Err(format!(
+                "Refusing to purge quantization cache for '{model_slug}': active lock file '{}' is present.",
+                lock.display()
+            ));
+        }
+        let comp_root = model_dir.join("components");
+        if let Ok(comp_dirs) = fs::read_dir(&comp_root) {
+            for comp in comp_dirs.flatten() {
+                let comp_path = comp.path();
+                if comp_path.is_dir() {
+                    if let Some(lock) = find_active_lock_in_dir(&comp_path) {
+                        return Err(format!(
+                            "Refusing to purge quantization cache for '{model_slug}': active lock file '{}' is present.",
+                            lock.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for dir in target_dirs {
+        if let Some(lock) = find_active_lock_in_dir(dir) {
+            return Err(format!(
+                "Refusing to purge quantization cache for '{model_slug}': active lock file '{}' is present.",
+                lock.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Remove quantized cache for `model_slug` (a single `mode`, or all quantized variants when `None`).
 /// Scoped strictly to `cache/quant/<fingerprint>/` directories whose metadata belongs to `model_slug`.
 /// Original weight shards under `cache/<entry>/` are never touched.
+/// Refuses if any component or cache directory has an active `.lock` file.
 pub fn purge_quant_cache_in_dir(
     cache_dir: &Path,
     model_slug: &str,
@@ -427,29 +440,44 @@ pub fn purge_quant_cache_in_dir(
         validate_safe_segment(entry, "model entry")?;
     }
 
-    let mut freed_bytes = 0u64;
+    let mut targets = Vec::new();
     let quant_root = cache_dir.join("quant");
-    if let Ok(read_dir) = fs::read_dir(&quant_root) {
-        for item in read_dir.flatten() {
-            let cdir = item.path();
-            if !cdir.is_dir() {
-                continue;
+    match fs::read_dir(&quant_root) {
+        Ok(read_dir) => {
+            for item in read_dir {
+                let item = item.map_err(|e| {
+                    format!("Failed to read entry in '{}': {e}", quant_root.display())
+                })?;
+                let cdir = item.path();
+                if !cdir.is_dir() {
+                    continue;
+                }
+                let Some(dir_mode) =
+                    match_quant_fingerprint_dir(&cdir, cache_dir, model_slug, entries)
+                else {
+                    continue;
+                };
+                if target_mode
+                    .as_deref()
+                    .is_some_and(|want| want != dir_mode)
+                {
+                    continue;
+                }
+                targets.push(cdir);
             }
-            let Some(dir_mode) = match_quant_fingerprint_dir(&cdir, cache_dir, model_slug, entries)
-            else {
-                continue;
-            };
-            if target_mode
-                .as_deref()
-                .is_some_and(|want| want != dir_mode)
-            {
-                continue;
-            }
-            let bytes = dir_or_file_bytes(&cdir);
-            fs::remove_dir_all(&cdir)
-                .map_err(|e| format!("Failed to remove '{}': {e}", cdir.display()))?;
-            freed_bytes = freed_bytes.saturating_add(bytes);
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed to read '{}': {e}", quant_root.display())),
+    }
+
+    ensure_no_active_component_locks(cache_dir, model_slug, entries, &targets)?;
+
+    let mut freed_bytes = 0u64;
+    for cdir in targets {
+        let bytes = dir_or_file_bytes(&cdir);
+        fs::remove_dir_all(&cdir)
+            .map_err(|e| format!("Failed to remove '{}': {e}", cdir.display()))?;
+        freed_bytes = freed_bytes.saturating_add(bytes);
     }
 
     let status = inspect_quant_cache_in_dir(cache_dir, model_slug, entries)?;
@@ -467,9 +495,6 @@ pub fn inspect_model_quant_cache(
     if trimmed.is_empty() {
         return Err("Model slug must not be empty.".to_owned());
     }
-    if let Some(cli_status) = try_inspect_via_engine_cli(configured_engine, trimmed) {
-        return Ok(cli_status);
-    }
     let Some(cache_dir) = resolve_cache_dir(configured_engine) else {
         return Ok(ModelQuantCacheStatus {
             model_slug: trimmed.to_owned(),
@@ -485,6 +510,21 @@ pub fn inspect_model_quant_cache(
     inspect_quant_cache_in_dir(&cache_dir, trimmed, &entries)
 }
 
+pub fn ensure_not_actively_served(
+    model_slug: &str,
+    active_served_model: Option<&str>,
+) -> Result<(), String> {
+    let trimmed = model_slug.trim();
+    if let Some(served) = active_served_model.map(str::trim).filter(|s| !s.is_empty()) {
+        if served == trimmed || normalize_model_token(served) == normalize_model_token(trimmed) {
+            return Err(format!(
+                "Refusing to purge quantization cache while '{trimmed}' is currently being served. Stop the model server first."
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn purge_model_quant_cache(
     configured_engine: Option<&Path>,
     model_slug: &str,
@@ -496,7 +536,7 @@ pub fn purge_model_quant_cache(
     }
     let Some(cache_dir) = resolve_cache_dir(configured_engine) else {
         return Err(
-            "Refusing to purge quantization cache: engine cache directory could not be resolved from `neurobrix info --json` or `NEUROBRIX_HOME`."
+            "Refusing to purge quantization cache: engine cache directory could not be resolved from `neurobrix info --json`."
                 .to_owned(),
         );
     };
@@ -745,15 +785,97 @@ mod tests {
     }
 
     #[test]
-    fn purge_refuses_when_cache_dir_cannot_be_resolved() {
+    fn purge_refuses_when_cache_dir_cannot_be_resolved_even_with_neurobrix_home() {
         let prev = std::env::var_os("NEUROBRIX_HOME");
-        std::env::remove_var("NEUROBRIX_HOME");
+        let fake_home = temp_cache_dir("home-ignored");
+        std::env::set_var("NEUROBRIX_HOME", &fake_home);
         let missing_exe = Path::new("/nonexistent/path/to/neurobrix");
+
+        assert!(resolve_cache_dir(Some(missing_exe)).is_none());
+        let inspected = inspect_model_quant_cache(Some(missing_exe), "Qwen/Qwen3-8B").unwrap();
+        assert_eq!(inspected.cache_status, QuantCacheState::Unknown);
+
         let err = purge_model_quant_cache(Some(missing_exe), "Qwen/Qwen3-8B", Some("int8"))
             .unwrap_err();
         assert!(err.contains("Refusing to purge"));
+        assert!(!err.contains("NEUROBRIX_HOME"));
+
+        let _ = fs::remove_dir_all(&fake_home);
         if let Some(val) = prev {
             std::env::set_var("NEUROBRIX_HOME", val);
+        } else {
+            std::env::remove_var("NEUROBRIX_HOME");
         }
+    }
+
+    #[test]
+    fn ignores_component_index_without_nbx_path() {
+        let cache = temp_cache_dir("no-nbx-path");
+        let entry = "Qwen--Qwen3-8B";
+        let comp_dir = cache.join(entry).join("components").join("transformer");
+        fs::create_dir_all(&comp_dir).unwrap();
+        fs::write(comp_dir.join("model.safetensors"), vec![1u8; 1024]).unwrap();
+
+        let orphan_dir = cache
+            .join("quant")
+            .join("Qwen--Qwen3-8B_transformer_deadbeef");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        let idx = serde_json::json!({
+            "version": 1,
+            "component": "transformer",
+            "mode": "int8",
+            "quantized_keys": ["layers.0.weight"],
+            "native_keys": [],
+        });
+        fs::write(
+            orphan_dir.join("component_index.json"),
+            serde_json::to_vec_pretty(&idx).unwrap(),
+        )
+        .unwrap();
+        fs::write(orphan_dir.join("0123.nbxq1"), vec![3u8; 512]).unwrap();
+
+        let entries = candidate_entries("Qwen/Qwen3-8B", None);
+        let status = inspect_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries).unwrap();
+        assert!(status.cached_quant_modes.is_empty());
+
+        let purged = purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, None).unwrap();
+        assert_eq!(purged.freed_bytes, 0);
+        assert!(orphan_dir.is_dir());
+
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn purge_refuses_when_component_lock_or_active_serve_is_present() {
+        let cache = temp_cache_dir("lock-guard");
+        let entry = "Qwen--Qwen3-8B";
+        let comp_dir = cache.join(entry).join("components").join("transformer");
+        fs::create_dir_all(&comp_dir).unwrap();
+        fs::write(comp_dir.join("model.safetensors"), vec![1u8; 1024]).unwrap();
+        fs::write(comp_dir.join(".lock"), b"12345").unwrap();
+        write_pytorch_nbxq1_cache(
+            &cache,
+            entry,
+            "transformer",
+            "Qwen--Qwen3-8B_transformer_5555555555555555",
+            "int8",
+            512,
+        );
+
+        let entries = candidate_entries("Qwen/Qwen3-8B", None);
+        let err = purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, Some("int8"))
+            .unwrap_err();
+        assert!(err.contains("active lock file"));
+        assert!(cache
+            .join("quant")
+            .join("Qwen--Qwen3-8B_transformer_5555555555555555")
+            .is_dir());
+
+        let serve_err =
+            ensure_not_actively_served("Qwen/Qwen3-8B", Some("Qwen/Qwen3-8B")).unwrap_err();
+        assert!(serve_err.contains("currently being served"));
+        assert!(ensure_not_actively_served("Qwen/Qwen3-8B", Some("Other/Model")).is_ok());
+
+        let _ = fs::remove_dir_all(&cache);
     }
 }

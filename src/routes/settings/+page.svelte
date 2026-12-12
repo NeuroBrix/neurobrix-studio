@@ -48,9 +48,8 @@
     if (!isFlagSupported("--quantize-weights")) {
       return [];
     }
-    const base =
-      supportedWeightQuantModes.length > 0 ? supportedWeightQuantModes : ["none", "int8"];
-    if (draft.backend === "compiled" || draft.backend === "sequential") {
+    const base = supportedWeightQuantModes;
+    if (draft.backend !== "triton" && draft.backend !== "triton_sequential") {
       return base.filter((m) => m !== "int4" && m !== "int4_hadamard");
     }
     return base;

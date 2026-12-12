@@ -275,6 +275,8 @@ export const en: Messages = {
     quantCachePurgePrompt:
       "Original weights are still on disk, and you have a {previous} quantized cache ({size}). Purge the previous {previous} cache from disk to reclaim space while quantizing to {next}?",
     quantCachePurgeBtn: "Purge {mode} cache",
+    quantCacheServeActiveError:
+      "Stop the running server for this model before purging its quantized disk cache.",
     quantCachePurgedNotice: "Purged {mode} quantized cache ({size} freed).",
     kvQuantLabel: "KV Cache Quantization",
     kvQuantNone: "None",

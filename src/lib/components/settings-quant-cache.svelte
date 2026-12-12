@@ -52,13 +52,31 @@
   });
 
   let cacheStatus = $state.raw<ModelQuantCacheStatus | null>(null);
+  let lastInspectedSlug = $state<string | null>(null);
   let inspectLoading = $state(false);
   let inspectError = $state<string | null>(null);
   let purgingMode = $state<string | null>(null);
   let purgeNotice = $state<string | null>(null);
   let purgeError = $state<string | null>(null);
   let lockedAttemptMode = $state<WeightQuantMode | null>(null);
-  let inspectSeq = 0;
+  let opSeq = 0;
+
+  const isInspectedModelServed = $derived.by(() => {
+    const slug = inspectedModel?.slug;
+    if (!slug) return false;
+    if (studio.serveStatus.state === "running_owned") {
+      return studio.serveStatus.model === slug;
+    }
+    if (studio.serveStatus.state === "running_external") {
+      return studio.serveStatus.models.includes(slug);
+    }
+    return false;
+  });
+
+  const isInspectionUnresolved = $derived(
+    inspectedModel !== null &&
+      (cacheStatus === null || cacheStatus.modelSlug !== inspectedModel.slug),
+  );
 
   function fill(template: string, values: Record<string, string | number>): string {
     return template.replace(/\{(\w+)\}/g, (all, key: string) =>
@@ -78,24 +96,33 @@
   }
 
   async function refreshCache(slug: string | null): Promise<void> {
-    const seq = ++inspectSeq;
+    const seq = ++opSeq;
+    if (slug !== lastInspectedSlug) {
+      lastInspectedSlug = slug;
+      cacheStatus = null;
+      inspectError = null;
+      purgeNotice = null;
+      purgeError = null;
+      lockedAttemptMode = null;
+    }
     if (!slug) {
       cacheStatus = null;
       inspectError = null;
+      inspectLoading = false;
       return;
     }
     inspectLoading = true;
     inspectError = null;
     try {
       const status = await inspectModelQuantCache(slug);
-      if (seq !== inspectSeq) return;
+      if (seq !== opSeq || inspectedModel?.slug !== slug) return;
       cacheStatus = status;
       lockedAttemptMode = null;
     } catch (err: unknown) {
-      if (seq !== inspectSeq) return;
+      if (seq !== opSeq || inspectedModel?.slug !== slug) return;
       inspectError = err instanceof Error ? err.message : String(err);
     } finally {
-      if (seq === inspectSeq) {
+      if (seq === opSeq) {
         inspectLoading = false;
       }
     }
@@ -117,7 +144,7 @@
   }
 
   function handleModeClick(mode: WeightQuantMode): void {
-    if (!isModeSupported(mode)) return;
+    if (!isModeSupported(mode) || isInspectionUnresolved) return;
     if (isQuantModeLocked(mode, cacheStatus)) {
       lockedAttemptMode = mode;
       return;
@@ -128,28 +155,37 @@
   }
 
   function handleModeHover(mode: WeightQuantMode): void {
-    if (isModeSupported(mode) && isQuantModeLocked(mode, cacheStatus)) {
+    if (isModeSupported(mode) && !isInspectionUnresolved && isQuantModeLocked(mode, cacheStatus)) {
       lockedAttemptMode = mode;
     }
   }
 
   async function handlePurge(mode: string): Promise<void> {
-    const slug = inspectedModel?.slug;
-    if (!slug || purgingMode) return;
+    const targetSlug = inspectedModel?.slug;
+    if (!targetSlug || purgingMode || cacheStatus?.modelSlug !== targetSlug) return;
+    if (isInspectedModelServed) {
+      purgeError = i18n.t.settings.quantCacheServeActiveError;
+      return;
+    }
+    const seq = ++opSeq;
     purgingMode = mode;
     purgeError = null;
     purgeNotice = null;
     try {
-      const res = await purgeModelQuantCache(slug, mode);
+      const res = await purgeModelQuantCache(targetSlug, mode);
+      if (seq !== opSeq || inspectedModel?.slug !== targetSlug) return;
       cacheStatus = res.status;
       purgeNotice = fill(i18n.t.settings.quantCachePurgedNotice, {
         mode,
         size: formatBytes(res.freedBytes),
       });
     } catch (err: unknown) {
+      if (seq !== opSeq || inspectedModel?.slug !== targetSlug) return;
       purgeError = err instanceof Error ? err.message : String(err);
     } finally {
-      purgingMode = null;
+      if (seq === opSeq || inspectedModel?.slug !== targetSlug) {
+        purgingMode = null;
+      }
     }
   }
 
@@ -214,17 +250,18 @@
       {@const locked = isQuantModeLocked(mode, cacheStatus)}
       {@const modeSupported = isModeSupported(mode)}
       {@const selected = weightQuant === mode}
+      {@const disabled = locked || !modeSupported || isInspectionUnresolved}
       <button
         type="button"
         aria-pressed={selected}
-        aria-disabled={locked || !modeSupported}
+        aria-disabled={disabled}
         data-testid="weight-quant-option-{mode}"
         onclick={() => handleModeClick(mode)}
         onmouseenter={() => handleModeHover(mode)}
         onfocus={() => handleModeHover(mode)}
         class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors {selected
           ? 'border-primary bg-primary/10 font-medium text-foreground'
-          : locked || !modeSupported
+          : disabled
             ? 'cursor-not-allowed border-dashed bg-muted/40 text-muted-foreground opacity-65'
             : 'bg-background hover:bg-accent'}"
       >
@@ -275,7 +312,7 @@
           </span>
           <button
             type="button"
-            disabled={purgingMode !== null}
+            disabled={purgingMode !== null || isInspectedModelServed}
             data-testid="clear-quant-cache-{cachedMode}"
             onclick={() => handlePurge(cachedMode)}
             title={i18n.t.settings.quantCacheClearVariant}
@@ -330,7 +367,7 @@
         </span>
         <button
           type="button"
-          disabled={purgingMode !== null}
+          disabled={purgingMode !== null || isInspectedModelServed}
           data-testid="purge-previous-quant-btn-{prevMode}"
           onclick={() => handlePurge(prevMode)}
           class="shrink-0 rounded-md border border-sky-600/40 bg-background px-2.5 py-1 text-[11px] font-medium hover:bg-accent disabled:opacity-50"
@@ -339,6 +376,16 @@
         </button>
       </div>
     {/each}
+  {/if}
+
+  {#if isInspectedModelServed && cacheStatus && cacheStatus.cachedQuantModes.length > 0}
+    <p
+      role="status"
+      data-testid="quant-cache-serve-active-notice"
+      class="text-[11px] text-amber-700 dark:text-amber-300"
+    >
+      {i18n.t.settings.quantCacheServeActiveError}
+    </p>
   {/if}
 
   {#if purgeNotice}

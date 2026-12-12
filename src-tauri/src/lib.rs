@@ -151,7 +151,29 @@ async fn purge_model_quant_cache(
     model_slug: String,
     mode: Option<String>,
     app: AppHandle,
+    serve_manager: State<'_, ServeManager>,
 ) -> Result<engine::quant_cache::PurgeQuantCacheResult, String> {
+    if let Some(active) = serve_manager.active_owned_model() {
+        engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&active))?;
+    }
+    let port = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| storage::load_settings(&dir).serve_port)
+        .unwrap_or(engine::serve::DEFAULT_SERVE_PORT);
+    match serve_manager.status(port).await {
+        ServeStatus::RunningOwned { model, .. } => {
+            engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&model))?;
+        }
+        ServeStatus::RunningExternal { models, .. } => {
+            for served in &models {
+                engine::quant_cache::ensure_not_actively_served(&model_slug, Some(served))?;
+            }
+        }
+        ServeStatus::Stopped { .. } | ServeStatus::Failed { .. } => {}
+    }
+
     let configured = configured_engine_path(&app);
     tauri::async_runtime::spawn_blocking(move || {
         engine::quant_cache::purge_model_quant_cache(

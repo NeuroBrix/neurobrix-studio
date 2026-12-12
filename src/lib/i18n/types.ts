@@ -275,6 +275,7 @@ export interface Messages {
     quantCacheRedownloadBtn: string;
     quantCachePurgePrompt: string;
     quantCachePurgeBtn: string;
+    quantCacheServeActiveError: string;
     quantCachePurgedNotice: string;
     kvQuantLabel: string;
     kvQuantNone: string;

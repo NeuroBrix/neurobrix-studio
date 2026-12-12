@@ -269,6 +269,8 @@ export const ar: Messages = {
     quantCachePurgePrompt:
       "الأوزان الأصلية لا تزال على القرص، ولديك ذاكرة {previous} مكممة ({size}). هل تريد مسح ذاكرة {previous} السابقة من القرص لاستعادة المساحة عند التكميم إلى {next}؟",
     quantCachePurgeBtn: "مسح ذاكرة {mode}",
+    quantCacheServeActiveError:
+      "أوقف الخادم قيد التشغيل لهذا النموذج قبل مسح ذاكرة التخزين المؤقت الكمية على القرص.",
     quantCachePurgedNotice: "تم مسح الذاكرة المكممة {mode} (تم تحرير {size}).",
     kvQuantLabel: "تكميم ذاكرة KV المؤقتة",
     kvQuantNone: "بدون",

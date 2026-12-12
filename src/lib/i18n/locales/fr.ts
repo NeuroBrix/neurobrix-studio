@@ -280,6 +280,8 @@ export const fr: Messages = {
     quantCachePurgePrompt:
       "Les poids d'origine sont encore sur disque et un cache {previous} existe ({size}). Purger l'ancien cache {previous} du disque pour libérer de l'espace lors de la quantification en {next} ?",
     quantCachePurgeBtn: "Purger le cache {mode}",
+    quantCacheServeActiveError:
+      "Arrêtez le serveur en cours pour ce modèle avant de purger son cache quantifié sur disque.",
     quantCachePurgedNotice: "Cache quantifié {mode} purgé ({size} libérés).",
     kvQuantLabel: "Quantification du cache KV",
     kvQuantNone: "Aucune",

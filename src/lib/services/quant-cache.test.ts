@@ -120,5 +120,13 @@ describe("quant-cache state machine", () => {
       modelSlug: "Qwen/Qwen3-8B",
       mode: "int8",
     });
+
+    native.isTauri = false;
+    await expect(inspectModelQuantCache("Qwen/Qwen3-8B")).rejects.toThrow(
+      "Native Tauri runtime required",
+    );
+    await expect(purgeModelQuantCache("Qwen/Qwen3-8B", "int8")).rejects.toThrow(
+      "Native Tauri runtime required",
+    );
   });
 });
