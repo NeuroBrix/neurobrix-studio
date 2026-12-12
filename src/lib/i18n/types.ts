@@ -257,6 +257,8 @@ export interface Messages {
     apiKeyFilePlaceholder: string;
     quantizationSection: string;
     flagUnsupportedByEngine: string;
+    flagProbeErrorPrefix: string;
+    flagProbeRetry: string;
     weightQuantLabel: string;
     weightQuantNone: string;
     weightQuantInt8: string;

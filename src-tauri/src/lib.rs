@@ -56,25 +56,47 @@ async fn engine_discovery(app: AppHandle) -> EngineAvailability {
         })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServeFlagsOutcome {
+    flags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
 #[tauri::command]
-async fn engine_serve_flags(app: AppHandle) -> Vec<String> {
+async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
     let configured = configured_engine_path(&app);
-    tauri::async_runtime::spawn_blocking(move || {
+    match tauri::async_runtime::spawn_blocking(move || {
         let Some(exe) = engine::process::locate_executable(
             engine::discovery::EXECUTABLE_NAME,
             configured.as_deref(),
         ) else {
-            return Vec::new();
+            return ServeFlagsOutcome {
+                flags: Vec::new(),
+                error: Some("The neurobrix executable was not found.".into()),
+            };
         };
-        let mut flags: Vec<String> = engine::serve::probe_serve_help_flags(&exe)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        flags.sort();
-        flags
+        match engine::serve::probe_serve_help_flags(&exe) {
+            Ok(set) => {
+                let mut flags: Vec<String> = set.into_iter().collect();
+                flags.sort();
+                ServeFlagsOutcome { flags, error: None }
+            }
+            Err(err) => ServeFlagsOutcome {
+                flags: Vec::new(),
+                error: Some(err),
+            },
+        }
     })
     .await
-    .unwrap_or_default()
+    {
+        Ok(outcome) => outcome,
+        Err(err) => ServeFlagsOutcome {
+            flags: Vec::new(),
+            error: Some(format!("Serve capability probe did not complete: {err}")),
+        },
+    }
 }
 
 #[tauri::command]

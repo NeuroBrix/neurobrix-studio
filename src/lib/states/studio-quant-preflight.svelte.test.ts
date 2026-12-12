@@ -130,7 +130,7 @@ describe("StudioStore optimization flags & torch preflight", () => {
       kind: "version_mismatch",
       installed: "2.13.0+cu124",
       expected: "2.14.0",
-      tritonAvailable: true,
+      tritonAvailable: false,
     });
   });
 });

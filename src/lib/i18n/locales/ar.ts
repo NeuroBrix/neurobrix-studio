@@ -68,7 +68,7 @@ export const ar: Messages = {
     saveMemory: "حفظ الذاكرة",
     memorySaved: "تم الحفظ في nibux.md",
     runtimeQuantBadge: "RuntimeQuant {mode}: -{savedMb} MB ({quantTimeS}s)",
-    torchPreflightTitle: "عدم تطابق إصدار PyTorch لوضع --compiled",
+    torchPreflightTitle: "بيئة PyTorch مطلوبة لوضع --compiled",
     torchPreflightMismatch:
       "تحتوي هذه البيئة على torch {installed}، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
     torchPreflightMissing:
@@ -249,6 +249,8 @@ export const ar: Messages = {
     apiKeyFilePlaceholder: "مسار اختياري لملف مفتاح المصادقة",
     quantizationSection: "تحسينات الاستدلال",
     flagUnsupportedByEngine: "غير مدعوم من إصدار المحرك المثبت؛ سيتم تجاهله حتى التحديث.",
+    flagProbeErrorPrefix: "تعذر قراءة خيارات التشغيل المدعومة:",
+    flagProbeRetry: "إعادة المحاولة",
     weightQuantLabel: "تكميم النموذج",
     weightQuantNone: "بدون (الدقة الكاملة)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",

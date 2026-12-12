@@ -385,27 +385,27 @@ export class StudioState {
     if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
       return;
     }
-    if (this.engineAvailability.state !== "compatible" && isNativeRuntime()) {
-      try {
-        const refreshed = await getEngineAvailability();
-        if (refreshed && typeof refreshed === "object" && "state" in refreshed) {
-          this.engineAvailability = refreshed;
-        }
-      } catch (err) {
-        console.warn("[studio] engine discovery at serve time failed:", err);
-      }
-    }
-    const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
-    if (preflightIssue) {
-      this.torchPreflightIssue = preflightIssue;
-      return;
-    }
-    this.torchPreflightIssue = null;
     this.serveStarting = true;
     this.inferenceError = null;
+    this.torchPreflightIssue = null;
     let run!: Promise<void>;
     run = (async () => {
       try {
+        if (this.engineAvailability.state !== "compatible" && isNativeRuntime()) {
+          try {
+            const refreshed = await getEngineAvailability();
+            if (refreshed && typeof refreshed === "object" && "state" in refreshed) {
+              this.engineAvailability = refreshed;
+            }
+          } catch (err) {
+            console.warn("[studio] engine discovery at serve time failed:", err);
+          }
+        }
+        const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
+        if (preflightIssue) {
+          this.torchPreflightIssue = preflightIssue;
+          return;
+        }
         const extraArgs = this.settings.extraServeFlags
           .split(/\s+/)
           .map((s) => s.trim())
@@ -446,9 +446,8 @@ export class StudioState {
             this.torchPreflightIssue = null;
           } else if (nextStatus.state === "failed") {
             const tritonAvailable =
-              this.engineAvailability.state === "compatible"
-                ? Boolean(this.engineAvailability.branches?.triton)
-                : true;
+              this.engineAvailability.state === "compatible" &&
+              Boolean(this.engineAvailability.branches?.triton);
             this.torchPreflightIssue = parseTorchMismatchFromDiagnostics(
               nextStatus.diagnostics,
               tritonAvailable,
@@ -476,11 +475,15 @@ export class StudioState {
 
   async switchToTritonAndServe(model?: CatalogModel | null): Promise<void> {
     this.torchPreflightIssue = null;
-    await this.updateSettings({ ...this.settings, backend: "triton" });
-    this.backendSwitchedNotice = i18n.t.workspace.torchPreflightSwitchedNotice;
-    const target = model ?? this.selectedModel;
-    if (target) {
-      await this.ensureServing(target);
+    try {
+      await this.updateSettings({ ...this.settings, backend: "triton" });
+      this.backendSwitchedNotice = i18n.t.workspace.torchPreflightSwitchedNotice;
+      const target = model ?? this.selectedModel;
+      if (target) {
+        await this.ensureServing(target);
+      }
+    } catch (err: unknown) {
+      this.inferenceError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -1168,7 +1171,9 @@ export class StudioState {
           ...(outcome?.fullLog ? { fullLog: outcome.fullLog } : {}),
         };
     if (outcome?.success && version !== null) {
-      await this.checkUpdates(installedEngineVersion(await getEngineAvailability()));
+      const latestAvail = await getEngineAvailability();
+      this.engineAvailability = latestAvail;
+      await this.checkUpdates(installedEngineVersion(latestAvail));
     }
   }
 

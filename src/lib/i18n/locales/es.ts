@@ -70,7 +70,7 @@ export const es: Messages = {
     saveMemory: "Guardar memoria",
     memorySaved: "Guardado en nibux.md",
     runtimeQuantBadge: "RuntimeQuant {mode}: -{savedMb} MB ({quantTimeS}s)",
-    torchPreflightTitle: "Versión de PyTorch incompatible para el modo --compiled",
+    torchPreflightTitle: "Se requiere PyTorch para el modo --compiled",
     torchPreflightMismatch:
       "Este entorno tiene torch {installed}, mientras que el modo --compiled requiere torch {expected}.",
     torchPreflightMissing:
@@ -257,6 +257,8 @@ export const es: Messages = {
     quantizationSection: "Optimizaciones de inferencia",
     flagUnsupportedByEngine:
       "No compatible con la versión instalada del motor; se omitirá hasta actualizar.",
+    flagProbeErrorPrefix: "No se pudieron leer las opciones compatibles:",
+    flagProbeRetry: "Reintentar",
     weightQuantLabel: "Cuantización del modelo",
     weightQuantNone: "Ninguna (precisión original)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",

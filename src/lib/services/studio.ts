@@ -430,17 +430,47 @@ export async function signOutFromHub(): Promise<AuthStatus> {
   return parseReply(authStatusSchema, "auth status", raw);
 }
 
+const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>(["none", "int8"]);
+const VALID_KV_QUANT_MODES = new Set<KvQuantMode>(["none", "int8", "fp8", "int4_asymmetric"]);
+const VALID_SPECULATIVE_MODES = new Set<SpeculativeMode>(["none", "ngram"]);
+
+function normalizeOptionalPositiveInt(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
+  return value;
+}
+
 export function migrateSettings(settings: StudioSettings): StudioSettings {
   const version = typeof settings.schemaVersion === "number" ? settings.schemaVersion : 0;
+  const weightQuant: WeightQuantMode = VALID_WEIGHT_QUANT_MODES.has(settings.weightQuant)
+    ? settings.weightQuant
+    : "none";
+  const kvQuant: KvQuantMode = VALID_KV_QUANT_MODES.has(settings.kvQuant)
+    ? settings.kvQuant
+    : "none";
+  const speculative: SpeculativeMode = VALID_SPECULATIVE_MODES.has(settings.speculative)
+    ? settings.speculative
+    : "none";
+  const ssdStreamBudgetMb = normalizeOptionalPositiveInt(settings.ssdStreamBudgetMb);
+  const chunkedPrefillTokens = normalizeOptionalPositiveInt(settings.chunkedPrefillTokens);
   if (version < 1) {
     return {
       ...settings,
+      weightQuant,
+      kvQuant,
+      speculative,
+      ssdStreamBudgetMb,
+      chunkedPrefillTokens,
       maxTokens: settings.maxTokens === LEGACY_DEFAULT_MAX_TOKENS ? null : settings.maxTokens,
       schemaVersion: CURRENT_SETTINGS_SCHEMA_VERSION,
     };
   }
   return {
     ...settings,
+    weightQuant,
+    kvQuant,
+    speculative,
+    ssdStreamBudgetMb,
+    chunkedPrefillTokens,
     schemaVersion: version,
   };
 }
@@ -494,9 +524,41 @@ export async function cancelHubImport(slug: string): Promise<boolean> {
 /** The engine's named refusal of a container in a format it no longer runs (`serve`, `run`). */
 export const OUTDATED_CONTAINER_REFUSAL = "NBX CONTAINER VERSION:";
 
+export const runtimeQuantSummarySchema = v.object({
+  mode: v.string(),
+  quantizedTensors: v.optional(v.nullable(v.number())),
+  cacheHits: v.optional(v.nullable(v.number())),
+  savedMb: v.number(),
+  quantTimeS: v.number(),
+  loadS: v.optional(v.nullable(v.number())),
+});
+
+export const serveStatusSchema = v.variant("state", [
+  v.object({ state: v.literal("stopped"), port: v.number() }),
+  v.object({
+    state: v.literal("running_owned"),
+    model: v.string(),
+    baseUrl: v.optional(v.string(), ""),
+    port: v.number(),
+    runtimeQuant: v.optional(v.nullable(runtimeQuantSummarySchema)),
+  }),
+  v.object({
+    state: v.literal("running_external"),
+    models: v.array(v.string()),
+    baseUrl: v.optional(v.string(), ""),
+    port: v.number(),
+  }),
+  v.object({
+    state: v.literal("failed"),
+    reason: v.string(),
+    diagnostics: v.optional(v.string()),
+  }),
+]);
+
 export async function getServeStatus(port: number): Promise<ServeStatus> {
   if (!isTauri()) return { state: "stopped", port };
-  return invoke<ServeStatus>("serve_status", { port });
+  const raw = await invoke<unknown>("serve_status", { port });
+  return parseReply(serveStatusSchema, "serve status", raw);
 }
 
 export async function startServe(config: {
@@ -525,7 +587,8 @@ export async function startServe(config: {
   if (!isTauri()) {
     return { state: "failed", reason: "Native Tauri runtime required to start the engine." };
   }
-  return invoke<ServeStatus>("serve_start", { config });
+  const raw = await invoke<unknown>("serve_start", { config });
+  return parseReply(serveStatusSchema, "serve status", raw);
 }
 
 export async function stopServe(port: number): Promise<ServeStatus> {
@@ -533,9 +596,17 @@ export async function stopServe(port: number): Promise<ServeStatus> {
   return invoke<ServeStatus>("serve_stop", { port });
 }
 
-export async function getEngineServeFlags(): Promise<string[]> {
-  if (!isTauri()) return [];
-  return invoke<string[]>("engine_serve_flags");
+export const serveFlagsOutcomeSchema = v.object({
+  flags: v.array(v.string()),
+  error: v.optional(v.nullable(v.string())),
+});
+
+export type ServeFlagsOutcome = v.InferOutput<typeof serveFlagsOutcomeSchema>;
+
+export async function getEngineServeFlags(): Promise<ServeFlagsOutcome> {
+  if (!isTauri()) return { flags: [], error: null };
+  const raw = await invoke<unknown>("engine_serve_flags");
+  return parseReply(serveFlagsOutcomeSchema, "serve flags", raw);
 }
 
 export const releaseCheckSchema = v.object({

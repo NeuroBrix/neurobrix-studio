@@ -316,10 +316,11 @@ pub(crate) fn parse_runtime_quant_from_log(log: &str) -> Option<RuntimeQuantSumm
 
 type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), HashSet<String>>>;
 static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
+const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Probe `neurobrix serve --help` and collect supported long CLI flags (`--flag`),
-/// cached by executable path and modification time. Returns `None` on failure (logged).
-pub fn probe_serve_help_flags(executable: &Path) -> Option<HashSet<String>> {
+/// Probe `neurobrix serve --help` with a bounded timeout and collect supported long CLI flags (`--flag`),
+/// cached by executable path and modification time. Returns `Err(reason)` on spawn/exit/timeout failure.
+pub fn probe_serve_help_flags(executable: &Path) -> Result<HashSet<String>, String> {
     let mtime = std::fs::metadata(executable)
         .and_then(|m| m.modified())
         .ok();
@@ -327,38 +328,82 @@ pub fn probe_serve_help_flags(executable: &Path) -> Option<HashSet<String>> {
     let cache = SERVE_HELP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(cached) = guard.get(&cache_key) {
-            return Some(cached.clone());
+            return Ok(cached.clone());
         }
     }
 
-    let output = match hidden_command(executable)
+    let mut child = hidden_command(executable)
         .args(["serve", "--help"])
         .stdin(Stdio::null())
-        .output()
-    {
-        Ok(out) => out,
-        Err(err) => {
-            eprintln!(
-                "[serve] failed to probe `{} serve --help`: {err}",
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            format!(
+                "Failed to run `{} serve --help`: {err}",
                 executable.display()
-            );
-            return None;
+            )
+        })?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let deadline = Instant::now() + SERVE_HELP_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(format!(
+                        "Timed out probing `{} serve --help` after {}s.",
+                        executable.display(),
+                        SERVE_HELP_PROBE_TIMEOUT.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(format!(
+                    "Failed waiting for `{} serve --help`: {err}",
+                    executable.display()
+                ));
+            }
         }
     };
-    if !output.status.success() {
-        eprintln!(
-            "[serve] `{} serve --help` exited with {}: {}",
+
+    let stdout_text = out_handle.join().unwrap_or_default();
+    let stderr_text = err_handle.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!(
+            "`{} serve --help` exited with {}: {}",
             executable.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        return None;
+            status,
+            stderr_text.trim()
+        ));
     }
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let text = format!("{stdout_text}\n{stderr_text}");
     let mut flags = HashSet::new();
     for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
         if token.starts_with("--") && token.len() > 2 {
@@ -368,7 +413,7 @@ pub fn probe_serve_help_flags(executable: &Path) -> Option<HashSet<String>> {
     if let Ok(mut guard) = cache.lock() {
         guard.insert(cache_key, flags.clone());
     }
-    Some(flags)
+    Ok(flags)
 }
 
 pub(crate) fn build_gpu_visibility_env(
@@ -882,7 +927,20 @@ impl ServeManager {
             };
         };
 
-        let supported_flags = probe_serve_help_flags(&executable);
+        let exe_for_probe = executable.clone();
+        let supported_flags =
+            match tokio::task::spawn_blocking(move || probe_serve_help_flags(&exe_for_probe)).await
+            {
+                Ok(Ok(flags)) => Some(flags),
+                Ok(Err(err)) => {
+                    eprintln!("[serve] {err}");
+                    None
+                }
+                Err(err) => {
+                    eprintln!("[serve] help probe task panicked: {err}");
+                    None
+                }
+            };
         let args = match Self::build_args_with_supported(&config, supported_flags.as_ref()) {
             Ok(args) => args,
             Err(reason) => {
@@ -1718,25 +1776,40 @@ mod tests {
 
         // Invalid or unsupported modes fail closed.
         for bad_wq in ["int4", "int4_hadamard", "int2"] {
-            assert!(ServeManager::build_args(&ServeStartConfig {
+            let err = ServeManager::build_args(&ServeStartConfig {
                 model: "Qwen/Qwen3-8B".into(),
+                port: 8765,
                 weight_quant: Some(bad_wq.into()),
                 ..Default::default()
             })
-            .is_err());
+            .expect_err("invalid weight_quant must be rejected");
+            assert!(
+                err.contains("Unsupported weight quantization"),
+                "unexpected error for {bad_wq}: {err}"
+            );
         }
-        assert!(ServeManager::build_args(&ServeStartConfig {
+        let kv_err = ServeManager::build_args(&ServeStartConfig {
             model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
             kv_quant: Some("fp4".into()),
             ..Default::default()
         })
-        .is_err());
-        assert!(ServeManager::build_args(&ServeStartConfig {
+        .expect_err("invalid kv_quant must be rejected");
+        assert!(
+            kv_err.contains("Unsupported KV cache quantization"),
+            "{kv_err}"
+        );
+        let spec_err = ServeManager::build_args(&ServeStartConfig {
             model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
             speculative: Some("eagle3".into()),
             ..Default::default()
         })
-        .is_err());
+        .expect_err("invalid speculative must be rejected");
+        assert!(
+            spec_err.contains("Unsupported speculative decoding mode"),
+            "{spec_err}"
+        );
     }
 
     #[test]

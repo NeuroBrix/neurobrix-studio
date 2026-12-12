@@ -70,7 +70,7 @@ export const en: Messages = {
     saveMemory: "Save memory",
     memorySaved: "Saved to nibux.md",
     runtimeQuantBadge: "RuntimeQuant {mode}: -{savedMb} MB ({quantTimeS}s)",
-    torchPreflightTitle: "PyTorch version mismatch for --compiled mode",
+    torchPreflightTitle: "PyTorch runtime required for --compiled mode",
     torchPreflightMismatch:
       "This environment has torch {installed}, while --compiled mode requires torch {expected}.",
     torchPreflightMissing:
@@ -255,6 +255,8 @@ export const en: Messages = {
     quantizationSection: "Inference Optimizations",
     flagUnsupportedByEngine:
       "Not supported by the installed engine release; will be omitted until upgraded.",
+    flagProbeErrorPrefix: "Could not read supported serve flags:",
+    flagProbeRetry: "Retry",
     weightQuantLabel: "Model Quantization",
     weightQuantNone: "None (full precision)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",

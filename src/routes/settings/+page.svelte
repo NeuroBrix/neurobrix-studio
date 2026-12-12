@@ -35,9 +35,25 @@
   let savedNotice = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
   let supportedServeFlags = $state.raw<Set<string>>(new Set());
+  let serveFlagsError = $state<string | null>(null);
+  let serveFlagsSeq = 0;
 
   function isFlagSupported(flag: string): boolean {
     return supportedServeFlags.has(flag);
+  }
+
+  async function refreshServeFlags(): Promise<void> {
+    const seq = ++serveFlagsSeq;
+    try {
+      const outcome = await getEngineServeFlags();
+      if (seq !== serveFlagsSeq) return;
+      supportedServeFlags = new Set(outcome.flags);
+      serveFlagsError = outcome.error ?? null;
+    } catch (err) {
+      if (seq !== serveFlagsSeq) return;
+      supportedServeFlags = new Set();
+      serveFlagsError = err instanceof Error ? err.message : String(err);
+    }
   }
 
   const signedInUser = $derived(
@@ -76,6 +92,7 @@
         await studio.checkUpdates(detectedVersion);
       }
     }
+    await refreshServeFlags();
   }
 
   async function installOrUpgradeEngine(): Promise<void> {
@@ -95,14 +112,6 @@
 
   onMount(() => {
     void refreshEngine();
-    void getEngineServeFlags()
-      .then((flags) => {
-        supportedServeFlags = new Set(flags);
-      })
-      .catch((err) => {
-        console.warn("[settings] failed to probe supported serve flags:", err);
-        supportedServeFlags = new Set();
-      });
   });
 
   $effect(() => {
@@ -632,6 +641,23 @@
       <h4 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {i18n.t.settings.quantizationSection}
       </h4>
+
+      {#if serveFlagsError}
+        <div
+          role="alert"
+          data-testid="serve-flags-error"
+          class="flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <span>{i18n.t.settings.flagProbeErrorPrefix} {serveFlagsError}</span>
+          <button
+            type="button"
+            onclick={() => refreshServeFlags()}
+            class="rounded border px-2 py-0.5 text-[11px] hover:bg-background/60"
+          >
+            {i18n.t.settings.flagProbeRetry}
+          </button>
+        </div>
+      {/if}
 
       <div class="grid gap-4 md:grid-cols-2">
         <label class="space-y-1 text-sm">
