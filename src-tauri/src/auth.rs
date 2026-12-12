@@ -9,7 +9,7 @@
 //!    verify `state`, exchange `code + code_verifier` at `/api/auth/desktop/exchange`
 //!    for a real Hub `ApiToken` (`nbx_...`), and store it locally with restricted file permissions.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -26,6 +26,12 @@ use tokio::sync::oneshot;
 const HUB_BASE_URL: &str = "https://neurobrix.org";
 const USER_AGENT: &str = concat!("neurobrix-studio/", env!("CARGO_PKG_VERSION"));
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+const OAUTH_AVATAR_HOSTS: &[&str] = &[
+    "lh3.googleusercontent.com",
+    "avatars.githubusercontent.com",
+    "pbs.twimg.com",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,10 +47,25 @@ pub struct HubUser {
     pub avatar_url: Option<String>,
 }
 
-/// Accept only URLs on the configured Hub origin (`https:` when the Hub is `https:`, or `http:`
-/// only when `hub_base_url` itself is `http:` with a matching origin for local/test). Rejects all
-/// third-party origins (e.g. Google/X provider URLs), mismatched ports/schemes, userinfo,
-/// relative paths, and untrusted schemes (`javascript:`, `data:`, `file:`, etc.).
+/// Check whether a string is a validated base64 image data URI produced by Studio's avatar cache.
+pub fn is_safe_image_data_uri(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("data:image/") else {
+        return false;
+    };
+    let Some((mime, b64)) = rest.split_once(";base64,") else {
+        return false;
+    };
+    matches!(mime, "png" | "jpeg" | "webp" | "gif")
+        && !b64.is_empty()
+        && b64
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
+/// Accept relative Hub paths (resolved against `hub_base_url`), URLs on the configured Hub origin,
+/// HTTPS URLs on trusted OAuth avatar hosts (`lh3.googleusercontent.com`,
+/// `avatars.githubusercontent.com`, `pbs.twimg.com`), or already-validated `data:image/*;base64,...`
+/// URIs from Studio's local cache. Rejects arbitrary third-party hosts, userinfo, and untrusted schemes.
 ///
 /// Frontend defense-in-depth mirror: `safeAvatarUrl` in `src/lib/services/studio.ts`.
 pub fn sanitize_avatar_url(raw: Option<&str>, hub_base_url: &str) -> Option<String> {
@@ -52,13 +73,35 @@ pub fn sanitize_avatar_url(raw: Option<&str>, hub_base_url: &str) -> Option<Stri
     if trimmed.is_empty() {
         return None;
     }
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if trimmed.starts_with("data:") {
+        return is_safe_image_data_uri(trimmed).then(|| trimmed.to_owned());
+    }
+    let hub = reqwest::Url::parse(hub_base_url).ok()?;
+    let parsed = if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        let base = hub_base_url.trim_end_matches('/');
+        reqwest::Url::parse(&format!("{base}{trimmed}")).ok()?
+    } else {
+        reqwest::Url::parse(trimmed).ok()?
+    };
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let hub = reqwest::Url::parse(hub_base_url).ok()?;
     match parsed.scheme() {
-        "https" | "http" => (parsed.scheme() == hub.scheme()
+        "https" => {
+            let same_hub = parsed.scheme() == hub.scheme()
+                && parsed.origin().is_tuple()
+                && parsed.origin() == hub.origin();
+            let trusted_oauth = parsed
+                .host_str()
+                .map(|host| {
+                    OAUTH_AVATAR_HOSTS
+                        .iter()
+                        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+                })
+                .unwrap_or(false);
+            (same_hub || trusted_oauth).then(|| parsed.to_string())
+        }
+        "http" => (parsed.scheme() == hub.scheme()
             && parsed.origin().is_tuple()
             && parsed.origin() == hub.origin())
         .then(|| parsed.to_string()),
@@ -67,9 +110,107 @@ pub fn sanitize_avatar_url(raw: Option<&str>, hub_base_url: &str) -> Option<Stri
 }
 
 /// Normalize the signed-in user for display and persistence, stripping any untrusted avatar URL.
+/// Keeps `user.avatar_url` separate from `user.image` so `enrich_avatar_from_whoami` can still
+/// fetch the Hub's own avatar before falling back to `user.image`.
 fn normalize_user(mut user: HubUser, hub_base_url: &str) -> HubUser {
     user.avatar_url = sanitize_avatar_url(user.avatar_url.as_deref(), hub_base_url);
     user
+}
+
+fn detect_image_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else {
+        None
+    }
+}
+
+fn clear_cached_avatar(app_data_dir: &Path) {
+    for ext in ["png", "jpg", "gif", "webp"] {
+        let p = app_data_dir.join(format!("avatar_cache.{ext}"));
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn load_cached_avatar(app_data_dir: &Path) -> Option<String> {
+    for (ext, mime) in [
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("webp", "image/webp"),
+        ("gif", "image/gif"),
+    ] {
+        let p = app_data_dir.join(format!("avatar_cache.{ext}"));
+        if let Ok(bytes) = fs::read(&p) {
+            if !bytes.is_empty()
+                && bytes.len() <= MAX_AVATAR_BYTES
+                && detect_image_mime(&bytes).is_some()
+            {
+                return Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)));
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_and_cache_avatar(
+    client: &reqwest::Client,
+    app_data_dir: &Path,
+    hub_base_url: &str,
+    user: &mut HubUser,
+) {
+    let candidate = user
+        .avatar_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(user.image.as_deref());
+    let Some(resolved) = sanitize_avatar_url(candidate, hub_base_url) else {
+        user.avatar_url = load_cached_avatar(app_data_dir);
+        return;
+    };
+    if resolved.starts_with("data:image/") {
+        user.avatar_url = Some(resolved);
+        return;
+    }
+
+    let fetched = async {
+        let resp = client.get(&resolved).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        if let Some(len) = resp.content_length() {
+            if len as usize > MAX_AVATAR_BYTES {
+                return None;
+            }
+        }
+        let bytes = resp.bytes().await.ok()?;
+        if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+            return None;
+        }
+        let (mime, ext) = detect_image_mime(&bytes)?;
+        let _ = fs::create_dir_all(app_data_dir);
+        clear_cached_avatar(app_data_dir);
+        let cache_path = app_data_dir.join(format!("avatar_cache.{ext}"));
+        let _ = fs::write(&cache_path, &bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&cache_path, fs::Permissions::from_mode(0o600));
+        }
+        Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+    }
+    .await;
+
+    user.avatar_url = fetched
+        .or_else(|| load_cached_avatar(app_data_dir))
+        .or(Some(resolved));
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +324,7 @@ impl AuthManager {
                     let mut user = normalize_user(me.user, hub_base_url);
                     enrich_avatar_from_whoami(&client, hub_base_url, &stored.token, &mut user)
                         .await;
+                    fetch_and_cache_avatar(&client, app_data_dir, hub_base_url, &mut user).await;
                     stored.user = user;
                     let _ = save_stored_auth(app_data_dir, &stored);
                 }
@@ -300,6 +442,7 @@ impl AuthManager {
 
         let mut user = normalize_user(exchanged.user, hub_base_url);
         enrich_avatar_from_whoami(&client, hub_base_url, &exchanged.token, &mut user).await;
+        fetch_and_cache_avatar(&client, app_data_dir, hub_base_url, &mut user).await;
 
         let stored = StoredAuth {
             token: exchanged.token,
@@ -358,6 +501,7 @@ fn clear_stored_auth(app_data_dir: &Path) {
     if path.exists() {
         let _ = fs::remove_file(path);
     }
+    clear_cached_avatar(app_data_dir);
 }
 
 pub fn random_base64url(num_bytes: usize) -> String {
@@ -518,39 +662,57 @@ mod tests {
     }
 
     #[test]
-    fn the_shown_picture_is_the_hubs_own_copy_never_the_providers() {
+    fn avatar_url_resolves_hub_relative_and_trusted_oauth_and_rejects_untrusted() {
         let mut hub_user = user("cmabc123_XYZ-9");
-        hub_user.avatar_url = Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9".into());
+        hub_user.avatar_url = Some("/api/avatar/cmabc123_XYZ-9".into());
         let shown = normalize_user(hub_user, HUB_BASE_URL);
         assert_eq!(
             shown.avatar_url.as_deref(),
             Some("https://neurobrix.org/api/avatar/cmabc123_XYZ-9")
         );
 
-        // Missing avatar_url never falls back to the third-party provider `image` field.
+        // Missing avatar_url stays None in normalize_user so enrich_avatar_from_whoami runs first;
+        // fetch_and_cache_avatar falls back to trusted OAuth `image` when avatar_url is still None.
         assert_eq!(
             normalize_user(user("cmabc123_XYZ-9"), HUB_BASE_URL).avatar_url,
             None
         );
 
-        // Third-party provider or external HTTPS URLs are stripped.
-        for external in [
+        // Trusted OAuth HTTPS hosts are accepted; arbitrary external hosts are stripped.
+        for trusted in [
             "https://lh3.googleusercontent.com/a/photo.jpg",
+            "https://avatars.githubusercontent.com/u/123?v=4",
             "https://pbs.twimg.com/profile_images/1/avatar.jpg",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ] {
+            let mut ok_user = user("cmabc123_XYZ-9");
+            ok_user.avatar_url = Some(trusted.into());
+            assert_eq!(
+                normalize_user(ok_user, HUB_BASE_URL).avatar_url.as_deref(),
+                Some(trusted)
+            );
+        }
+
+        for external in [
             "https://evil.example/avatar.png",
+            "https://neurobrix.org.evil.example/api/avatar/u1",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
         ] {
             let mut bad_user = user("cmabc123_XYZ-9");
             bad_user.avatar_url = Some(external.into());
+            bad_user.image = None;
             assert_eq!(
                 normalize_user(bad_user, HUB_BASE_URL).avatar_url,
                 None,
-                "expected provider/external URL {external:?} to be stripped"
+                "expected untrusted URL {external:?} to be stripped"
             );
         }
     }
 
     #[test]
-    fn sanitize_avatar_url_allows_configured_hub_origin_only() {
+    fn sanitize_avatar_url_allows_hub_relative_oauth_and_validated_data_uri() {
         assert_eq!(
             sanitize_avatar_url(
                 Some("  https://neurobrix.org/api/avatar/cmabc123?v=2  "),
@@ -560,6 +722,10 @@ mod tests {
             Some("https://neurobrix.org/api/avatar/cmabc123?v=2")
         );
         assert_eq!(
+            sanitize_avatar_url(Some("/api/avatar/u1"), HUB_BASE_URL).as_deref(),
+            Some("https://neurobrix.org/api/avatar/u1")
+        );
+        assert_eq!(
             sanitize_avatar_url(
                 Some("http://127.0.0.1:4100/api/avatar/u1?v=1"),
                 "http://127.0.0.1:4100"
@@ -567,20 +733,24 @@ mod tests {
             .as_deref(),
             Some("http://127.0.0.1:4100/api/avatar/u1?v=1")
         );
+        assert_eq!(
+            sanitize_avatar_url(Some("data:image/png;base64,AAAA"), HUB_BASE_URL).as_deref(),
+            Some("data:image/png;base64,AAAA")
+        );
         for bad in [
             "",
             "   ",
-            "/api/avatar/u1",
+            "//evil.example/a.png",
             "javascript:alert(1)",
-            "data:image/png;base64,AAAA",
+            "data:text/html,<script>alert(1)</script>",
+            "data:image/svg+xml;base64,AAAA",
             "file:///etc/passwd",
-            "https://lh3.googleusercontent.com/a/photo.jpg",
-            "https://pbs.twimg.com/profile_images/1/avatar.jpg",
             "https://evil.example/avatar.png",
             "https://neurobrix.org.evil.example/api/avatar/u1",
             "https://user@neurobrix.org/api/avatar/u1",
             "https://user:pass@neurobrix.org/api/avatar/u1",
             "http://neurobrix.org/api/avatar/u1",
+            "http://lh3.googleusercontent.com/a/photo.jpg",
             "http://evil.example/a.png",
             "http://127.0.0.1:4100/api/avatar/u1?v=1",
         ] {
@@ -604,6 +774,28 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn avatar_cache_validates_magic_bytes_and_clears_on_signout() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbx_avatar_cache_test_{}",
+            random_base64url(10)
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        assert_eq!(detect_image_mime(b"\x89PNG\r\n\x1a\nrest"), Some(("image/png", "png")));
+        assert_eq!(detect_image_mime(b"\xFF\xD8\xFF\xE0rest"), Some(("image/jpeg", "jpg")));
+        assert_eq!(detect_image_mime(b"RIFF1234WEBPdata"), Some(("image/webp", "webp")));
+        assert_eq!(detect_image_mime(b"GIF89adata"), Some(("image/gif", "gif")));
+        assert_eq!(detect_image_mime(b"<svg>bad</svg>"), None);
+
+        fs::write(dir.join("avatar_cache.png"), b"\x89PNG\r\n\x1a\nfake").expect("write");
+        let cached = load_cached_avatar(&dir).expect("cached data uri");
+        assert!(cached.starts_with("data:image/png;base64,"));
+
+        clear_stored_auth(&dir);
+        assert_eq!(load_cached_avatar(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -703,11 +895,14 @@ mod tests {
             Some(format!("{base_url}/api/avatar/u1?v=7").as_str())
         );
 
-        // Untrusted scheme in me + null in whoami clears avatar_url cleanly (never copies user.image)
+        // Untrusted scheme in me + null in whoami falls back to trusted OAuth user.image
         let status2 = mgr.status_with_base(&dir, &base_url).await;
         match status2 {
             AuthStatus::SignedIn { user } => {
-                assert_eq!(user.avatar_url, None);
+                assert_eq!(
+                    user.avatar_url.as_deref(),
+                    Some("https://lh3.googleusercontent.com/a/photo")
+                );
             }
             AuthStatus::SignedOut => panic!("expected SignedIn"),
         }

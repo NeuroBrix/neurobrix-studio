@@ -17,7 +17,10 @@ const user = (over: Partial<HubUser> = {}): HubUser => ({
 
 const LOCAL_PICTURE = `${window.location.origin}/static/favicon.png`;
 
-test("shows the hub's picture when the account has a safe URL", async () => {
+const DATA_URI_PICTURE =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("shows the hub's picture or validated cached data URI when the account has a safe URL", async () => {
   const screen = await render(AccountAvatar, {
     user: user({ avatarUrl: LOCAL_PICTURE }),
     hubOrigin: window.location.origin,
@@ -25,12 +28,21 @@ test("shows the hub's picture when the account has a safe URL", async () => {
   const img = screen.getByRole("img", { name: /Ada Lovelace/ });
   await expect.element(img).toBeVisible();
   await expect.element(img).toHaveAttribute("src", LOCAL_PICTURE);
+  await screen.unmount();
+
+  const cachedScreen = await render(AccountAvatar, {
+    user: user({ avatarUrl: DATA_URI_PICTURE }),
+  });
+  const cachedImg = cachedScreen.getByRole("img", { name: /Ada Lovelace/ });
+  await expect.element(cachedImg).toBeVisible();
+  await expect.element(cachedImg).toHaveAttribute("src", DATA_URI_PICTURE);
 });
 
 test("rejects untrusted schemes and third-party origins and shows initials instead of rendering an img", async () => {
   for (const badUrl of [
     "javascript:alert(1)",
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "data:image/svg+xml;base64,PHN2Zz4=",
+    "data:text/html,<script>alert(1)</script>",
     "http://evil.example/avatar.png",
     "https://lh3.googleusercontent.com/a/photo.jpg",
     "https://evil.example/avatar.png",

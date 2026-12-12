@@ -83,6 +83,24 @@ pub struct ServeStartConfig {
     /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv).
     #[serde(default)]
     pub verbosity: Option<String>,
+    /// Target GPU VRAM utilization fraction (`--gpu-memory-utilization`, e.g. 0.9).
+    #[serde(default)]
+    pub gpu_memory_utilization: Option<f32>,
+    /// Weight/compute dtype (`--dtype`: float16, bfloat16, float32).
+    #[serde(default)]
+    pub dtype: Option<String>,
+    /// KV-cache dtype (`--kv-cache-dtype`: auto, fp16, bf16, fp8).
+    #[serde(default)]
+    pub kv_cache_dtype: Option<String>,
+    /// Max serving batch size (`--batch-size`).
+    #[serde(default)]
+    pub batch_size: Option<u32>,
+    /// Require certified autotuned kernels (`NBX_AUTOTUNE_CERTIFIED_ONLY=1`).
+    #[serde(default)]
+    pub certified_only: bool,
+    /// Pass `--accept-slow` so Prism slow plans proceed without prompting.
+    #[serde(default)]
+    pub accept_slow: bool,
     /// Suppress daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`).
     #[serde(default)]
     pub disable_update_check: bool,
@@ -356,6 +374,66 @@ impl ServeManager {
             args.push(key_file.to_owned());
         }
 
+        if let Some(util) = config.gpu_memory_utilization {
+            if !util.is_finite() || util <= 0.0 || util > 1.0 {
+                return Err(
+                    "GPU memory utilization must be between 0 (exclusive) and 1.0.".into(),
+                );
+            }
+            args.push("--gpu-memory-utilization".to_owned());
+            args.push(util.to_string());
+        }
+
+        if let Some(dtype) = config
+            .dtype
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match dtype {
+                "float16" | "bfloat16" | "float32" => {
+                    args.push("--dtype".to_owned());
+                    args.push(dtype.to_owned());
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported dtype '{other}'. Expected 'float16', 'bfloat16', or 'float32'."
+                    ));
+                }
+            }
+        }
+
+        if let Some(kv_dtype) = config
+            .kv_cache_dtype
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match kv_dtype {
+                "auto" | "fp16" | "bf16" | "fp8" => {
+                    args.push("--kv-cache-dtype".to_owned());
+                    args.push(kv_dtype.to_owned());
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported kv-cache-dtype '{other}'. Expected 'auto', 'fp16', 'bf16', or 'fp8'."
+                    ));
+                }
+            }
+        }
+
+        if let Some(batch_size) = config.batch_size {
+            if batch_size == 0 {
+                return Err("Batch size must be greater than zero.".into());
+            }
+            args.push("--batch-size".to_owned());
+            args.push(batch_size.to_string());
+        }
+
+        if config.accept_slow {
+            args.push("--accept-slow".to_owned());
+        }
+
         if let Some(verbosity) = config.verbosity.as_deref().map(str::trim) {
             match verbosity {
                 "" | "normal" => {}
@@ -430,11 +508,15 @@ impl ServeManager {
 
     /// Build process environment overrides (e.g. GPU visibility for single-GPU / CPU-only Prism placement).
     pub fn build_env(config: &ServeStartConfig) -> Result<Vec<(String, String)>, String> {
-        build_gpu_visibility_env(
+        let mut env = build_gpu_visibility_env(
             config.gpu_selection_mode.as_deref(),
             &config.selected_gpu_indices,
             config.disable_update_check,
-        )
+        )?;
+        if config.certified_only {
+            env.push(("NBX_AUTOTUNE_CERTIFIED_ONLY".to_owned(), "1".to_owned()));
+        }
+        Ok(env)
     }
 
     pub fn base_url_for_host(host: Option<&str>, port: u16) -> String {
@@ -1108,6 +1190,38 @@ mod tests {
         assert_eq!(v2["state"], "running_external");
         assert_eq!(v2["baseUrl"], "http://127.0.0.1:8765/v1");
         assert!(v2.get("base_url").is_none());
+    }
+
+    #[test]
+    fn supports_engine_08_typed_flags_and_certified_only_env() {
+        let cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            gpu_memory_utilization: Some(0.85),
+            dtype: Some("bfloat16".into()),
+            kv_cache_dtype: Some("fp8".into()),
+            batch_size: Some(4),
+            certified_only: true,
+            accept_slow: true,
+            ..Default::default()
+        };
+        let args = ServeManager::build_args(&cfg).expect("valid engine 0.8 flags");
+        assert!(args.windows(2).any(|w| w == ["--gpu-memory-utilization", "0.85"]));
+        assert!(args.windows(2).any(|w| w == ["--dtype", "bfloat16"]));
+        assert!(args.windows(2).any(|w| w == ["--kv-cache-dtype", "fp8"]));
+        assert!(args.windows(2).any(|w| w == ["--batch-size", "4"]));
+        assert!(args.contains(&"--accept-slow".to_owned()));
+
+        let env = ServeManager::build_env(&cfg).expect("env");
+        assert!(env.contains(&("NBX_AUTOTUNE_CERTIFIED_ONLY".into(), "1".into())));
+
+        let bad_util = ServeStartConfig {
+            model: "m".into(),
+            port: 8765,
+            gpu_memory_utilization: Some(1.5),
+            ..Default::default()
+        };
+        assert!(ServeManager::build_args(&bad_util).is_err());
     }
 
     #[test]

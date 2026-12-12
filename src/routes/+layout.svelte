@@ -76,10 +76,17 @@
 
 <div dir={i18n.dir} class="grid min-h-svh md:grid-cols-[14rem_minmax(0,1fr)]">
   <header
-    class="flex min-w-0 flex-col justify-between border-b bg-sidebar p-4 text-sidebar-foreground md:border-e md:border-b-0"
+    class="flex min-w-0 flex-col justify-between border-b bg-sidebar p-4 text-sidebar-foreground md:sticky md:top-0 md:h-svh md:overflow-y-auto md:border-e md:border-b-0"
   >
     <div>
-      <p class="mb-5 break-words text-lg font-semibold">{appName}</p>
+      <div class="mb-5 flex items-center gap-2.5">
+        <img
+          src="/studio-icon.svg"
+          alt=""
+          class="size-7 shrink-0 rounded-md"
+        >
+        <p class="min-w-0 break-words text-lg font-semibold">{appName}</p>
+      </div>
       <nav aria-label="Studio" data-sveltekit-reset="false">
         <ul class="grid grid-cols-2 gap-2 md:grid-cols-1">
           {#each destinations as destination (destination.href)}

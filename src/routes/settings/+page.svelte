@@ -602,6 +602,83 @@
         class="block w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
       >
     </label>
+
+    <div class="grid gap-4 md:grid-cols-2">
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.gpuMemoryUtilizationLabel}</span>
+        <input
+          type="number"
+          min="0.05"
+          max="1"
+          step="0.05"
+          value={draft.gpuMemoryUtilization ?? ""}
+          oninput={(e) => {
+            draft = {
+              ...draft,
+              gpuMemoryUtilization: parseOptionalFloat((e.currentTarget as HTMLInputElement).value),
+            };
+          }}
+          placeholder={i18n.t.settings.gpuMemoryUtilizationPlaceholder}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+      </label>
+
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.batchSizeLabel}</span>
+        <input
+          type="number"
+          min="1"
+          step="1"
+          value={draft.batchSize ?? ""}
+          oninput={(e) => {
+            draft = {
+              ...draft,
+              batchSize: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+            };
+          }}
+          placeholder={i18n.t.settings.batchSizePlaceholder}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+      </label>
+
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.dtypeLabel}</span>
+        <select
+          bind:value={draft.dtype}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+          <option value="">{i18n.t.settings.dtypeAuto}</option>
+          <option value="float16">float16</option>
+          <option value="bfloat16">bfloat16</option>
+          <option value="float32">float32</option>
+        </select>
+      </label>
+
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.kvCacheDtypeLabel}</span>
+        <select
+          bind:value={draft.kvCacheDtype}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+          <option value="">{i18n.t.settings.kvCacheDtypeAuto}</option>
+          <option value="auto">auto</option>
+          <option value="fp16">fp16</option>
+          <option value="bf16">bf16</option>
+          <option value="fp8">fp8</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="space-y-2 pt-1">
+      <label class="flex cursor-pointer items-center gap-2.5 text-xs">
+        <input type="checkbox" bind:checked={draft.certifiedOnly} class="size-4 accent-primary">
+        <span>{i18n.t.settings.certifiedOnlyLabel}</span>
+      </label>
+      <label class="flex cursor-pointer items-center gap-2.5 text-xs">
+        <input type="checkbox" bind:checked={draft.acceptSlowDefault} class="size-4 accent-primary">
+        <span>{i18n.t.settings.acceptSlowDefaultLabel}</span>
+      </label>
+    </div>
   </div>
 
   <!-- 3. Text Generation & Sampling Defaults -->
@@ -751,7 +828,58 @@
           class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
         >
       </label>
+
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.numFramesLabel}</span>
+        <input
+          type="number"
+          min="1"
+          step="1"
+          value={draft.numFrames ?? ""}
+          oninput={(e) => {
+            draft = {
+              ...draft,
+              numFrames: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+            };
+          }}
+          placeholder={i18n.t.settings.numFramesPlaceholder}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+      </label>
+
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.fpsLabel}</span>
+        <input
+          type="number"
+          min="1"
+          step="1"
+          value={draft.fps ?? ""}
+          oninput={(e) => {
+            draft = {
+              ...draft,
+              fps: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+            };
+          }}
+          placeholder={i18n.t.settings.fpsPlaceholder}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+      </label>
+
+      <label class="space-y-1 text-sm">
+        <span class="font-medium">{i18n.t.settings.speakerLabel}</span>
+        <input
+          type="text"
+          bind:value={draft.speaker}
+          placeholder={i18n.t.settings.speakerPlaceholder}
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+      </label>
     </div>
+
+    <label class="flex cursor-pointer items-center gap-2.5 text-xs">
+      <input type="checkbox" bind:checked={draft.noResolutionBinning} class="size-4 accent-primary">
+      <span>{i18n.t.settings.noResolutionBinningLabel}</span>
+    </label>
   </div>
 
   <!-- 5. Diagnostics & Advanced -->
