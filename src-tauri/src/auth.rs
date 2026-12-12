@@ -49,17 +49,30 @@ pub struct HubUser {
 
 /// Check whether a string is a validated base64 image data URI produced by Studio's avatar cache.
 pub fn is_safe_image_data_uri(raw: &str) -> bool {
+    const MAX_B64_LEN: usize = MAX_AVATAR_BYTES.div_ceil(3) * 4;
     let Some(rest) = raw.strip_prefix("data:image/") else {
         return false;
     };
     let Some((mime, b64)) = rest.split_once(";base64,") else {
         return false;
     };
-    matches!(mime, "png" | "jpeg" | "webp" | "gif")
-        && !b64.is_empty()
-        && b64
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    let expected_mime = match mime {
+        "png" => "image/png",
+        "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return false,
+    };
+    if b64.is_empty() || b64.len() > MAX_B64_LEN {
+        return false;
+    }
+    let Ok(decoded) = STANDARD.decode(b64) else {
+        return false;
+    };
+    if decoded.is_empty() || decoded.len() > MAX_AVATAR_BYTES {
+        return false;
+    }
+    matches!(detect_image_mime(&decoded), Some((detected, _)) if detected == expected_mime)
 }
 
 /// Accept relative Hub paths (resolved against `hub_base_url`), URLs on the configured Hub origin,
@@ -131,12 +144,23 @@ fn detect_image_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn clear_cached_avatar(app_data_dir: &Path) {
+fn clear_cached_avatar(app_data_dir: &Path) -> Result<(), String> {
+    let mut errors = Vec::new();
     for ext in ["png", "jpg", "gif", "webp"] {
         let p = app_data_dir.join(format!("avatar_cache.{ext}"));
         if p.exists() {
-            let _ = fs::remove_file(p);
+            if let Err(err) = fs::remove_file(&p) {
+                errors.push(format!("{}: {err}", p.display()));
+            }
         }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not remove cached avatar: {}",
+            errors.join("; ")
+        ))
     }
 }
 
@@ -203,7 +227,7 @@ async fn fetch_and_cache_avatar(app_data_dir: &Path, hub_base_url: &str, user: &
         }
         let (mime, ext) = detect_image_mime(&bytes)?;
         let _ = fs::create_dir_all(app_data_dir);
-        clear_cached_avatar(app_data_dir);
+        let _ = clear_cached_avatar(app_data_dir);
         let cache_path = app_data_dir.join(format!("avatar_cache.{ext}"));
         let _ = fs::write(&cache_path, &bytes);
         #[cfg(unix)]
@@ -231,8 +255,13 @@ struct StoredAuth {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AuthStatus {
-    SignedOut,
-    SignedIn { user: HubUser },
+    SignedOut {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
+    SignedIn {
+        user: HubUser,
+    },
 }
 
 #[derive(Deserialize)]
@@ -310,7 +339,7 @@ impl AuthManager {
 
     pub async fn status_with_base(&self, app_data_dir: &Path, hub_base_url: &str) -> AuthStatus {
         let Some(mut stored) = load_stored_auth(app_data_dir) else {
-            return AuthStatus::SignedOut;
+            return AuthStatus::SignedOut { warning: None };
         };
 
         let Ok(client) = reqwest::Client::builder()
@@ -343,8 +372,8 @@ impl AuthManager {
                 if resp.status() == reqwest::StatusCode::UNAUTHORIZED
                     || resp.status() == reqwest::StatusCode::FORBIDDEN =>
             {
-                clear_stored_auth(app_data_dir);
-                AuthStatus::SignedOut
+                let warning = clear_stored_auth(app_data_dir);
+                AuthStatus::SignedOut { warning }
             }
             // Offline or transient Hub issue: keep existing signed-in session usable.
             _ => AuthStatus::SignedIn {
@@ -474,8 +503,8 @@ impl AuthManager {
                 let _ = client.post(&url).bearer_auth(&stored.token).send().await;
             }
         }
-        clear_stored_auth(app_data_dir);
-        AuthStatus::SignedOut
+        let warning = clear_stored_auth(app_data_dir);
+        AuthStatus::SignedOut { warning }
     }
 }
 
@@ -503,12 +532,12 @@ fn save_stored_auth(app_data_dir: &Path, auth: &StoredAuth) -> Result<(), String
     Ok(())
 }
 
-fn clear_stored_auth(app_data_dir: &Path) {
+fn clear_stored_auth(app_data_dir: &Path) -> Option<String> {
     let path = auth_file_path(app_data_dir);
     if path.exists() {
         let _ = fs::remove_file(path);
     }
-    clear_cached_avatar(app_data_dir);
+    clear_cached_avatar(app_data_dir).err()
 }
 
 pub fn random_base64url(num_bytes: usize) -> String {
@@ -741,8 +770,12 @@ mod tests {
             Some("http://127.0.0.1:4100/api/avatar/u1?v=1")
         );
         assert_eq!(
-            sanitize_avatar_url(Some("data:image/png;base64,AAAA"), HUB_BASE_URL).as_deref(),
-            Some("data:image/png;base64,AAAA")
+            sanitize_avatar_url(
+                Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+                HUB_BASE_URL
+            )
+            .as_deref(),
+            Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         );
         for bad in [
             "",
@@ -750,6 +783,7 @@ mod tests {
             "//evil.example/a.png",
             "javascript:alert(1)",
             "data:text/html,<script>alert(1)</script>",
+            "data:image/png;base64,AAAA",
             "data:image/svg+xml;base64,AAAA",
             "file:///etc/passwd",
             "https://evil.example/avatar.png",
@@ -899,7 +933,7 @@ mod tests {
                     Some(format!("{base_url}/api/avatar/u1?v=7").as_str())
                 );
             }
-            AuthStatus::SignedOut => panic!("expected SignedIn"),
+            AuthStatus::SignedOut { .. } => panic!("expected SignedIn"),
         }
 
         // Persisted to auth.json for offline use
@@ -918,7 +952,7 @@ mod tests {
                     Some("https://lh3.googleusercontent.com/a/photo")
                 );
             }
-            AuthStatus::SignedOut => panic!("expected SignedIn"),
+            AuthStatus::SignedOut { .. } => panic!("expected SignedIn"),
         }
 
         drop(server);
@@ -967,7 +1001,7 @@ mod tests {
                 assert_eq!(user.id, "u99");
                 assert_eq!(user.avatar_url.as_deref(), Some(expected_avatar.as_str()));
             }
-            AuthStatus::SignedOut => panic!("expected SignedIn"),
+            AuthStatus::SignedOut { .. } => panic!("expected SignedIn"),
         }
 
         let persisted = load_stored_auth(&dir).expect("persisted");
@@ -1014,5 +1048,33 @@ mod tests {
 
         assert!(parse_callback_query("/callback?code=abc.123&state=wrong", "xyz999").is_err());
         assert!(parse_callback_query("/callback?state=xyz999", "xyz999").is_err());
+    }
+
+    #[test]
+    fn clear_stored_auth_returns_warning_when_avatar_removal_fails_but_still_clears_credentials() {
+        let dir =
+            std::env::temp_dir().join(format!("studio-auth-clear-warn-{}", random_base64url(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let stored = StoredAuth {
+            token: "tok".into(),
+            expires_at: None,
+            user: user("u1"),
+        };
+        save_stored_auth(&dir, &stored).unwrap();
+        // A directory at avatar_cache.png makes fs::remove_file fail on all platforms.
+        fs::create_dir_all(dir.join("avatar_cache.png")).unwrap();
+
+        let warning = clear_stored_auth(&dir);
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("Could not remove cached avatar")),
+            "expected avatar removal warning, got {warning:?}"
+        );
+        assert!(
+            !auth_file_path(&dir).exists(),
+            "credentials must still be removed when avatar cleanup fails"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

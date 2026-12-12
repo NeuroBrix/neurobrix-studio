@@ -20,6 +20,7 @@ export const ar: Messages = {
     modelButton: "النموذج",
     selectModel: "اختر نموذجاً",
     noModelSelected: "لم يتم اختيار نموذج",
+    engineNotReady: "المحرك غير جاهز لتشغيل النموذج المحدد.",
     familiesHeading: "عائلات النماذج",
     cachedLocal: "محفوظ محلياً",
     availableOnHub: "تحميل من المركز",

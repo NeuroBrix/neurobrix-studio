@@ -40,6 +40,7 @@ export interface Messages {
     modelButton: string;
     selectModel: string;
     noModelSelected: string;
+    engineNotReady: string;
     familiesHeading: string;
     cachedLocal: string;
     availableOnHub: string;
