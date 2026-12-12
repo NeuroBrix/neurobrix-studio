@@ -232,10 +232,11 @@ export class StudioState {
     i18n.setLocale(loaded.locale);
     applyThemeToDocument(loaded.theme);
 
+    // The serve status first: the catalog's first pick follows the model the engine already serves.
+    await this.refreshServeStatus();
     await Promise.all([
       this.refreshAuthStatus(),
       this.refreshCatalog(),
-      this.refreshServeStatus(),
       this.refreshHistory(),
       this.refreshProjects(),
       this.refreshNibuxStatus(),
@@ -309,7 +310,16 @@ export class StudioState {
               (a.fileSizeBytes ?? Number.MAX_SAFE_INTEGER) -
               (b.fileSizeBytes ?? Number.MAX_SAFE_INTEGER),
           );
-          this.selectedModel = installedSupported[0];
+          // A model the engine already serves is the selection; the smallest installed one is
+          // the pick only when nothing is served.
+          const served =
+            this.serveStatus.state === "running_owned"
+              ? [this.serveStatus.model]
+              : this.serveStatus.state === "running_external"
+                ? this.serveStatus.models
+                : [];
+          this.selectedModel =
+            installedSupported.find((m) => served.includes(m.slug)) ?? installedSupported[0];
         }
       }
     } finally {
