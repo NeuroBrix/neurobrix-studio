@@ -1038,7 +1038,7 @@ mod tests {
         let outcome = preview_model_plan(
             "Qwen/Qwen3-8B",
             true,
-            Some(Path::new("/nonexistent/neurobrix")),
+            Some(Path::new("/nonexistent/invalid-engine-bin")),
             &settings,
             &ServeManager::new(),
         )
