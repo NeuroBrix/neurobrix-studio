@@ -3,6 +3,7 @@ import type { EngineAvailability } from "./engine-discovery.js";
 import {
   backendRequiresTorch,
   checkTorchPreflight,
+  formatTorchBackendLabel,
   parseTorchMismatchFromDiagnostics,
 } from "./torch-preflight.js";
 
@@ -42,6 +43,13 @@ describe("torch-preflight", () => {
     expect(
       checkTorchPreflight("compiled", makeCompatible({ torch: "2.13.0+cu124", triton: "3.8.0" })),
     ).toBeNull();
+  });
+
+  test("formatTorchBackendLabel formats known backends and avoids --auto", () => {
+    expect(formatTorchBackendLabel("auto")).toBe("auto");
+    expect(formatTorchBackendLabel("compiled")).toBe("--compiled");
+    expect(formatTorchBackendLabel("sequential")).toBe("--sequential");
+    expect(formatTorchBackendLabel("triton_sequential")).toBe("--triton-sequential");
   });
 
   test("parseTorchMismatchFromDiagnostics parses verbatim engine v0.8.1 stderr without trailing colon", () => {

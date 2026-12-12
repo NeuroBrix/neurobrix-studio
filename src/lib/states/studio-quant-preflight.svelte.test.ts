@@ -181,4 +181,38 @@ describe("StudioStore optimization flags & torch preflight", () => {
       }),
     );
   });
+
+  test("bypasses Torch preflight when an external daemon is running and clears issue on backend change", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, backend: "compiled" };
+    studio.engineAvailability = {
+      state: "compatible",
+      engine_version: "0.8.1",
+      branches: { triton: "0.2.0" },
+    };
+
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "serve_status") {
+        return {
+          state: "running_external",
+          models: [SAMPLE_MODEL.slug],
+          baseUrl: "http://127.0.0.1:8765/v1",
+          port: 8765,
+        };
+      }
+      return undefined;
+    });
+
+    await studio.ensureServing(SAMPLE_MODEL);
+    expect(studio.torchPreflightIssue).toBeNull();
+    expect(studio.serveStatus.state).toBe("running_external");
+
+    studio.torchPreflightIssue = {
+      kind: "missing",
+      installed: null,
+      expected: null,
+      tritonAvailable: true,
+    };
+    await studio.updateSettings({ ...studio.settings, backend: "triton" });
+    expect(studio.torchPreflightIssue).toBeNull();
+  });
 });

@@ -80,3 +80,15 @@ export function parseTorchMismatchFromDiagnostics(
     tritonAvailable,
   };
 }
+
+/** Format a Studio backend setting into a user-facing label without inventing `--auto`. */
+export function formatTorchBackendLabel(backend: string): string {
+  const normalized = backend.trim().toLowerCase();
+  if (normalized === "compiled" || normalized === "pytorch") return "--compiled";
+  if (normalized === "sequential") return "--sequential";
+  if (normalized === "triton") return "--triton";
+  if (normalized === "triton_sequential" || normalized === "triton-sequential") {
+    return "--triton-sequential";
+  }
+  return "auto";
+}

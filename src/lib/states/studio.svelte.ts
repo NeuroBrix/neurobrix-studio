@@ -285,6 +285,9 @@ export class StudioState {
   }
 
   async updateSettings(next: StudioSettings): Promise<void> {
+    if (next.backend !== this.settings.backend) {
+      this.torchPreflightIssue = null;
+    }
     this.settings = { ...next };
     i18n.setLocale(next.locale);
     applyThemeToDocument(next.theme);
@@ -403,6 +406,17 @@ export class StudioState {
       }
       const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
       if (preflightIssue) {
+        if (isNativeRuntime()) {
+          try {
+            const liveStatus = await getServeStatus(this.settings.servePort);
+            if (liveStatus.state === "running_external") {
+              this.serveStatus = liveStatus;
+              return;
+            }
+          } catch {
+            // Probe failure falls through to show the local Torch preflight banner.
+          }
+        }
         this.torchPreflightIssue = preflightIssue;
         return;
       }

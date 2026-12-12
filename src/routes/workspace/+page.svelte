@@ -14,6 +14,7 @@
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { engineLines } from "#lib/services/engine-notes.js";
+  import { formatTorchBackendLabel } from "#lib/services/torch-preflight.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
@@ -288,7 +289,7 @@
 
   {#if studio.torchPreflightIssue}
     {@const issue = studio.torchPreflightIssue}
-    {@const backendFlag = `--${studio.settings.backend}`}
+    {@const backendFlag = formatTorchBackendLabel(studio.settings.backend)}
     <div
       role="alert"
       data-testid="torch-preflight-alert"
