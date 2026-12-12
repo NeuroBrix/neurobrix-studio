@@ -5,11 +5,13 @@
 //! Studio reports it as `External` and never terminates it.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::discovery::EXECUTABLE_NAME;
 use super::process::{hidden_command, locate_executable};
@@ -86,13 +88,43 @@ pub struct ServeStartConfig {
     /// Optional extra CLI flags validated as plain tokens (never passed through a shell).
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// Runtime 2D linear weight quantization mode: "none" or "int8".
+    #[serde(default)]
+    pub weight_quant: Option<String>,
+    /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric".
+    #[serde(default)]
+    pub kv_quant: Option<String>,
+    /// Disk-backed tensor streaming chunk buffer budget in MB (`--ssd-stream-budget-mb`).
+    #[serde(default)]
+    pub ssd_stream_budget_mb: Option<u32>,
+    /// Chunk size in tokens for chunked prefill (`--chunked-prefill-tokens`).
+    #[serde(default)]
+    pub chunked_prefill_tokens: Option<u32>,
+    /// Lossless speculative decoding mode: "none" or "ngram" (`--speculative`).
+    #[serde(default)]
+    pub speculative: Option<String>,
 }
 
 fn default_port() -> u16 {
     DEFAULT_SERVE_PORT
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Parsed `[RuntimeQuant]` summary reported by `neurobrix serve` in stderr logs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeQuantSummary {
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantized_tensors: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hits: Option<u32>,
+    pub saved_mb: f64,
+    pub quant_time_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "state",
     rename_all = "snake_case",
@@ -106,6 +138,8 @@ pub enum ServeStatus {
         model: String,
         base_url: String,
         port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime_quant: Option<RuntimeQuantSummary>,
     },
     RunningExternal {
         models: Vec<String>,
@@ -123,6 +157,7 @@ struct OwnedDaemon {
     child: Child,
     model: String,
     port: u16,
+    stderr_buf: Option<Arc<Mutex<String>>>,
 }
 
 #[derive(Default)]
@@ -210,6 +245,177 @@ pub(crate) fn backend_cli_flag(raw: Option<&str>) -> Result<Option<&'static str>
     }
 }
 
+/// Parse and sum `[RuntimeQuant]` log lines emitted by `neurobrix serve` across components.
+pub(crate) fn parse_runtime_quant_from_log(log: &str) -> Option<RuntimeQuantSummary> {
+    let mut mode: Option<String> = None;
+    let mut quantized_tensors: u32 = 0;
+    let mut has_quantized_tensors = false;
+    let mut cache_hits: u32 = 0;
+    let mut has_cache_hits = false;
+    let mut saved_mb: f64 = 0.0;
+    let mut quant_time_s: f64 = 0.0;
+    let mut load_s: Option<f64> = None;
+    let mut matched = false;
+
+    for line in log.lines().filter(|l| l.contains("[RuntimeQuant]")) {
+        let mut line_mode: Option<String> = None;
+        let mut line_saved: Option<f64> = None;
+        let mut line_quant_time: Option<f64> = None;
+
+        for token in line.split_whitespace() {
+            let Some((key, raw_val)) = token.split_once('=') else {
+                continue;
+            };
+            let val = raw_val.trim_end_matches(',');
+            match key {
+                "mode" => line_mode = Some(val.to_owned()),
+                "quantized_tensors" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        quantized_tensors = quantized_tensors.saturating_add(n);
+                        has_quantized_tensors = true;
+                    }
+                }
+                "cache_hits" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cache_hits = cache_hits.saturating_add(n);
+                        has_cache_hits = true;
+                    }
+                }
+                "saved_mb" => line_saved = val.parse::<f64>().ok(),
+                "quant_time_s" => line_quant_time = val.parse::<f64>().ok(),
+                "load_s" => {
+                    if let Ok(t) = val.parse::<f64>() {
+                        load_s = Some(load_s.unwrap_or(0.0) + t);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let (Some(m), Some(s), Some(qt)) = (line_mode, line_saved, line_quant_time) {
+            matched = true;
+            mode = Some(m);
+            saved_mb += s;
+            quant_time_s += qt;
+        }
+    }
+
+    if !matched {
+        return None;
+    }
+
+    Some(RuntimeQuantSummary {
+        mode: mode?,
+        quantized_tensors: has_quantized_tensors.then_some(quantized_tensors),
+        cache_hits: has_cache_hits.then_some(cache_hits),
+        saved_mb,
+        quant_time_s,
+        load_s,
+    })
+}
+
+type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), HashSet<String>>>;
+static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
+const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Probe `neurobrix serve --help` with a bounded timeout and collect supported long CLI flags (`--flag`),
+/// cached by executable path and modification time. Returns `Err(reason)` on spawn/exit/timeout failure.
+pub fn probe_serve_help_flags(executable: &Path) -> Result<HashSet<String>, String> {
+    let mtime = std::fs::metadata(executable)
+        .and_then(|m| m.modified())
+        .ok();
+    let cache_key = (executable.to_path_buf(), mtime);
+    let cache = SERVE_HELP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let mut child = hidden_command(executable)
+        .args(["serve", "--help"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            format!(
+                "Failed to run `{} serve --help`: {err}",
+                executable.display()
+            )
+        })?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let deadline = Instant::now() + SERVE_HELP_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(format!(
+                        "Timed out probing `{} serve --help` after {}s.",
+                        executable.display(),
+                        SERVE_HELP_PROBE_TIMEOUT.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(format!(
+                    "Failed waiting for `{} serve --help`: {err}",
+                    executable.display()
+                ));
+            }
+        }
+    };
+
+    let stdout_text = out_handle.join().unwrap_or_default();
+    let stderr_text = err_handle.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!(
+            "`{} serve --help` exited with {}: {}",
+            executable.display(),
+            status,
+            stderr_text.trim()
+        ));
+    }
+    let text = format!("{stdout_text}\n{stderr_text}");
+    let mut flags = HashSet::new();
+    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        if token.starts_with("--") && token.len() > 2 {
+            flags.insert(token.to_owned());
+        }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(cache_key, flags.clone());
+    }
+    Ok(flags)
+}
+
 pub(crate) fn build_gpu_visibility_env(
     gpu_selection_mode: Option<&str>,
     selected_gpu_indices: &[u32],
@@ -259,8 +465,28 @@ impl ServeManager {
         Self::default()
     }
 
-    /// Build the portable argument array for `neurobrix serve --http`.
+    /// Build the portable argument array for `neurobrix serve --http` (all flags enabled; for unit tests).
+    #[cfg(test)]
     pub fn build_args(config: &ServeStartConfig) -> Result<Vec<String>, String> {
+        let all_flags: HashSet<String> = [
+            "--quantize-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        Self::build_args_with_supported(config, Some(&all_flags))
+    }
+
+    /// Build `neurobrix serve --http` arguments, omitting optional optimization flags
+    /// not advertised by `supported_flags` (so older engine releases never exit on unknown args).
+    pub fn build_args_with_supported(
+        config: &ServeStartConfig,
+        supported_flags: Option<&HashSet<String>>,
+    ) -> Result<Vec<String>, String> {
         let model = config.model.trim();
         if model.is_empty() {
             return Err("Model identifier must not be empty.".into());
@@ -355,6 +581,73 @@ impl ServeManager {
 
         if config.accept_slow {
             args.push("--accept-slow".to_owned());
+        }
+
+        let supports = |flag: &str| supported_flags.is_some_and(|set| set.contains(flag));
+
+        if let Some(mode) = config.weight_quant.as_deref().map(str::trim) {
+            match mode {
+                "" | "none" => {}
+                "int8" => {
+                    if supports("--quantize-weights") {
+                        args.push("--quantize-weights".to_owned());
+                        args.push(mode.to_owned());
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported weight quantization '{other}'. Expected 'none' or 'int8'."
+                    ));
+                }
+            }
+        }
+
+        if let Some(mode) = config.kv_quant.as_deref().map(str::trim) {
+            match mode {
+                "" | "none" => {}
+                "int8" | "fp8" | "int4_asymmetric" => {
+                    if supports("--kv-quant") {
+                        args.push("--kv-quant".to_owned());
+                        args.push(mode.to_owned());
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported KV cache quantization '{other}'. Expected 'none', 'int8', 'fp8', or 'int4_asymmetric'."
+                    ));
+                }
+            }
+        }
+
+        if let Some(budget) = config.ssd_stream_budget_mb {
+            if budget > 0 && supports("--ssd-stream-budget-mb") {
+                args.push("--ssd-stream-budget-mb".to_owned());
+                args.push(budget.to_string());
+            }
+        }
+
+        if let Some(tokens) = config.chunked_prefill_tokens {
+            if tokens > 0 && supports("--chunked-prefill-tokens") {
+                args.push("--chunked-prefill-tokens".to_owned());
+                args.push(tokens.to_string());
+            }
+        }
+
+        if let Some(mode) = config.speculative.as_deref().map(str::trim) {
+            match mode {
+                "" | "none" => {}
+                "ngram" => {
+                    if supports("--speculative") {
+                        args.push("--speculative".to_owned());
+                        args.push(mode.to_owned());
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported speculative decoding mode '{other}'. Expected 'none' or 'ngram'."
+                    ));
+                }
+            }
         }
 
         if let Some(verbosity) = config.verbosity.as_deref().map(str::trim) {
@@ -477,7 +770,14 @@ impl ServeManager {
                             diagnostics: None,
                         };
                     }
-                    Ok(None) => Some((daemon.model.clone(), daemon.port)),
+                    Ok(None) => {
+                        let runtime_quant = daemon
+                            .stderr_buf
+                            .as_ref()
+                            .and_then(|buf| buf.lock().ok())
+                            .and_then(|s| parse_runtime_quant_from_log(&s));
+                        Some((daemon.model.clone(), daemon.port, runtime_quant))
+                    }
                     Err(err) => {
                         return ServeStatus::Failed {
                             reason: "Unable to inspect the owned daemon process.".into(),
@@ -490,16 +790,17 @@ impl ServeManager {
             }
         };
 
-        let probe_port = owned_info.as_ref().map_or(port, |(_, p)| *p);
+        let probe_port = owned_info.as_ref().map_or(port, |(_, p, _)| *p);
         let base_url = Self::base_url(probe_port);
 
         match probe_models(&base_url).await {
             Ok(models) => {
-                if let Some((model, owned_port)) = owned_info {
+                if let Some((model, owned_port, runtime_quant)) = owned_info {
                     ServeStatus::RunningOwned {
                         model,
                         base_url: Self::base_url(owned_port),
                         port: owned_port,
+                        runtime_quant,
                     }
                 } else {
                     ServeStatus::RunningExternal {
@@ -534,11 +835,17 @@ impl ServeManager {
         }
     }
 
-    fn register_owned_child(
+    #[cfg(all(test, unix))]
+    fn register_owned_child(&self, child: Child, model: String, port: u16) -> Result<(), String> {
+        self.register_owned_child_with_logs(child, model, port, None)
+    }
+
+    fn register_owned_child_with_logs(
         &self,
         mut child: Child,
         model: String,
         port: u16,
+        stderr_buf: Option<Arc<Mutex<String>>>,
     ) -> Result<(), String> {
         let previous = {
             let mut guard = self.state.lock().expect("serve manager lock");
@@ -547,7 +854,12 @@ impl ServeManager {
                 terminate_gracefully(&mut child, GRACEFUL_STOP_TIMEOUT);
                 return Err("Studio is shutting down.".into());
             }
-            guard.owned.replace(OwnedDaemon { child, model, port })
+            guard.owned.replace(OwnedDaemon {
+                child,
+                model,
+                port,
+                stderr_buf,
+            })
         };
         if let Some(mut prev) = previous {
             terminate_gracefully(&mut prev.child, GRACEFUL_STOP_TIMEOUT);
@@ -570,15 +882,12 @@ impl ServeManager {
             };
         }
 
-        let args = match Self::build_args(&config) {
-            Ok(args) => args,
-            Err(reason) => {
-                return ServeStatus::Failed {
-                    reason,
-                    diagnostics: None,
-                };
-            }
-        };
+        if let Err(reason) = Self::build_args_with_supported(&config, None) {
+            return ServeStatus::Failed {
+                reason,
+                diagnostics: None,
+            };
+        }
         let envs = match Self::build_env(&config) {
             Ok(envs) => envs,
             Err(reason) => {
@@ -616,6 +925,30 @@ impl ServeManager {
                 reason: "The neurobrix executable was not found in PATH or Settings. Set its path in Settings or install neurobrix.".into(),
                 diagnostics: None,
             };
+        };
+
+        let exe_for_probe = executable.clone();
+        let supported_flags =
+            match tokio::task::spawn_blocking(move || probe_serve_help_flags(&exe_for_probe)).await
+            {
+                Ok(Ok(flags)) => Some(flags),
+                Ok(Err(err)) => {
+                    eprintln!("[serve] {err}");
+                    None
+                }
+                Err(err) => {
+                    eprintln!("[serve] help probe task panicked: {err}");
+                    None
+                }
+            };
+        let args = match Self::build_args_with_supported(&config, supported_flags.as_ref()) {
+            Ok(args) => args,
+            Err(reason) => {
+                return ServeStatus::Failed {
+                    reason,
+                    diagnostics: None,
+                };
+            }
         };
 
         let mut cmd = hidden_command(&executable);
@@ -656,7 +989,12 @@ impl ServeManager {
             });
         }
 
-        if let Err(reason) = self.register_owned_child(child, config.model.clone(), config.port) {
+        if let Err(reason) = self.register_owned_child_with_logs(
+            child,
+            config.model.clone(),
+            config.port,
+            Some(Arc::clone(&stderr_buf)),
+        ) {
             return ServeStatus::Failed {
                 reason,
                 diagnostics: None,
@@ -705,10 +1043,15 @@ impl ServeManager {
             }
 
             if probe_models(&base_url).await.is_ok() {
+                let runtime_quant = stderr_buf
+                    .lock()
+                    .ok()
+                    .and_then(|s| parse_runtime_quant_from_log(&s));
                 return ServeStatus::RunningOwned {
                     model: config.model,
                     base_url,
                     port: config.port,
+                    runtime_quant,
                 };
             }
 
@@ -1098,6 +1441,7 @@ mod tests {
             model: "Z-Image-Turbo".into(),
             base_url: "http://127.0.0.1:8765/v1".into(),
             port: 8765,
+            runtime_quant: None,
         };
         let v = serde_json::to_value(&owned).expect("serialize RunningOwned");
         assert_eq!(v["state"], "running_owned");
@@ -1341,5 +1685,147 @@ mod tests {
             !alive,
             "owned serve child (PID {pid}) outlived stop_owned_sync"
         );
+    }
+
+    #[test]
+    fn builds_quantization_and_optimization_flags_with_capability_gating() {
+        let cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("int8".into()),
+            kv_quant: Some("int4_asymmetric".into()),
+            ssd_stream_budget_mb: Some(1024),
+            chunked_prefill_tokens: Some(512),
+            speculative: Some("ngram".into()),
+            ..Default::default()
+        };
+        let args = ServeManager::build_args(&cfg).expect("valid optimization flags");
+        assert!(args.windows(2).any(|w| w == ["--quantize-weights", "int8"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--kv-quant", "int4_asymmetric"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--ssd-stream-budget-mb", "1024"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--chunked-prefill-tokens", "512"]));
+        assert!(args.windows(2).any(|w| w == ["--speculative", "ngram"]));
+
+        // When installed engine only advertises base serve flags (e.g. v0.8.1), optional flags are omitted.
+        let v081_flags: HashSet<String> = ["--model", "--http", "--http-host", "--http-port"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let gated_args = ServeManager::build_args_with_supported(&cfg, Some(&v081_flags))
+            .expect("gated v0.8.1 args");
+        for omitted in [
+            "--quantize-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ] {
+            assert!(
+                !gated_args.contains(&omitted.to_owned()),
+                "should omit {omitted}"
+            );
+        }
+
+        // Also verify failed/unread help probe (None) omits all optional flags (ZERO FALLBACK).
+        let unread_args =
+            ServeManager::build_args_with_supported(&cfg, None).expect("unread help probe args");
+        for omitted in [
+            "--quantize-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ] {
+            assert!(
+                !unread_args.contains(&omitted.to_owned()),
+                "unread probe must omit {omitted}"
+            );
+        }
+
+        // Default "none" / 0 budgets omit flags.
+        let default_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("none".into()),
+            kv_quant: Some("none".into()),
+            ssd_stream_budget_mb: Some(0),
+            chunked_prefill_tokens: Some(0),
+            speculative: Some("none".into()),
+            ..Default::default()
+        };
+        let default_args =
+            ServeManager::build_args(&default_cfg).expect("default optimization flags");
+        for omitted in [
+            "--quantize-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ] {
+            assert!(
+                !default_args.contains(&omitted.to_owned()),
+                "should omit {omitted}"
+            );
+        }
+
+        // Invalid or unsupported modes fail closed.
+        for bad_wq in ["int4", "int4_hadamard", "int2"] {
+            let err = ServeManager::build_args(&ServeStartConfig {
+                model: "Qwen/Qwen3-8B".into(),
+                port: 8765,
+                weight_quant: Some(bad_wq.into()),
+                ..Default::default()
+            })
+            .expect_err("invalid weight_quant must be rejected");
+            assert!(
+                err.contains("Unsupported weight quantization"),
+                "unexpected error for {bad_wq}: {err}"
+            );
+        }
+        let kv_err = ServeManager::build_args(&ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            kv_quant: Some("fp4".into()),
+            ..Default::default()
+        })
+        .expect_err("invalid kv_quant must be rejected");
+        assert!(
+            kv_err.contains("Unsupported KV cache quantization"),
+            "{kv_err}"
+        );
+        let spec_err = ServeManager::build_args(&ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            speculative: Some("eagle3".into()),
+            ..Default::default()
+        })
+        .expect_err("invalid speculative must be rejected");
+        assert!(
+            spec_err.contains("Unsupported speculative decoding mode"),
+            "{spec_err}"
+        );
+    }
+
+    #[test]
+    fn parses_and_sums_runtime_quant_summary_from_verbatim_daemon_logs() {
+        let log = "\
+INFO neurobrix: loading model...\n\
+INFO neurobrix: [RuntimeQuant] active: mode=int8 quantized_tensors=154 cache_hits=154 saved_mb=922.5 quant_time_s=0.000 load_s=3.002\n\
+INFO neurobrix: [RuntimeQuant] active: mode=int8 quantized_tensors=12 cache_hits=12 saved_mb=62.4 quant_time_s=0.125 load_s=0.400\n\
+INFO neurobrix: ready\n";
+        let summary = parse_runtime_quant_from_log(log).expect("parsed RuntimeQuant");
+        assert_eq!(summary.mode, "int8");
+        assert_eq!(summary.quantized_tensors, Some(166));
+        assert_eq!(summary.cache_hits, Some(166));
+        assert!((summary.saved_mb - 984.9).abs() < 1e-6);
+        assert!((summary.quant_time_s - 0.125).abs() < 1e-6);
+        assert!((summary.load_s.unwrap_or_default() - 3.402).abs() < 1e-6);
+        assert!(parse_runtime_quant_from_log("INFO neurobrix: no quant log\n").is_none());
     }
 }

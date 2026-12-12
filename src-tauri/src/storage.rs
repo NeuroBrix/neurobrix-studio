@@ -29,6 +29,10 @@ fn default_verbosity() -> String {
     "normal".into()
 }
 
+fn default_none_mode() -> String {
+    "none".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSettings {
@@ -110,6 +114,21 @@ pub struct StudioSettings {
     pub auto_check_updates: bool,
     /// Extra CLI flags passed to `neurobrix serve`
     pub extra_serve_flags: String,
+    /// Runtime 2D linear weight quantization mode: "none" or "int8"
+    #[serde(default = "default_none_mode")]
+    pub weight_quant: String,
+    /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric"
+    #[serde(default = "default_none_mode")]
+    pub kv_quant: String,
+    /// Disk-backed tensor streaming chunk buffer budget in MB (`--ssd-stream-budget-mb`)
+    #[serde(default)]
+    pub ssd_stream_budget_mb: Option<u32>,
+    /// Chunk size in tokens for chunked prefill (`--chunked-prefill-tokens`)
+    #[serde(default)]
+    pub chunked_prefill_tokens: Option<u32>,
+    /// Lossless speculative decoding mode: "none" or "ngram" (`--speculative`)
+    #[serde(default = "default_none_mode")]
+    pub speculative: String,
 }
 
 impl Default for StudioSettings {
@@ -146,6 +165,11 @@ impl Default for StudioSettings {
             disable_update_check: false,
             auto_check_updates: true,
             extra_serve_flags: String::new(),
+            weight_quant: default_none_mode(),
+            kv_quant: default_none_mode(),
+            ssd_stream_budget_mb: None,
+            chunked_prefill_tokens: None,
+            speculative: default_none_mode(),
         }
     }
 }
@@ -676,6 +700,11 @@ mod tests {
         let loaded = load_settings(&dir);
         assert_eq!(loaded.schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
         assert_eq!(loaded.max_tokens, None);
+        assert_eq!(loaded.weight_quant, "none");
+        assert_eq!(loaded.kv_quant, "none");
+        assert_eq!(loaded.ssd_stream_budget_mb, None);
+        assert_eq!(loaded.chunked_prefill_tokens, None);
+        assert_eq!(loaded.speculative, "none");
 
         let req = crate::engine::inference::ChatStreamRequest {
             base_url: "http://127.0.0.1:8765/v1".into(),

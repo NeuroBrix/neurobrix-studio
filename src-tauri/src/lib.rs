@@ -56,6 +56,49 @@ async fn engine_discovery(app: AppHandle) -> EngineAvailability {
         })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServeFlagsOutcome {
+    flags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
+    let configured = configured_engine_path(&app);
+    match tauri::async_runtime::spawn_blocking(move || {
+        let Some(exe) = engine::process::locate_executable(
+            engine::discovery::EXECUTABLE_NAME,
+            configured.as_deref(),
+        ) else {
+            return ServeFlagsOutcome {
+                flags: Vec::new(),
+                error: Some("The neurobrix executable was not found.".into()),
+            };
+        };
+        match engine::serve::probe_serve_help_flags(&exe) {
+            Ok(set) => {
+                let mut flags: Vec<String> = set.into_iter().collect();
+                flags.sort();
+                ServeFlagsOutcome { flags, error: None }
+            }
+            Err(err) => ServeFlagsOutcome {
+                flags: Vec::new(),
+                error: Some(err),
+            },
+        }
+    })
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => ServeFlagsOutcome {
+            flags: Vec::new(),
+            error: Some(format!("Serve capability probe did not complete: {err}")),
+        },
+    }
+}
+
 #[tauri::command]
 async fn serve_status(port: u16, manager: State<'_, ServeManager>) -> Result<ServeStatus, String> {
     Ok(manager.status(port).await)
@@ -604,6 +647,7 @@ pub fn run() {
             auth_cancel_sign_in,
             auth_sign_out,
             engine_discovery,
+            engine_serve_flags,
             daemon_status,
             start_owned_daemon,
             stop_owned_daemon,

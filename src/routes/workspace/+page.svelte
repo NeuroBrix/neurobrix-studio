@@ -14,6 +14,7 @@
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { engineLines } from "#lib/services/engine-notes.js";
+  import { formatTorchBackendLabel } from "#lib/services/torch-preflight.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
@@ -156,6 +157,18 @@
           {/if}
         {/if}
       </span>
+      {#if studio.serveStatus.state === "running_owned" && studio.serveStatus.runtimeQuant}
+        {@const rq = studio.serveStatus.runtimeQuant}
+        <span
+          data-testid="runtime-quant-badge"
+          class="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+        >
+          {i18n.t.workspace.runtimeQuantBadge
+            .replace("{mode}", rq.mode)
+            .replace("{savedMb}", rq.savedMb.toFixed(1))
+            .replace("{quantTimeS}", rq.quantTimeS.toFixed(2))}
+        </span>
+      {/if}
       {#if model.state === "ready" && studio.serveStatus.state === "running_owned"}
         <button
           type="button"
@@ -256,6 +269,76 @@
       </button>
     </div>
   </div>
+
+  {#if studio.backendSwitchedNotice}
+    <div
+      role="status"
+      data-testid="backend-switched-notice"
+      class="flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-950 dark:text-sky-100"
+    >
+      <span>{studio.backendSwitchedNotice}</span>
+      <button
+        type="button"
+        onclick={() => studio.dismissBackendSwitchedNotice()}
+        class="rounded border px-2 py-0.5 text-[11px] hover:bg-background/60"
+      >
+        {i18n.t.workspace.torchPreflightDismiss}
+      </button>
+    </div>
+  {/if}
+
+  {#if studio.torchPreflightIssue}
+    {@const issue = studio.torchPreflightIssue}
+    {@const backendFlag = formatTorchBackendLabel(studio.settings.backend)}
+    <div
+      role="alert"
+      data-testid="torch-preflight-alert"
+      class="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-100"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div class="space-y-1.5">
+          <p class="font-semibold">
+            {i18n.t.workspace.torchPreflightTitle.replace("{backend}", backendFlag)}
+          </p>
+          <p>
+            {#if issue.installed}
+              {i18n.t.workspace.torchPreflightMismatch
+                .replace("{installed}", issue.installed)
+                .replace("{expected}", issue.expected ?? "")
+                .replace("{backend}", backendFlag)}
+            {:else}
+              {i18n.t.workspace.torchPreflightMissingUnknownExpected.replace("{backend}", backendFlag)}
+            {/if}
+          </p>
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            {#if issue.tritonAvailable}
+              <button
+                type="button"
+                data-testid="torch-preflight-switch-triton"
+                onclick={() => studio.switchToTritonAndServe(studio.selectedModel)}
+                class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+              >
+                {i18n.t.workspace.torchPreflightSwitchTriton}
+              </button>
+            {/if}
+            <span class="text-muted-foreground">
+              {i18n.t.workspace.torchPreflightInstallHint}
+              <code class="ml-1 rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px]">
+                neurobrix setup --branch pytorch
+              </code>
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onclick={() => studio.dismissTorchPreflight()}
+          class="rounded border px-2 py-0.5 text-[11px] hover:bg-background/60"
+        >
+          {i18n.t.workspace.torchPreflightDismiss}
+        </button>
+      </div>
+    </div>
+  {/if}
 
   {#if studio.serveStatus.state === "failed" && studio.serveStatus.diagnostics}
     <div
