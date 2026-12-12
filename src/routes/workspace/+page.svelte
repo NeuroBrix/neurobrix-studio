@@ -144,7 +144,7 @@
         {:else if model.state === "ready"}
           {studio.serveStatus.state === "running_external"
             ? `${i18n.t.workspace.engineExternal} :${studio.serveStatus.port}`
-            : `${i18n.t.workspace.running} · ${studio.settings.backend === "auto" ? "triton" : studio.settings.backend}${studio.settings.hardwareProfile ? ` · ${studio.settings.hardwareProfile}` : ""}`}
+            : `${i18n.t.workspace.running} · ${studio.settings.backend}${studio.settings.hardwareProfile ? ` · profile: ${studio.settings.hardwareProfile}` : ""}`}
         {:else if model.state === "error"}
           {i18n.t.workspace.modelError}: {model.reason}
         {:else}

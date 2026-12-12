@@ -160,12 +160,7 @@ fn load_cached_avatar(app_data_dir: &Path) -> Option<String> {
     None
 }
 
-async fn fetch_and_cache_avatar(
-    _client: &reqwest::Client,
-    app_data_dir: &Path,
-    hub_base_url: &str,
-    user: &mut HubUser,
-) {
+async fn fetch_and_cache_avatar(app_data_dir: &Path, hub_base_url: &str, user: &mut HubUser) {
     let candidate = user
         .avatar_url
         .as_deref()
@@ -336,7 +331,7 @@ impl AuthManager {
                     let mut user = normalize_user(me.user, hub_base_url);
                     enrich_avatar_from_whoami(&client, hub_base_url, &stored.token, &mut user)
                         .await;
-                    fetch_and_cache_avatar(&client, app_data_dir, hub_base_url, &mut user).await;
+                    fetch_and_cache_avatar(app_data_dir, hub_base_url, &mut user).await;
                     stored.user = user;
                     let _ = save_stored_auth(app_data_dir, &stored);
                 }
@@ -454,7 +449,7 @@ impl AuthManager {
 
         let mut user = normalize_user(exchanged.user, hub_base_url);
         enrich_avatar_from_whoami(&client, hub_base_url, &exchanged.token, &mut user).await;
-        fetch_and_cache_avatar(&client, app_data_dir, hub_base_url, &mut user).await;
+        fetch_and_cache_avatar(app_data_dir, hub_base_url, &mut user).await;
 
         let stored = StoredAuth {
             token: exchanged.token,
