@@ -21,16 +21,7 @@ const READINESS_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 const MAX_STDERR_BYTES: usize = 8192;
 
-const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &[
-    "--max-context",
-    "--max-tokens",
-    "--timeout",
-    "--gpu-memory-utilization",
-    "--dtype",
-    "--seed",
-    "--kv-cache-dtype",
-    "--batch-size",
-];
+const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &["--max-context", "--timeout", "--keep-alive"];
 const ALLOWED_EXTRA_BOOL_FLAGS: &[&str] = &["--verbose", "-v"];
 
 fn is_loopback_host(host: &str) -> bool {
@@ -83,6 +74,12 @@ pub struct ServeStartConfig {
     /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv).
     #[serde(default)]
     pub verbosity: Option<String>,
+    /// Require certified autotuned kernels (`NBX_AUTOTUNE_CERTIFIED_ONLY=1`).
+    #[serde(default)]
+    pub certified_only: bool,
+    /// Pass `--accept-slow` so Prism slow plans proceed without prompting.
+    #[serde(default)]
+    pub accept_slow: bool,
     /// Suppress daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`).
     #[serde(default)]
     pub disable_update_check: bool,
@@ -356,6 +353,10 @@ impl ServeManager {
             args.push(key_file.to_owned());
         }
 
+        if config.accept_slow {
+            args.push("--accept-slow".to_owned());
+        }
+
         if let Some(verbosity) = config.verbosity.as_deref().map(str::trim) {
             match verbosity {
                 "" | "normal" => {}
@@ -430,11 +431,15 @@ impl ServeManager {
 
     /// Build process environment overrides (e.g. GPU visibility for single-GPU / CPU-only Prism placement).
     pub fn build_env(config: &ServeStartConfig) -> Result<Vec<(String, String)>, String> {
-        build_gpu_visibility_env(
+        let mut env = build_gpu_visibility_env(
             config.gpu_selection_mode.as_deref(),
             &config.selected_gpu_indices,
             config.disable_update_check,
-        )
+        )?;
+        if config.certified_only {
+            env.push(("NBX_AUTOTUNE_CERTIFIED_ONLY".to_owned(), "1".to_owned()));
+        }
+        Ok(env)
     }
 
     pub fn base_url_for_host(host: Option<&str>, port: u16) -> String {
@@ -1026,7 +1031,7 @@ mod tests {
             timeout: Some(3600),
             api_key_file: Some("/etc/nbx.key".into()),
             verbosity: Some("debug".into()),
-            extra_args: vec!["--verbose".into(), "--batch-size=4".into()],
+            extra_args: vec!["--verbose".into(), "--max-context=8192".into()],
             ..Default::default()
         };
         let args = ServeManager::build_args(&cfg).expect("valid config");
@@ -1045,7 +1050,7 @@ mod tests {
         assert!(args.contains(&"/etc/nbx.key".to_owned()));
         assert!(args.contains(&"-vv".to_owned()));
         assert!(args.contains(&"--verbose".to_owned()));
-        assert!(args.contains(&"--batch-size=4".to_owned()));
+        assert!(args.contains(&"--max-context=8192".to_owned()));
         assert_eq!(
             ServeManager::base_url_for_host(cfg.host.as_deref(), cfg.port),
             "http://127.0.0.1:9000/v1"
@@ -1111,6 +1116,56 @@ mod tests {
     }
 
     #[test]
+    fn supports_engine_08_serve_flags_and_certified_only_env() {
+        const ENGINE_08_SERVE_FLAGS: &[&str] = &[
+            "--model",
+            "--hardware",
+            "--timeout",
+            "--keep-alive",
+            "--max-context",
+            "--accept-slow",
+            "--foreground",
+            "--http",
+            "--http-host",
+            "--http-port",
+            "--api-key-file",
+            "--compiled",
+            "--sequential",
+            "--triton",
+            "--triton-sequential",
+            "-v",
+            "-vv",
+        ];
+        let cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            backend: Some("triton".into()),
+            hardware_profile: Some("v100-16g".into()),
+            keep_alive: Some(-1.0),
+            max_context: Some(4096),
+            timeout: Some(1800),
+            verbosity: Some("verbose".into()),
+            certified_only: true,
+            accept_slow: true,
+            ..Default::default()
+        };
+        let args = ServeManager::build_args(&cfg).expect("valid engine 0.8 flags");
+        assert!(args.contains(&"--accept-slow".to_owned()));
+        for flag in args
+            .iter()
+            .filter(|a| a.starts_with('-') && !a[1..].chars().all(|c| c.is_ascii_digit()))
+        {
+            assert!(
+                ENGINE_08_SERVE_FLAGS.contains(&flag.as_str()),
+                "unexpected flag not accepted by neurobrix 0.8 serve: {flag}"
+            );
+        }
+
+        let env = ServeManager::build_env(&cfg).expect("env");
+        assert!(env.contains(&("NBX_AUTOTUNE_CERTIFIED_ONLY".into(), "1".into())));
+    }
+
+    #[test]
     fn rejects_extra_args_not_in_tuning_allow_list() {
         for forbidden in [
             "--model",
@@ -1143,28 +1198,37 @@ mod tests {
             port: 8765,
             extra_args: vec![
                 "--max-context=8192".into(),
-                "--max-tokens".into(),
-                "1024".into(),
                 "--timeout=600".into(),
-                "--gpu-memory-utilization=0.85".into(),
-                "--dtype=bf16".into(),
-                "--seed".into(),
-                "42".into(),
+                "--keep-alive".into(),
+                "-1".into(),
                 "--verbose".into(),
                 "-v".into(),
-                "--kv-cache-dtype=fp8".into(),
-                "--batch-size=4".into(),
             ],
             ..Default::default()
         };
         let args = ServeManager::build_args(&allowed).expect("allow-listed tuning flags accepted");
         assert!(args.contains(&"--max-context=8192".to_owned()));
-        assert!(args.contains(&"--max-tokens".to_owned()));
-        assert!(args.contains(&"1024".to_owned()));
-        assert!(args.contains(&"--gpu-memory-utilization=0.85".to_owned()));
-        assert!(args.contains(&"--dtype=bf16".to_owned()));
-        assert!(args.contains(&"--kv-cache-dtype=fp8".to_owned()));
-        assert!(args.contains(&"--batch-size=4".to_owned()));
+        assert!(args.contains(&"--timeout=600".to_owned()));
+        assert!(args.contains(&"--keep-alive".to_owned()));
+        assert!(args.contains(&"-1".to_owned()));
+
+        for unsupported in [
+            "--gpu-memory-utilization=0.85",
+            "--dtype=bf16",
+            "--kv-cache-dtype=fp8",
+            "--batch-size=4",
+        ] {
+            let bad = ServeStartConfig {
+                model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+                port: 8765,
+                extra_args: vec![unsupported.into()],
+                ..Default::default()
+            };
+            assert!(
+                ServeManager::build_args(&bad).is_err(),
+                "expected unsupported serve flag {unsupported} to be rejected"
+            );
+        }
     }
 
     #[test]

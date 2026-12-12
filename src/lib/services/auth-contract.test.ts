@@ -83,12 +83,15 @@ test("authStatusSchema and hubUserSchema reject malformed auth payloads", async 
   await expect(signInWithHub("login")).rejects.toThrow(/auth status/i);
 });
 
-test("safeAvatarUrl accepts configured Hub origin only", () => {
+test("safeAvatarUrl accepts configured Hub origin and validated base64 image data URIs", () => {
   expect(safeAvatarUrl("  https://neurobrix.org/api/avatar/u1?v=9  ")).toBe(
     "https://neurobrix.org/api/avatar/u1?v=9",
   );
   expect(safeAvatarUrl("http://127.0.0.1:4100/api/avatar/u1?v=1", "http://127.0.0.1:4100")).toBe(
     "http://127.0.0.1:4100/api/avatar/u1?v=1",
+  );
+  expect(safeAvatarUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(
+    "data:image/png;base64,iVBORw0KGgo=",
   );
 
   for (const untrusted of [
@@ -99,7 +102,7 @@ test("safeAvatarUrl accepts configured Hub origin only", () => {
     "/api/avatar/u1",
     "javascript:alert(1)",
     "data:text/html,<script>alert(1)</script>",
-    "data:image/png;base64,iVBORw0KGgo=",
+    "data:image/svg+xml;base64,PHN2Zz4=",
     "file:///etc/passwd",
     "https://lh3.googleusercontent.com/a/photo.jpg",
     "https://pbs.twimg.com/profile_images/1/avatar.jpg",

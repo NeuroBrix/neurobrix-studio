@@ -166,14 +166,43 @@
                   · {model.license || "—"}
                 </span>
                 {#if model.installed}
-                  <button
-                    type="button"
-                    disabled={!isWorkspaceSupportedCategory(model.category)}
-                    onclick={() => loadAndOpen(model.slug)}
-                    class="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {i18n.t.models.useModel}
-                  </button>
+                  {@const isOwnedRunning =
+                    studio.serveStatus.state === "running_owned" &&
+                    studio.serveStatus.model === model.slug}
+                  <div class="flex items-center gap-1.5">
+                    {#if isOwnedRunning}
+                      <span
+                        class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                      >
+                        {i18n.t.workspace.running}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={studio.serveStopping}
+                        onclick={() => studio.stopModel()}
+                        class="rounded-md border border-destructive/40 px-2.5 py-1.5 font-medium text-destructive hover:bg-destructive/10 disabled:opacity-40"
+                      >
+                        {i18n.t.workspace.stopModel}
+                      </button>
+                    {:else if isWorkspaceSupportedCategory(model.category)}
+                      <button
+                        type="button"
+                        disabled={studio.serveStarting || studio.serveStopping}
+                        onclick={() => studio.startModel(model)}
+                        class="rounded-md border px-2.5 py-1.5 font-medium hover:bg-accent disabled:opacity-40"
+                      >
+                        {i18n.t.workspace.start}
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      disabled={!isWorkspaceSupportedCategory(model.category)}
+                      onclick={() => loadAndOpen(model.slug)}
+                      class="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {i18n.t.models.useModel}
+                    </button>
+                  </div>
                 {:else}
                   <button
                     type="button"

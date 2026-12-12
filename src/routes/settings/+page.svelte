@@ -602,6 +602,17 @@
         class="block w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
       >
     </label>
+
+    <div class="space-y-2 pt-1">
+      <label class="flex cursor-pointer items-center gap-2.5 text-xs">
+        <input type="checkbox" bind:checked={draft.certifiedOnly} class="size-4 accent-primary">
+        <span>{i18n.t.settings.certifiedOnlyLabel}</span>
+      </label>
+      <label class="flex cursor-pointer items-center gap-2.5 text-xs">
+        <input type="checkbox" bind:checked={draft.acceptSlowDefault} class="size-4 accent-primary">
+        <span>{i18n.t.settings.acceptSlowDefaultLabel}</span>
+      </label>
+    </div>
   </div>
 
   <!-- 3. Text Generation & Sampling Defaults -->

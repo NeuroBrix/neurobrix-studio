@@ -70,6 +70,8 @@ export interface StudioSettings {
   imageSize: string;
   imageGuidanceScale: number | null;
   verbosity: EngineVerbosity;
+  certifiedOnly: boolean;
+  acceptSlowDefault: boolean;
   disableUpdateCheck: boolean;
   autoCheckUpdates: boolean;
   extraServeFlags: string;
@@ -102,6 +104,8 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   imageSize: "1024x1024",
   imageGuidanceScale: null,
   verbosity: "normal",
+  certifiedOnly: false,
+  acceptSlowDefault: false,
   disableUpdateCheck: false,
   autoCheckUpdates: true,
   extraServeFlags: "",
@@ -328,6 +332,9 @@ export function safeAvatarUrl(
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  if (/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed;
+  }
   let parsed: URL;
   let hub: URL;
   try {
@@ -477,6 +484,8 @@ export async function startServe(config: {
   timeout?: number | null;
   apiKeyFile?: string;
   verbosity?: EngineVerbosity;
+  certifiedOnly?: boolean;
+  acceptSlow?: boolean;
   disableUpdateCheck?: boolean;
   extraArgs?: string[];
 }): Promise<ServeStatus> {

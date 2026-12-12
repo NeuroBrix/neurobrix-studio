@@ -98,6 +98,11 @@ pub struct StudioSettings {
     /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv)
     #[serde(default = "default_verbosity")]
     pub verbosity: String,
+    /// Engine 0.8 serving & runtime flags
+    #[serde(default)]
+    pub certified_only: bool,
+    #[serde(default)]
+    pub accept_slow_default: bool,
     /// Suppress engine daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`)
     #[serde(default)]
     pub disable_update_check: bool,
@@ -136,6 +141,8 @@ impl Default for StudioSettings {
             image_size: "1024x1024".into(),
             image_guidance_scale: None,
             verbosity: default_verbosity(),
+            certified_only: false,
+            accept_slow_default: false,
             disable_update_check: false,
             auto_check_updates: true,
             extra_serve_flags: String::new(),

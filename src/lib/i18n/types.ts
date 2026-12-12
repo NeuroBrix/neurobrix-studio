@@ -45,11 +45,13 @@ export interface Messages {
     availableOnHub: string;
     downloadFromHub: string;
     engineExternal: string;
-    load: string;
-    unload: string;
-    modelUnloaded: string;
-    modelLoading: string;
-    modelReady: string;
+    start: string;
+    stopModel: string;
+    switchAndStart: string;
+    starting: string;
+    stopping: string;
+    running: string;
+    stopped: string;
     modelError: string;
     modelLoadedOther: string;
     loadingLine: string;
@@ -259,6 +261,8 @@ export interface Messages {
     imageSizeLabel: string;
     guidanceScaleLabel: string;
     guidanceScalePlaceholder: string;
+    certifiedOnlyLabel: string;
+    acceptSlowDefaultLabel: string;
     diagnosticsSection: string;
     verbosityLabel: string;
     verbosityNormal: string;

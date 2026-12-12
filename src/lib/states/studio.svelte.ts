@@ -136,6 +136,7 @@ export class StudioState {
 
   serveStatus = $state.raw<ServeStatus>({ state: "stopped", port: DEFAULT_SETTINGS.servePort });
   serveStarting = $state(false);
+  serveStopping = $state(false);
   private servePromise: Promise<void> | null = null;
   private serveStatusSeq = 0;
   private projectMemorySeq = 0;
@@ -391,6 +392,8 @@ export class StudioState {
           timeout: this.settings.serveTimeout,
           apiKeyFile: this.settings.apiKeyFile || undefined,
           verbosity: this.settings.verbosity,
+          certifiedOnly: this.settings.certifiedOnly,
+          acceptSlow: this.settings.acceptSlowDefault,
           disableUpdateCheck: this.settings.disableUpdateCheck,
           extraArgs,
         });
@@ -413,6 +416,7 @@ export class StudioState {
 
   async stopDaemon(): Promise<void> {
     this.inferenceError = null;
+    this.serveStopping = true;
     const seq = ++this.serveStatusSeq;
     try {
       const nextStatus = await stopServe(this.settings.servePort);
@@ -421,6 +425,8 @@ export class StudioState {
       }
     } catch (err: unknown) {
       this.inferenceError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.serveStopping = false;
     }
     if (this.maintenanceDeferred && !this.isServing) {
       void this.maintainEngine();
@@ -747,15 +753,16 @@ export class StudioState {
     return { state: "unloaded" };
   }
 
-  /** The Load button: load the selected model (a loaded other model is unloaded first). */
-  async loadSelectedModel(): Promise<void> {
-    const model = this.selectedModel;
-    if (!model?.installed) return;
-    await this.loadModel(model);
+  /** Explicit Start button: start the given (or currently selected) installed model. */
+  async startModel(model?: CatalogModel | null): Promise<void> {
+    const target = model ?? this.selectedModel;
+    if (!target?.installed) return;
+    this.selectModel(target);
+    await this.loadModel(target);
   }
 
-  /** The Unload button: stop the model Studio serves. */
-  async unloadModel(): Promise<void> {
+  /** Explicit Stop button: stop the owned serving daemon and release VRAM/RAM. */
+  async stopModel(): Promise<void> {
     this.modelLoadLine = null;
     await this.stopDaemon();
   }

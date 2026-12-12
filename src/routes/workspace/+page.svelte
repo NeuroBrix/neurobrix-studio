@@ -123,28 +123,32 @@
     <div class="flex flex-wrap items-center gap-2.5">
       <ModelPicker />
 
-      <!-- Model control: the selected model's state, and Load / Unload -->
+      <!-- Model control: live status pill + explicit Start / Switch & Start / Stop -->
       <span
         role="status"
         data-testid="model-state"
-        class="rounded-full px-2.5 py-1 text-xs font-medium {model.state === 'ready'
-          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-          : model.state === 'loading'
-            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-            : model.state === 'error'
-              ? 'bg-destructive/15 text-destructive'
-              : 'bg-muted text-muted-foreground'}"
+        class="rounded-full px-2.5 py-1 text-xs font-medium {studio.serveStopping
+          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+          : model.state === 'ready'
+            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+            : model.state === 'loading'
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              : model.state === 'error'
+                ? 'bg-destructive/15 text-destructive'
+                : 'bg-muted text-muted-foreground'}"
       >
-        {#if model.state === "loading"}
-          {i18n.t.workspace.modelLoading}… {loadSeconds} s
+        {#if studio.serveStopping}
+          {i18n.t.workspace.stopping}…
+        {:else if model.state === "loading"}
+          {i18n.t.workspace.starting}… {loadSeconds} s
         {:else if model.state === "ready"}
           {studio.serveStatus.state === "running_external"
             ? `${i18n.t.workspace.engineExternal} :${studio.serveStatus.port}`
-            : i18n.t.workspace.modelReady}
+            : `${i18n.t.workspace.running} · ${studio.settings.backend}${studio.settings.hardwareProfile ? ` · profile: ${studio.settings.hardwareProfile}` : ""}`}
         {:else if model.state === "error"}
           {i18n.t.workspace.modelError}: {model.reason}
         {:else}
-          {i18n.t.workspace.modelUnloaded}
+          {i18n.t.workspace.stopped}
           {#if model.loaded}
             · {i18n.t.workspace.modelLoadedOther} {model.loaded}
           {/if}
@@ -153,19 +157,24 @@
       {#if model.state === "ready" && studio.serveStatus.state === "running_owned"}
         <button
           type="button"
-          onclick={() => studio.unloadModel()}
-          class="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted"
+          data-testid="model-stop-btn"
+          disabled={studio.serveStopping}
+          onclick={() => studio.stopModel()}
+          class="rounded-md border border-destructive/40 px-2.5 py-1 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-40"
         >
-          {i18n.t.workspace.unload}
+          {i18n.t.workspace.stopModel}
         </button>
       {:else if model.state !== "ready"}
         <button
           type="button"
-          onclick={() => studio.loadSelectedModel()}
-          disabled={model.state === "loading" || !studio.selectedModel?.installed}
+          data-testid="model-start-btn"
+          onclick={() => studio.startModel()}
+          disabled={model.state === "loading" || studio.serveStopping || !studio.selectedModel?.installed}
           class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
         >
-          {i18n.t.workspace.load}
+          {model.state === "unloaded" && model.loaded
+            ? i18n.t.workspace.switchAndStart
+            : i18n.t.workspace.start}
         </button>
       {/if}
 
@@ -450,7 +459,7 @@
         {i18n.t.workspace.loadingLine} {line.model}… {loadSeconds} s
       {:else if line.phase === "ready"}
         {line.model}
-        — {i18n.t.workspace.modelReady}
+        — {i18n.t.workspace.running}
       {:else}
         {`${line.model} — ${i18n.t.workspace.modelError}${line.reason ? `: ${line.reason}` : ""}`}
       {/if}
