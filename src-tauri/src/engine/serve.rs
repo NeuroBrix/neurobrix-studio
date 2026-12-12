@@ -790,7 +790,7 @@ impl ServeManager {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn register_owned_child(&self, child: Child, model: String, port: u16) -> Result<(), String> {
         self.register_owned_child_with_logs(child, model, port, None)
     }
