@@ -70,13 +70,11 @@ export const en: Messages = {
     saveMemory: "Save memory",
     memorySaved: "Saved to nibux.md",
     runtimeQuantBadge: "RuntimeQuant {mode}: -{savedMb} MB ({quantTimeS}s)",
-    torchPreflightTitle: "PyTorch runtime required for --compiled mode",
+    torchPreflightTitle: "PyTorch runtime required for {backend} mode",
     torchPreflightMismatch:
-      "This environment has torch {installed}, while --compiled mode requires torch {expected}.",
-    torchPreflightMissing:
-      "PyTorch is not installed in this environment, while --compiled mode requires torch {expected}.",
+      "This environment has torch {installed}, while {backend} mode requires torch {expected}.",
     torchPreflightMissingUnknownExpected:
-      "PyTorch is not installed in this environment, while --compiled mode requires the engine's validated PyTorch build.",
+      "PyTorch is not installed in this environment, while {backend} mode requires the engine's validated PyTorch build.",
     torchPreflightSwitchTriton: "Switch to --triton (zero-PyTorch) & launch",
     torchPreflightSwitchedNotice:
       "Default engine mode in Settings was updated to --triton (zero-PyTorch).",

@@ -70,13 +70,11 @@ export const es: Messages = {
     saveMemory: "Guardar memoria",
     memorySaved: "Guardado en nibux.md",
     runtimeQuantBadge: "RuntimeQuant {mode}: -{savedMb} MB ({quantTimeS}s)",
-    torchPreflightTitle: "Se requiere PyTorch para el modo --compiled",
+    torchPreflightTitle: "Se requiere PyTorch para el modo {backend}",
     torchPreflightMismatch:
-      "Este entorno tiene torch {installed}, mientras que el modo --compiled requiere torch {expected}.",
-    torchPreflightMissing:
-      "PyTorch no está instalado en este entorno, mientras que el modo --compiled requiere torch {expected}.",
+      "Este entorno tiene torch {installed}, mientras que el modo {backend} requiere torch {expected}.",
     torchPreflightMissingUnknownExpected:
-      "PyTorch no está instalado en este entorno, mientras que el modo --compiled requiere la versión de PyTorch validada por el motor.",
+      "PyTorch no está instalado en este entorno, mientras que el modo {backend} requiere la versión de PyTorch validada por el motor.",
     torchPreflightSwitchTriton: "Cambiar a --triton (sin PyTorch) y ejecutar",
     torchPreflightSwitchedNotice:
       "El modo de motor predeterminado en Ajustes se actualizó a --triton (sin PyTorch).",

@@ -288,6 +288,7 @@
 
   {#if studio.torchPreflightIssue}
     {@const issue = studio.torchPreflightIssue}
+    {@const backendFlag = `--${studio.settings.backend}`}
     <div
       role="alert"
       data-testid="torch-preflight-alert"
@@ -295,16 +296,17 @@
     >
       <div class="flex items-start justify-between gap-3">
         <div class="space-y-1.5">
-          <p class="font-semibold">{i18n.t.workspace.torchPreflightTitle}</p>
+          <p class="font-semibold">
+            {i18n.t.workspace.torchPreflightTitle.replace("{backend}", backendFlag)}
+          </p>
           <p>
             {#if issue.installed}
               {i18n.t.workspace.torchPreflightMismatch
                 .replace("{installed}", issue.installed)
-                .replace("{expected}", issue.expected ?? "")}
+                .replace("{expected}", issue.expected ?? "")
+                .replace("{backend}", backendFlag)}
             {:else}
-              {issue.expected
-                ? i18n.t.workspace.torchPreflightMissing.replace("{expected}", issue.expected)
-                : i18n.t.workspace.torchPreflightMissingUnknownExpected}
+              {i18n.t.workspace.torchPreflightMissingUnknownExpected.replace("{backend}", backendFlag)}
             {/if}
           </p>
           <div class="flex flex-wrap items-center gap-2 pt-1">

@@ -68,13 +68,11 @@ export const ar: Messages = {
     saveMemory: "حفظ الذاكرة",
     memorySaved: "تم الحفظ في nibux.md",
     runtimeQuantBadge: "RuntimeQuant {mode}: -{savedMb} MB ({quantTimeS}s)",
-    torchPreflightTitle: "بيئة PyTorch مطلوبة لوضع --compiled",
+    torchPreflightTitle: "بيئة PyTorch مطلوبة لوضع {backend}",
     torchPreflightMismatch:
-      "تحتوي هذه البيئة على torch {installed}، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
-    torchPreflightMissing:
-      "لم يتم تثبيت PyTorch في هذه البيئة، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
+      "تحتوي هذه البيئة على torch {installed}، بينما يتطلب وضع {backend} الإصدار torch {expected}.",
     torchPreflightMissingUnknownExpected:
-      "لم يتم تثبيت PyTorch في هذه البيئة، بينما يتطلب وضع --compiled إصدار PyTorch المعتمد للمحرك.",
+      "لم يتم تثبيت PyTorch في هذه البيئة، بينما يتطلب وضع {backend} إصدار PyTorch المعتمد للمحرك.",
     torchPreflightSwitchTriton: "التبديل إلى --triton (بدون PyTorch) والتشغيل",
     torchPreflightSwitchedNotice:
       "تم تحديث وضع المحرك الافتراضي في الإعدادات إلى --triton (بدون PyTorch).",

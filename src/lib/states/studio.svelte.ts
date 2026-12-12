@@ -387,82 +387,83 @@ export class StudioState {
     }
     this.serveStarting = true;
     this.inferenceError = null;
+    const hadTorchIssue = this.torchPreflightIssue !== null;
     this.torchPreflightIssue = null;
     let run!: Promise<void>;
     run = (async () => {
-      try {
-        if (this.engineAvailability.state !== "compatible" && isNativeRuntime()) {
-          try {
-            const refreshed = await getEngineAvailability();
-            if (refreshed && typeof refreshed === "object" && "state" in refreshed) {
-              this.engineAvailability = refreshed;
-            }
-          } catch (err) {
-            console.warn("[studio] engine discovery at serve time failed:", err);
+      if ((this.engineAvailability.state !== "compatible" || hadTorchIssue) && isNativeRuntime()) {
+        try {
+          const refreshed = await getEngineAvailability();
+          if (refreshed && typeof refreshed === "object" && "state" in refreshed) {
+            this.engineAvailability = refreshed;
           }
+        } catch (err) {
+          console.warn("[studio] engine discovery at serve time failed:", err);
         }
-        const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
-        if (preflightIssue) {
-          this.torchPreflightIssue = preflightIssue;
-          return;
-        }
-        const extraArgs = this.settings.extraServeFlags
-          .split(/\s+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const requestedConfig = {
-          backend: this.settings.backend,
-          hardwareProfile: this.settings.hardwareProfile,
-        };
-        const seq = ++this.serveStatusSeq;
-        const nextStatus = await startServe({
-          model: model.slug,
-          host: this.settings.serveHost || undefined,
-          port: this.settings.servePort,
-          backend: requestedConfig.backend,
-          hardwareProfile: requestedConfig.hardwareProfile || undefined,
-          gpuSelectionMode: this.settings.gpuSelectionMode,
-          selectedGpuIndices: this.settings.selectedGpuIndices,
-          keepAlive: this.settings.keepAlive,
-          maxContext: this.settings.maxContext,
-          timeout: this.settings.serveTimeout,
-          apiKeyFile: this.settings.apiKeyFile || undefined,
-          verbosity: this.settings.verbosity,
-          certifiedOnly: this.settings.certifiedOnly,
-          acceptSlow: this.settings.acceptSlowDefault,
-          disableUpdateCheck: this.settings.disableUpdateCheck,
-          extraArgs,
-          weightQuant: this.settings.weightQuant,
-          kvQuant: this.settings.kvQuant,
-          ssdStreamBudgetMb: this.settings.ssdStreamBudgetMb,
-          chunkedPrefillTokens: this.settings.chunkedPrefillTokens,
-          speculative: this.settings.speculative,
-        });
-        if (seq === this.serveStatusSeq) {
-          this.serveStatus = nextStatus;
-          this.activeServeConfig = nextStatus.state === "running_owned" ? requestedConfig : null;
-          if (nextStatus.state === "running_owned" || nextStatus.state === "running_external") {
-            this.clearStaleMaintenanceFailure();
-            this.torchPreflightIssue = null;
-          } else if (nextStatus.state === "failed") {
-            const tritonAvailable =
-              this.engineAvailability.state === "compatible" &&
-              Boolean(this.engineAvailability.branches?.triton);
-            this.torchPreflightIssue = parseTorchMismatchFromDiagnostics(
-              nextStatus.diagnostics,
-              tritonAvailable,
-            );
-          }
-        }
-      } finally {
-        if (this.servePromise === run) {
-          this.serveStarting = false;
-          this.servePromise = null;
+      }
+      const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
+      if (preflightIssue) {
+        this.torchPreflightIssue = preflightIssue;
+        return;
+      }
+      const extraArgs = this.settings.extraServeFlags
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const requestedConfig = {
+        backend: this.settings.backend,
+        hardwareProfile: this.settings.hardwareProfile,
+      };
+      const seq = ++this.serveStatusSeq;
+      const nextStatus = await startServe({
+        model: model.slug,
+        host: this.settings.serveHost || undefined,
+        port: this.settings.servePort,
+        backend: requestedConfig.backend,
+        hardwareProfile: requestedConfig.hardwareProfile || undefined,
+        gpuSelectionMode: this.settings.gpuSelectionMode,
+        selectedGpuIndices: this.settings.selectedGpuIndices,
+        keepAlive: this.settings.keepAlive,
+        maxContext: this.settings.maxContext,
+        timeout: this.settings.serveTimeout,
+        apiKeyFile: this.settings.apiKeyFile || undefined,
+        verbosity: this.settings.verbosity,
+        certifiedOnly: this.settings.certifiedOnly,
+        acceptSlow: this.settings.acceptSlowDefault,
+        disableUpdateCheck: this.settings.disableUpdateCheck,
+        extraArgs,
+        weightQuant: this.settings.weightQuant,
+        kvQuant: this.settings.kvQuant,
+        ssdStreamBudgetMb: this.settings.ssdStreamBudgetMb,
+        chunkedPrefillTokens: this.settings.chunkedPrefillTokens,
+        speculative: this.settings.speculative,
+      });
+      if (seq === this.serveStatusSeq) {
+        this.serveStatus = nextStatus;
+        this.activeServeConfig = nextStatus.state === "running_owned" ? requestedConfig : null;
+        if (nextStatus.state === "running_owned" || nextStatus.state === "running_external") {
+          this.clearStaleMaintenanceFailure();
+          this.torchPreflightIssue = null;
+        } else if (nextStatus.state === "failed") {
+          const tritonAvailable =
+            this.engineAvailability.state === "compatible" &&
+            Boolean(this.engineAvailability.branches?.triton);
+          this.torchPreflightIssue = parseTorchMismatchFromDiagnostics(
+            nextStatus.diagnostics,
+            tritonAvailable,
+          );
         }
       }
     })();
     this.servePromise = run;
-    await run;
+    try {
+      await run;
+    } finally {
+      if (this.servePromise === run) {
+        this.serveStarting = false;
+        this.servePromise = null;
+      }
+    }
   }
 
   dismissTorchPreflight(): void {

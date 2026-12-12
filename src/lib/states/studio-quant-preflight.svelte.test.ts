@@ -133,4 +133,52 @@ describe("StudioStore optimization flags & torch preflight", () => {
       tritonAvailable: false,
     });
   });
+
+  test("re-probes engine_discovery after a torch preflight block so Start 2 succeeds once torch is installed", async () => {
+    studio.settings = { ...DEFAULT_SETTINGS, backend: "sequential" };
+    studio.engineAvailability = {
+      state: "compatible",
+      engine_version: "0.8.1",
+      branches: { triton: "0.2.0" },
+    };
+
+    let torchInstalled = false;
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "engine_discovery") {
+        return {
+          state: "compatible",
+          engine_version: "0.8.1",
+          branches: torchInstalled ? { torch: "2.14.0", triton: "0.2.0" } : { triton: "0.2.0" },
+        };
+      }
+      if (command === "serve_start") {
+        return {
+          state: "running_owned",
+          model: SAMPLE_MODEL.slug,
+          baseUrl: "http://127.0.0.1:8765/v1",
+          port: 8765,
+        };
+      }
+      return undefined;
+    });
+
+    await studio.ensureServing(SAMPLE_MODEL);
+    expect(studio.torchPreflightIssue).toEqual({
+      kind: "missing",
+      installed: null,
+      expected: null,
+      tritonAvailable: true,
+    });
+
+    torchInstalled = true;
+    await studio.ensureServing(SAMPLE_MODEL);
+    expect(studio.torchPreflightIssue).toBeNull();
+    expect(studio.serveStatus.state).toBe("running_owned");
+    expect(native.invoke).toHaveBeenCalledWith(
+      "serve_start",
+      expect.objectContaining({
+        config: expect.objectContaining({ backend: "sequential" }),
+      }),
+    );
+  });
 });
