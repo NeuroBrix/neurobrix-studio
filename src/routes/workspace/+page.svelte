@@ -298,14 +298,9 @@
           <p class="font-semibold">{i18n.t.workspace.torchPreflightTitle}</p>
           <p>
             {#if issue.installed}
-              {issue.expected
-                ? i18n.t.workspace.torchPreflightMismatch
-                    .replace("{installed}", issue.installed)
-                    .replace("{expected}", issue.expected)
-                : i18n.t.workspace.torchPreflightMismatchUnknownExpected.replace(
-                    "{installed}",
-                    issue.installed,
-                  )}
+              {i18n.t.workspace.torchPreflightMismatch
+                .replace("{installed}", issue.installed)
+                .replace("{expected}", issue.expected ?? "")}
             {:else}
               {issue.expected
                 ? i18n.t.workspace.torchPreflightMissing.replace("{expected}", issue.expected)

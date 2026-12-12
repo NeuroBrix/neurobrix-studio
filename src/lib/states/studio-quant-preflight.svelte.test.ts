@@ -37,7 +37,7 @@ describe("StudioStore optimization flags & torch preflight", () => {
     studio.serveStarting = false;
   });
 
-  test("ensureServing refreshes availability when absent (autoCheckUpdates off), blocks mismatch, and switchToTritonAndServe notifies & launches", async () => {
+  test("ensureServing refreshes availability when absent (autoCheckUpdates off), blocks missing torch, and switchToTritonAndServe notifies & launches", async () => {
     studio.settings = {
       ...DEFAULT_SETTINGS,
       autoCheckUpdates: false,
@@ -55,8 +55,8 @@ describe("StudioStore optimization flags & torch preflight", () => {
       if (command === "engine_discovery") {
         return {
           state: "compatible",
-          engine_version: "0.8.2",
-          branches: { torch: "2.13.0+cu124", triton: "3.8.0", validated_torch: "2.14.0" },
+          engine_version: "0.8.1",
+          branches: { torch: null, triton: "3.8.0" },
         };
       }
       return undefined;
@@ -66,9 +66,9 @@ describe("StudioStore optimization flags & torch preflight", () => {
     expect(native.invoke).toHaveBeenCalledWith("engine_discovery");
     expect(native.invoke).not.toHaveBeenCalledWith("serve_start", expect.anything());
     expect(studio.torchPreflightIssue).toEqual({
-      kind: "version_mismatch",
-      installed: "2.13.0+cu124",
-      expected: "2.14.0",
+      kind: "missing",
+      installed: null,
+      expected: null,
       tritonAvailable: true,
     });
 
@@ -119,7 +119,7 @@ describe("StudioStore optimization flags & torch preflight", () => {
           state: "failed",
           reason: "neurobrix serve exited before becoming ready (exit code: 1).",
           diagnostics:
-            "RuntimeError: ZERO FALLBACK: this engine is validated with torch 2.14.0, no other; this environment has torch 2.13.0+cu124: run 'neurobrix setup --branch pytorch' or use --triton.",
+            "RuntimeError: ZERO FALLBACK: this engine is validated with torch 2.14.0, no other; this environment has torch 2.13.0+cu124: run 'neurobrix setup --branch pytorch' to install the validated torch==2.14.0 build matched to your OS, GPU, and driver",
         };
       }
       return undefined;

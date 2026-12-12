@@ -9,13 +9,6 @@ export interface TorchPreflightIssue {
   tritonAvailable: boolean;
 }
 
-/** Return true when `installed` matches `expected` (ignoring PEP 440 local build suffixes like `+cu124`). */
-export function isTorchVersionValidated(installed: string, expected: string): boolean {
-  const baseInstalled = installed.trim().split("+", 1)[0]?.trim() ?? "";
-  const baseExpected = expected.trim().split("+", 1)[0]?.trim() ?? "";
-  return baseInstalled.length > 0 && baseInstalled === baseExpected;
-}
-
 /** Return true when launching with `backend` requires the PyTorch (`--compiled`) branch. */
 export function backendRequiresTorch(backend: string, branches?: EngineBranches | null): boolean {
   const normalized = backend.trim().toLowerCase();
@@ -35,8 +28,8 @@ export function backendRequiresTorch(backend: string, branches?: EngineBranches 
 
 /**
  * Pre-flight check run before `neurobrix serve` when the selected backend needs PyTorch.
- * Never hardcodes an expected torch version: compares against `branches.validated_torch`
- * when reported by the engine, or flags missing torch when `branches.torch` is absent.
+ * Flags missing torch when `branches.torch` is absent; version mismatches are reported by
+ * the engine's own `require_validated_torch` refusal and parsed via `parseTorchMismatchFromDiagnostics`.
  */
 export function checkTorchPreflight(
   backend: string,
@@ -52,21 +45,12 @@ export function checkTorchPreflight(
 
   const tritonAvailable = Boolean(branches.triton && branches.triton.trim().length > 0);
   const rawTorch = branches.torch?.trim() ?? "";
-  const expected = branches.validated_torch?.trim() || null;
 
   if (!rawTorch) {
     return {
       kind: "missing",
       installed: null,
-      expected,
-      tritonAvailable,
-    };
-  }
-  if (expected && !isTorchVersionValidated(rawTorch, expected)) {
-    return {
-      kind: "version_mismatch",
-      installed: rawTorch,
-      expected,
+      expected: null,
       tritonAvailable,
     };
   }

@@ -73,8 +73,6 @@ export const es: Messages = {
     torchPreflightTitle: "Versión de PyTorch incompatible para el modo --compiled",
     torchPreflightMismatch:
       "Este entorno tiene torch {installed}, mientras que el modo --compiled requiere torch {expected}.",
-    torchPreflightMismatchUnknownExpected:
-      "Este entorno tiene torch {installed}, que no coincide con la versión de PyTorch validada por el motor.",
     torchPreflightMissing:
       "PyTorch no está instalado en este entorno, mientras que el modo --compiled requiere torch {expected}.",
     torchPreflightMissingUnknownExpected:

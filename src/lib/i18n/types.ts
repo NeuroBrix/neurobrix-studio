@@ -89,7 +89,6 @@ export interface Messages {
     runtimeQuantBadge: string;
     torchPreflightTitle: string;
     torchPreflightMismatch: string;
-    torchPreflightMismatchUnknownExpected: string;
     torchPreflightMissing: string;
     torchPreflightMissingUnknownExpected: string;
     torchPreflightSwitchTriton: string;

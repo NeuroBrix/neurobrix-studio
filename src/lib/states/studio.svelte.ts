@@ -391,8 +391,8 @@ export class StudioState {
         if (refreshed && typeof refreshed === "object" && "state" in refreshed) {
           this.engineAvailability = refreshed;
         }
-      } catch {
-        // Best-effort probe; engine refusal diagnostics remain the fallback.
+      } catch (err) {
+        console.warn("[studio] engine discovery at serve time failed:", err);
       }
     }
     const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);

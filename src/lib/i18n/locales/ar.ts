@@ -71,8 +71,6 @@ export const ar: Messages = {
     torchPreflightTitle: "عدم تطابق إصدار PyTorch لوضع --compiled",
     torchPreflightMismatch:
       "تحتوي هذه البيئة على torch {installed}، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
-    torchPreflightMismatchUnknownExpected:
-      "تحتوي هذه البيئة على torch {installed}، وهو لا يطابق إصدار PyTorch المعتمد للمحرك.",
     torchPreflightMissing:
       "لم يتم تثبيت PyTorch في هذه البيئة، بينما يتطلب وضع --compiled الإصدار torch {expected}.",
     torchPreflightMissingUnknownExpected:

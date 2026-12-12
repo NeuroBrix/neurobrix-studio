@@ -34,10 +34,10 @@
   let draft = $state<StudioSettings>({ ...studio.settings });
   let savedNotice = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
-  let supportedServeFlags = $state.raw<Set<string> | null>(null);
+  let supportedServeFlags = $state.raw<Set<string>>(new Set());
 
   function isFlagSupported(flag: string): boolean {
-    return supportedServeFlags === null || supportedServeFlags.has(flag);
+    return supportedServeFlags.has(flag);
   }
 
   const signedInUser = $derived(
@@ -97,11 +97,12 @@
     void refreshEngine();
     void getEngineServeFlags()
       .then((flags) => {
-        if (flags.length > 0) {
-          supportedServeFlags = new Set(flags);
-        }
+        supportedServeFlags = new Set(flags);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("[settings] failed to probe supported serve flags:", err);
+        supportedServeFlags = new Set();
+      });
   });
 
   $effect(() => {

@@ -5,13 +5,13 @@
 //! Studio reports it as `External` and never terminates it.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::discovery::EXECUTABLE_NAME;
 use super::process::{hidden_command, locate_executable};
@@ -314,14 +314,44 @@ pub(crate) fn parse_runtime_quant_from_log(log: &str) -> Option<RuntimeQuantSumm
     })
 }
 
-/// Probe `neurobrix serve --help` and collect supported long CLI flags (`--flag`).
+type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), HashSet<String>>>;
+static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
+
+/// Probe `neurobrix serve --help` and collect supported long CLI flags (`--flag`),
+/// cached by executable path and modification time. Returns `None` on failure (logged).
 pub fn probe_serve_help_flags(executable: &Path) -> Option<HashSet<String>> {
-    let output = hidden_command(executable)
+    let mtime = std::fs::metadata(executable)
+        .and_then(|m| m.modified())
+        .ok();
+    let cache_key = (executable.to_path_buf(), mtime);
+    let cache = SERVE_HELP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            return Some(cached.clone());
+        }
+    }
+
+    let output = match hidden_command(executable)
         .args(["serve", "--help"])
         .stdin(Stdio::null())
         .output()
-        .ok()?;
+    {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!(
+                "[serve] failed to probe `{} serve --help`: {err}",
+                executable.display()
+            );
+            return None;
+        }
+    };
     if !output.status.success() {
+        eprintln!(
+            "[serve] `{} serve --help` exited with {}: {}",
+            executable.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
         return None;
     }
     let text = format!(
@@ -334,6 +364,9 @@ pub fn probe_serve_help_flags(executable: &Path) -> Option<HashSet<String>> {
         if token.starts_with("--") && token.len() > 2 {
             flags.insert(token.to_owned());
         }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(cache_key, flags.clone());
     }
     Some(flags)
 }
@@ -387,9 +420,20 @@ impl ServeManager {
         Self::default()
     }
 
-    /// Build the portable argument array for `neurobrix serve --http`.
+    /// Build the portable argument array for `neurobrix serve --http` (all flags enabled; for unit tests).
+    #[cfg(test)]
     pub fn build_args(config: &ServeStartConfig) -> Result<Vec<String>, String> {
-        Self::build_args_with_supported(config, None)
+        let all_flags: HashSet<String> = [
+            "--quantize-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        Self::build_args_with_supported(config, Some(&all_flags))
     }
 
     /// Build `neurobrix serve --http` arguments, omitting optional optimization flags
@@ -494,7 +538,7 @@ impl ServeManager {
             args.push("--accept-slow".to_owned());
         }
 
-        let supports = |flag: &str| supported_flags.map_or(true, |set| set.contains(flag));
+        let supports = |flag: &str| supported_flags.is_some_and(|set| set.contains(flag));
 
         if let Some(mode) = config.weight_quant.as_deref().map(str::trim) {
             match mode {
@@ -793,15 +837,12 @@ impl ServeManager {
             };
         }
 
-        let args = match Self::build_args(&config) {
-            Ok(args) => args,
-            Err(reason) => {
-                return ServeStatus::Failed {
-                    reason,
-                    diagnostics: None,
-                };
-            }
-        };
+        if let Err(reason) = Self::build_args_with_supported(&config, None) {
+            return ServeStatus::Failed {
+                reason,
+                diagnostics: None,
+            };
+        }
         let envs = match Self::build_env(&config) {
             Ok(envs) => envs,
             Err(reason) => {
@@ -1602,9 +1643,15 @@ mod tests {
         };
         let args = ServeManager::build_args(&cfg).expect("valid optimization flags");
         assert!(args.windows(2).any(|w| w == ["--quantize-weights", "int8"]));
-        assert!(args.windows(2).any(|w| w == ["--kv-quant", "int4_asymmetric"]));
-        assert!(args.windows(2).any(|w| w == ["--ssd-stream-budget-mb", "1024"]));
-        assert!(args.windows(2).any(|w| w == ["--chunked-prefill-tokens", "512"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--kv-quant", "int4_asymmetric"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--ssd-stream-budget-mb", "1024"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--chunked-prefill-tokens", "512"]));
         assert!(args.windows(2).any(|w| w == ["--speculative", "ngram"]));
 
         // When installed engine only advertises base serve flags (e.g. v0.8.1), optional flags are omitted.
@@ -1621,7 +1668,26 @@ mod tests {
             "--chunked-prefill-tokens",
             "--speculative",
         ] {
-            assert!(!gated_args.contains(&omitted.to_owned()), "should omit {omitted}");
+            assert!(
+                !gated_args.contains(&omitted.to_owned()),
+                "should omit {omitted}"
+            );
+        }
+
+        // Also verify failed/unread help probe (None) omits all optional flags (ZERO FALLBACK).
+        let unread_args =
+            ServeManager::build_args_with_supported(&cfg, None).expect("unread help probe args");
+        for omitted in [
+            "--quantize-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ] {
+            assert!(
+                !unread_args.contains(&omitted.to_owned()),
+                "unread probe must omit {omitted}"
+            );
         }
 
         // Default "none" / 0 budgets omit flags.
@@ -1635,7 +1701,8 @@ mod tests {
             speculative: Some("none".into()),
             ..Default::default()
         };
-        let default_args = ServeManager::build_args(&default_cfg).expect("default optimization flags");
+        let default_args =
+            ServeManager::build_args(&default_cfg).expect("default optimization flags");
         for omitted in [
             "--quantize-weights",
             "--kv-quant",
@@ -1643,7 +1710,10 @@ mod tests {
             "--chunked-prefill-tokens",
             "--speculative",
         ] {
-            assert!(!default_args.contains(&omitted.to_owned()), "should omit {omitted}");
+            assert!(
+                !default_args.contains(&omitted.to_owned()),
+                "should omit {omitted}"
+            );
         }
 
         // Invalid or unsupported modes fail closed.
@@ -1652,18 +1722,21 @@ mod tests {
                 model: "Qwen/Qwen3-8B".into(),
                 weight_quant: Some(bad_wq.into()),
                 ..Default::default()
-            }).is_err());
+            })
+            .is_err());
         }
         assert!(ServeManager::build_args(&ServeStartConfig {
             model: "Qwen/Qwen3-8B".into(),
             kv_quant: Some("fp4".into()),
             ..Default::default()
-        }).is_err());
+        })
+        .is_err());
         assert!(ServeManager::build_args(&ServeStartConfig {
             model: "Qwen/Qwen3-8B".into(),
             speculative: Some("eagle3".into()),
             ..Default::default()
-        }).is_err());
+        })
+        .is_err());
     }
 
     #[test]
