@@ -80,11 +80,7 @@
   >
     <div>
       <div class="mb-5 flex items-center gap-2.5">
-        <img
-          src="/studio-icon.svg"
-          alt=""
-          class="size-7 shrink-0 rounded-md"
-        >
+        <img src="/studio-icon.svg" alt="" class="size-7 shrink-0 rounded-md">
         <p class="min-w-0 break-words text-lg font-semibold">{appName}</p>
       </div>
       <nav aria-label="Studio" data-sveltekit-reset="false">

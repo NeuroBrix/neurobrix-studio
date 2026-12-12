@@ -376,9 +376,7 @@ impl ServeManager {
 
         if let Some(util) = config.gpu_memory_utilization {
             if !util.is_finite() || util <= 0.0 || util > 1.0 {
-                return Err(
-                    "GPU memory utilization must be between 0 (exclusive) and 1.0.".into(),
-                );
+                return Err("GPU memory utilization must be between 0 (exclusive) and 1.0.".into());
             }
             args.push("--gpu-memory-utilization".to_owned());
             args.push(util.to_string());
@@ -1206,7 +1204,9 @@ mod tests {
             ..Default::default()
         };
         let args = ServeManager::build_args(&cfg).expect("valid engine 0.8 flags");
-        assert!(args.windows(2).any(|w| w == ["--gpu-memory-utilization", "0.85"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--gpu-memory-utilization", "0.85"]));
         assert!(args.windows(2).any(|w| w == ["--dtype", "bfloat16"]));
         assert!(args.windows(2).any(|w| w == ["--kv-cache-dtype", "fp8"]));
         assert!(args.windows(2).any(|w| w == ["--batch-size", "4"]));

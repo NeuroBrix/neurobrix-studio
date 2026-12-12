@@ -778,14 +778,21 @@ mod tests {
 
     #[test]
     fn avatar_cache_validates_magic_bytes_and_clears_on_signout() {
-        let dir = std::env::temp_dir().join(format!(
-            "nbx_avatar_cache_test_{}",
-            random_base64url(10)
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("nbx_avatar_cache_test_{}", random_base64url(10)));
         fs::create_dir_all(&dir).expect("temp dir");
-        assert_eq!(detect_image_mime(b"\x89PNG\r\n\x1a\nrest"), Some(("image/png", "png")));
-        assert_eq!(detect_image_mime(b"\xFF\xD8\xFF\xE0rest"), Some(("image/jpeg", "jpg")));
-        assert_eq!(detect_image_mime(b"RIFF1234WEBPdata"), Some(("image/webp", "webp")));
+        assert_eq!(
+            detect_image_mime(b"\x89PNG\r\n\x1a\nrest"),
+            Some(("image/png", "png"))
+        );
+        assert_eq!(
+            detect_image_mime(b"\xFF\xD8\xFF\xE0rest"),
+            Some(("image/jpeg", "jpg"))
+        );
+        assert_eq!(
+            detect_image_mime(b"RIFF1234WEBPdata"),
+            Some(("image/webp", "webp"))
+        );
         assert_eq!(detect_image_mime(b"GIF89adata"), Some(("image/gif", "gif")));
         assert_eq!(detect_image_mime(b"<svg>bad</svg>"), None);
 
