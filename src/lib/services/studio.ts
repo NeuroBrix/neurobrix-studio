@@ -29,7 +29,7 @@ export type StudioTheme = "system" | "light" | "dark";
 export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
-export type WeightQuantMode = "none" | "int8";
+export type WeightQuantMode = "none" | "int8" | "int4";
 export type KvQuantMode = "none" | "int8" | "fp8" | "int4_asymmetric";
 export type SpeculativeMode = "none" | "ngram";
 
@@ -79,6 +79,7 @@ export interface StudioSettings {
   autoCheckUpdates: boolean;
   extraServeFlags: string;
   weightQuant: WeightQuantMode;
+  dropOriginalWeights: boolean;
   kvQuant: KvQuantMode;
   ssdStreamBudgetMb: number | null;
   chunkedPrefillTokens: number | null;
@@ -118,6 +119,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   autoCheckUpdates: true,
   extraServeFlags: "",
   weightQuant: "none",
+  dropOriginalWeights: false,
   kvQuant: "none",
   ssdStreamBudgetMb: null,
   chunkedPrefillTokens: null,
@@ -430,7 +432,7 @@ export async function signOutFromHub(): Promise<AuthStatus> {
   return parseReply(authStatusSchema, "auth status", raw);
 }
 
-const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>(["none", "int8"]);
+const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>(["none", "int8", "int4"]);
 const VALID_KV_QUANT_MODES = new Set<KvQuantMode>(["none", "int8", "fp8", "int4_asymmetric"]);
 const VALID_SPECULATIVE_MODES = new Set<SpeculativeMode>(["none", "ngram"]);
 
@@ -444,6 +446,7 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
   const weightQuant: WeightQuantMode = VALID_WEIGHT_QUANT_MODES.has(settings.weightQuant)
     ? settings.weightQuant
     : "none";
+  const dropOriginalWeights = Boolean(settings.dropOriginalWeights);
   const kvQuant: KvQuantMode = VALID_KV_QUANT_MODES.has(settings.kvQuant)
     ? settings.kvQuant
     : "none";
@@ -456,6 +459,7 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
     return {
       ...settings,
       weightQuant,
+      dropOriginalWeights,
       kvQuant,
       speculative,
       ssdStreamBudgetMb,
@@ -467,6 +471,7 @@ export function migrateSettings(settings: StudioSettings): StudioSettings {
   return {
     ...settings,
     weightQuant,
+    dropOriginalWeights,
     kvQuant,
     speculative,
     ssdStreamBudgetMb,
@@ -579,6 +584,7 @@ export async function startServe(config: {
   disableUpdateCheck?: boolean;
   extraArgs?: string[];
   weightQuant?: WeightQuantMode;
+  dropOriginalWeights?: boolean;
   kvQuant?: KvQuantMode;
   ssdStreamBudgetMb?: number | null;
   chunkedPrefillTokens?: number | null;

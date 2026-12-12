@@ -88,9 +88,12 @@ pub struct ServeStartConfig {
     /// Optional extra CLI flags validated as plain tokens (never passed through a shell).
     #[serde(default)]
     pub extra_args: Vec<String>,
-    /// Runtime 2D linear weight quantization mode: "none" or "int8".
+    /// Runtime 2D linear weight quantization mode: "none", "int8", or "int4".
     #[serde(default)]
     pub weight_quant: Option<String>,
+    /// Remove original precision weights from disk cache after quantization (`--drop-original-weights`).
+    #[serde(default)]
+    pub drop_original_weights: bool,
     /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric".
     #[serde(default)]
     pub kv_quant: Option<String>,
@@ -470,6 +473,7 @@ impl ServeManager {
     pub fn build_args(config: &ServeStartConfig) -> Result<Vec<String>, String> {
         let all_flags: HashSet<String> = [
             "--quantize-weights",
+            "--drop-original-weights",
             "--kv-quant",
             "--ssd-stream-budget-mb",
             "--chunked-prefill-tokens",
@@ -588,15 +592,18 @@ impl ServeManager {
         if let Some(mode) = config.weight_quant.as_deref().map(str::trim) {
             match mode {
                 "" | "none" => {}
-                "int8" => {
+                "int8" | "int4" => {
                     if supports("--quantize-weights") {
                         args.push("--quantize-weights".to_owned());
                         args.push(mode.to_owned());
+                        if config.drop_original_weights && supports("--drop-original-weights") {
+                            args.push("--drop-original-weights".to_owned());
+                        }
                     }
                 }
                 other => {
                     return Err(format!(
-                        "Unsupported weight quantization '{other}'. Expected 'none' or 'int8'."
+                        "Unsupported weight quantization '{other}'. Expected 'none', 'int8', or 'int4'."
                     ));
                 }
             }
@@ -1732,6 +1739,30 @@ mod tests {
             );
         }
 
+        // Verify int4 + --drop-original-weights capability gating and that none omits drop flag.
+        let int4_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("int4".into()),
+            drop_original_weights: true,
+            ..Default::default()
+        };
+        let int4_args = ServeManager::build_args(&int4_cfg).expect("int4 args");
+        assert!(int4_args
+            .windows(2)
+            .any(|w| w == ["--quantize-weights", "int4"]));
+        assert!(int4_args.contains(&"--drop-original-weights".to_owned()));
+
+        let none_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("none".into()),
+            drop_original_weights: true,
+            ..Default::default()
+        };
+        let none_args = ServeManager::build_args(&none_cfg).expect("none args");
+        assert!(!none_args.contains(&"--drop-original-weights".to_owned()));
+
         // Also verify failed/unread help probe (None) omits all optional flags (ZERO FALLBACK).
         let unread_args =
             ServeManager::build_args_with_supported(&cfg, None).expect("unread help probe args");
@@ -1775,7 +1806,7 @@ mod tests {
         }
 
         // Invalid or unsupported modes fail closed.
-        for bad_wq in ["int4", "int4_hadamard", "int2"] {
+        for bad_wq in ["fp16", "int4_hadamard", "int2"] {
             let err = ServeManager::build_args(&ServeStartConfig {
                 model: "Qwen/Qwen3-8B".into(),
                 port: 8765,

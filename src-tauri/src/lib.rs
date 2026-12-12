@@ -125,6 +125,37 @@ async fn catalog_fetch(app: AppHandle) -> ModelCatalog {
     engine::catalog::fetch_catalog(configured).await
 }
 
+#[tauri::command]
+async fn inspect_model_quant_cache(
+    model_slug: String,
+    app: AppHandle,
+) -> Result<engine::quant_cache::ModelQuantCacheStatus, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::quant_cache::inspect_model_quant_cache(configured.as_deref(), &model_slug)
+    })
+    .await
+    .map_err(|e| format!("Quantization cache inspection did not complete: {e}"))?
+}
+
+#[tauri::command]
+async fn purge_model_quant_cache(
+    model_slug: String,
+    mode: Option<String>,
+    app: AppHandle,
+) -> Result<engine::quant_cache::PurgeQuantCacheResult, String> {
+    let configured = configured_engine_path(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::quant_cache::purge_model_quant_cache(
+            configured.as_deref(),
+            &model_slug,
+            mode.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Quantization cache purge did not complete: {e}"))?
+}
+
 /// Preview the engine's execution plan before downloading (`neurobrix.plan/1`).
 /// The `Result` wrapper satisfies Tauri's requirement for async commands with borrowed state;
 /// the error arm is never constructed (all unavailable states are returned in `ModelPlanOutcome`).
@@ -655,6 +686,8 @@ pub fn run() {
             serve_start,
             serve_stop,
             catalog_fetch,
+            inspect_model_quant_cache,
+            purge_model_quant_cache,
             preview_model_plan,
             storage_report,
             storage_clear,

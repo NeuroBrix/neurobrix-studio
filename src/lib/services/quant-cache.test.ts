@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+const native = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  isTauri: true,
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => native.invoke(...args),
+  isTauri: () => native.isTauri,
+}));
+
+import {
+  getOtherCachedQuantModes,
+  inspectModelQuantCache,
+  isQuantModeLocked,
+  type ModelQuantCacheStatus,
+  primaryCachedQuantMode,
+  purgeModelQuantCache,
+} from "./quant-cache.js";
+
+describe("quant-cache state machine", () => {
+  afterEach(() => {
+    native.invoke.mockReset();
+    native.isTauri = true;
+  });
+
+  test("unlocks all modes when cache is null or original weights are on disk", () => {
+    expect(isQuantModeLocked("none", null)).toBe(false);
+    expect(isQuantModeLocked("int8", null)).toBe(false);
+    expect(isQuantModeLocked("int4", null)).toBe(false);
+
+    const withOriginals: ModelQuantCacheStatus = {
+      modelSlug: "Qwen/Qwen3-8B",
+      hasOriginalWeights: true,
+      originalBytes: 14_000_000_000,
+      cachedQuantModes: ["int8"],
+      variantBytes: { int8: 7_500_000_000 },
+    };
+    expect(isQuantModeLocked("none", withOriginals)).toBe(false);
+    expect(isQuantModeLocked("int8", withOriginals)).toBe(false);
+    expect(isQuantModeLocked("int4", withOriginals)).toBe(false);
+  });
+
+  test("locks Original (none) and uncached modes when originals are dropped from disk", () => {
+    const droppedOriginals: ModelQuantCacheStatus = {
+      modelSlug: "Qwen/Qwen3-8B",
+      hasOriginalWeights: false,
+      originalBytes: 0,
+      cachedQuantModes: ["int8"],
+      variantBytes: { int8: 7_500_000_000 },
+    };
+    expect(isQuantModeLocked("none", droppedOriginals)).toBe(true);
+    expect(isQuantModeLocked("int8", droppedOriginals)).toBe(false);
+    expect(isQuantModeLocked("int4", droppedOriginals)).toBe(true);
+    expect(primaryCachedQuantMode(droppedOriginals)).toBe("int8");
+  });
+
+  test("identifies superseded cached quant modes for purge prompt when switching M1 -> M2", () => {
+    const withOriginalsAndInt8: ModelQuantCacheStatus = {
+      modelSlug: "Qwen/Qwen3-8B",
+      hasOriginalWeights: true,
+      originalBytes: 14_000_000_000,
+      cachedQuantModes: ["int8"],
+      variantBytes: { int8: 7_500_000_000 },
+    };
+    expect(getOtherCachedQuantModes("int4", withOriginalsAndInt8)).toEqual(["int8"]);
+    expect(getOtherCachedQuantModes("int8", withOriginalsAndInt8)).toEqual([]);
+    expect(getOtherCachedQuantModes("none", withOriginalsAndInt8)).toEqual([]);
+
+    const dropped: ModelQuantCacheStatus = {
+      ...withOriginalsAndInt8,
+      hasOriginalWeights: false,
+      originalBytes: 0,
+    };
+    expect(getOtherCachedQuantModes("int4", dropped)).toEqual([]);
+  });
+
+  test("inspectModelQuantCache and purgeModelQuantCache validate IPC payloads", async () => {
+    const status: ModelQuantCacheStatus = {
+      modelSlug: "Qwen/Qwen3-8B",
+      hasOriginalWeights: true,
+      originalBytes: 4096,
+      cachedQuantModes: ["int8"],
+      variantBytes: { int8: 2048 },
+    };
+    native.invoke.mockResolvedValueOnce(status);
+    await expect(inspectModelQuantCache("Qwen/Qwen3-8B")).resolves.toEqual(status);
+    expect(native.invoke).toHaveBeenCalledWith("inspect_model_quant_cache", {
+      modelSlug: "Qwen/Qwen3-8B",
+    });
+
+    native.invoke.mockResolvedValueOnce({
+      freedBytes: 2048,
+      status: { ...status, cachedQuantModes: [], variantBytes: {} },
+    });
+    const purged = await purgeModelQuantCache("Qwen/Qwen3-8B", "int8");
+    expect(purged.freedBytes).toBe(2048);
+    expect(purged.status.cachedQuantModes).toEqual([]);
+    expect(native.invoke).toHaveBeenCalledWith("purge_model_quant_cache", {
+      modelSlug: "Qwen/Qwen3-8B",
+      mode: "int8",
+    });
+  });
+});
