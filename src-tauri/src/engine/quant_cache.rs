@@ -93,7 +93,12 @@ pub fn resolve_cache_dir(configured_engine: Option<&Path>) -> Option<PathBuf> {
     let executable = locate_executable(EXECUTABLE_NAME, configured_engine)?;
     let runner = SystemProcessRunner;
     let outcome = runner
-        .run(&executable, &["info", "--json"], &[], Duration::from_secs(10))
+        .run(
+            &executable,
+            &["info", "--json"],
+            &[],
+            Duration::from_secs(10),
+        )
         .ok()?;
     if outcome.exit_code != Some(0) {
         return None;
@@ -110,8 +115,12 @@ fn resolve_mapped_entry(
         return Ok(None);
     };
     let runner = SystemProcessRunner;
-    let Ok(outcome) = runner.run(&executable, &["list", "--json"], &[], Duration::from_secs(10))
-    else {
+    let Ok(outcome) = runner.run(
+        &executable,
+        &["list", "--json"],
+        &[],
+        Duration::from_secs(10),
+    ) else {
         return Ok(None);
     };
     if outcome.exit_code != Some(0) {
@@ -188,8 +197,8 @@ fn scan_model_components(model_dir: &Path) -> Result<(bool, u64, bool), String> 
             Err(e) => return Err(format!("Failed to read '{}': {e}", comp_path.display())),
         };
         for f in files {
-            let f = f
-                .map_err(|e| format!("Failed to read entry in '{}': {e}", comp_path.display()))?;
+            let f =
+                f.map_err(|e| format!("Failed to read entry in '{}': {e}", comp_path.display()))?;
             let fpath = f.path();
             let is_shard = fpath.is_file()
                 && fpath
@@ -323,7 +332,8 @@ pub fn inspect_quant_cache_in_dir(
                 if !cdir.is_dir() {
                     continue;
                 }
-                if let Some(mode) = match_quant_fingerprint_dir(&cdir, cache_dir, model_slug, entries)
+                if let Some(mode) =
+                    match_quant_fingerprint_dir(&cdir, cache_dir, model_slug, entries)
                 {
                     let bytes = dir_or_file_bytes(&cdir);
                     if bytes > 0 {
@@ -502,10 +512,7 @@ pub fn purge_quant_cache_in_dir(
                 else {
                     continue;
                 };
-                if target_mode
-                    .as_deref()
-                    .is_some_and(|want| want != dir_mode)
-                {
+                if target_mode.as_deref().is_some_and(|want| want != dir_mode) {
                     continue;
                 }
                 targets.push(cdir);
@@ -629,7 +636,11 @@ mod tests {
             serde_json::to_vec_pretty(&idx).unwrap(),
         )
         .unwrap();
-        fs::write(cdir.join("0123456789abcdef01234567.nbxq1"), vec![3u8; payload_bytes]).unwrap();
+        fs::write(
+            cdir.join("0123456789abcdef01234567.nbxq1"),
+            vec![3u8; payload_bytes],
+        )
+        .unwrap();
     }
 
     fn write_triton_nbxq1_cache(
@@ -666,8 +677,16 @@ mod tests {
         let comp_dir = cache.join(entry).join("components").join("transformer");
         fs::create_dir_all(&comp_dir).unwrap();
         fs::write(cache.join(entry).join("manifest.json"), b"{}").unwrap();
-        fs::write(comp_dir.join("model-00001-of-00002.safetensors"), vec![1u8; 1024]).unwrap();
-        fs::write(comp_dir.join("model-00002-of-00002.safetensors"), vec![2u8; 2048]).unwrap();
+        fs::write(
+            comp_dir.join("model-00001-of-00002.safetensors"),
+            vec![1u8; 1024],
+        )
+        .unwrap();
+        fs::write(
+            comp_dir.join("model-00002-of-00002.safetensors"),
+            vec![2u8; 2048],
+        )
+        .unwrap();
 
         write_pytorch_nbxq1_cache(
             &cache,
@@ -744,8 +763,7 @@ mod tests {
         let empty_entry = "Qwen--Empty-Dir";
         fs::create_dir_all(cache.join(empty_entry)).unwrap();
         let empty_entries = candidate_entries("Qwen/Empty-Dir", None);
-        let unknown =
-            inspect_quant_cache_in_dir(&cache, "Qwen/Empty-Dir", &empty_entries).unwrap();
+        let unknown = inspect_quant_cache_in_dir(&cache, "Qwen/Empty-Dir", &empty_entries).unwrap();
         assert_eq!(unknown.cache_status, QuantCacheState::Unknown);
         assert!(!unknown.has_original_weights);
 
@@ -800,8 +818,8 @@ mod tests {
             .join("Other--Model_transformer_9999999999999999")
             .is_dir());
 
-        let purged_all = purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, None)
-            .expect("purge all");
+        let purged_all =
+            purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, None).expect("purge all");
         assert!(purged_all.freed_bytes >= 300);
         assert!(purged_all.status.has_original_weights);
         assert!(purged_all.status.cached_quant_modes.is_empty());
@@ -840,8 +858,8 @@ mod tests {
         let inspected = inspect_model_quant_cache(Some(missing_exe), "Qwen/Qwen3-8B").unwrap();
         assert_eq!(inspected.cache_status, QuantCacheState::Unknown);
 
-        let err = purge_model_quant_cache(Some(missing_exe), "Qwen/Qwen3-8B", Some("int8"))
-            .unwrap_err();
+        let err =
+            purge_model_quant_cache(Some(missing_exe), "Qwen/Qwen3-8B", Some("int8")).unwrap_err();
         assert!(err.contains("Refusing to purge"));
         assert!(!err.contains("NEUROBRIX_HOME"));
 
@@ -919,8 +937,8 @@ mod tests {
 
         // 1) Held .weights.lock must refuse the purge.
         let entries = candidate_entries("Qwen/Qwen3-8B", None);
-        let err = purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, Some("int8"))
-            .unwrap_err();
+        let err =
+            purge_quant_cache_in_dir(&cache, "Qwen/Qwen3-8B", &entries, Some("int8")).unwrap_err();
         assert!(err.contains("active lock"));
         assert!(cache
             .join("quant")

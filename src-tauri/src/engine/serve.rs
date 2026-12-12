@@ -328,10 +328,7 @@ static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
 const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn is_triton_backend(backend: Option<&str>) -> bool {
-    matches!(
-        backend.map(str::trim),
-        Some("triton" | "triton-sequential")
-    )
+    matches!(backend.map(str::trim), Some("triton" | "triton-sequential"))
 }
 
 /// Parse `--flag` tokens and accepted `--quantize-weights` choices from `neurobrix serve --help`.
@@ -1986,8 +1983,9 @@ INFO neurobrix: ready\n";
             drop_original_weights: true,
             ..Default::default()
         };
-        let main_args = ServeManager::build_args_with_capabilities(&int4_triton_cfg, Some(&main_caps))
-            .expect("omits unsupported int4");
+        let main_args =
+            ServeManager::build_args_with_capabilities(&int4_triton_cfg, Some(&main_caps))
+                .expect("omits unsupported int4");
         assert!(!main_args.contains(&"--quantize-weights".to_owned()));
         assert!(!main_args.contains(&"--drop-original-weights".to_owned()));
 
@@ -2047,7 +2045,8 @@ INFO neurobrix: ready\n";
             .any(|w| w == ["--quantize-weights", "int4"]));
 
         // No hardcoded [none, int8] fallback when --quantize-weights has no parseable choices.
-        let opaque_help = "  --quantize-weights MODE\n                        Weight quantization mode\n";
+        let opaque_help =
+            "  --quantize-weights MODE\n                        Weight quantization mode\n";
         let opaque_caps = parse_serve_help_capabilities(opaque_help);
         assert!(opaque_caps.flags.contains("--quantize-weights"));
         assert!(opaque_caps.weight_quant_modes.is_empty());
