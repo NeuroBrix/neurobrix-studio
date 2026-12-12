@@ -29,6 +29,9 @@ export type StudioTheme = "system" | "light" | "dark";
 export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
+export type WeightQuantMode = "none" | "int8" | "int4" | "int4_hadamard";
+export type KvQuantMode = "none" | "int8" | "fp8" | "int4_asymmetric";
+export type SpeculativeMode = "none" | "ngram";
 
 export const CURRENT_SETTINGS_SCHEMA_VERSION = 1;
 const LEGACY_DEFAULT_MAX_TOKENS = 2048;
@@ -75,6 +78,12 @@ export interface StudioSettings {
   disableUpdateCheck: boolean;
   autoCheckUpdates: boolean;
   extraServeFlags: string;
+  weightQuant: WeightQuantMode;
+  keepOriginalWeights: boolean;
+  kvQuant: KvQuantMode;
+  ssdStreamBudgetMb: number | null;
+  chunkedPrefillTokens: number | null;
+  speculative: SpeculativeMode;
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
@@ -109,6 +118,12 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   disableUpdateCheck: false,
   autoCheckUpdates: true,
   extraServeFlags: "",
+  weightQuant: "none",
+  keepOriginalWeights: true,
+  kvQuant: "none",
+  ssdStreamBudgetMb: null,
+  chunkedPrefillTokens: null,
+  speculative: "none",
 };
 
 export interface CatalogModel {
@@ -145,9 +160,24 @@ export interface ModelCatalog {
   warning?: string;
 }
 
+export interface RuntimeQuantSummary {
+  mode: string;
+  quantizedTensors?: number | null;
+  cacheHits?: number | null;
+  savedMb: number;
+  quantTimeS: number;
+  loadS?: number | null;
+}
+
 export type ServeStatus =
   | { state: "stopped"; port: number }
-  | { state: "running_owned"; model: string; baseUrl: string; port: number }
+  | {
+      state: "running_owned";
+      model: string;
+      baseUrl: string;
+      port: number;
+      runtimeQuant?: RuntimeQuantSummary | null;
+    }
   | { state: "running_external"; models: string[]; baseUrl: string; port: number }
   | { state: "failed"; reason: string; diagnostics?: string };
 
@@ -488,6 +518,12 @@ export async function startServe(config: {
   acceptSlow?: boolean;
   disableUpdateCheck?: boolean;
   extraArgs?: string[];
+  weightQuant?: WeightQuantMode;
+  keepOriginalWeights?: boolean;
+  kvQuant?: KvQuantMode;
+  ssdStreamBudgetMb?: number | null;
+  chunkedPrefillTokens?: number | null;
+  speculative?: SpeculativeMode;
 }): Promise<ServeStatus> {
   if (!isTauri()) {
     return { state: "failed", reason: "Native Tauri runtime required to start the engine." };

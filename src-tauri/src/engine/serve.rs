@@ -86,13 +86,46 @@ pub struct ServeStartConfig {
     /// Optional extra CLI flags validated as plain tokens (never passed through a shell).
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// Runtime 2D linear weight quantization mode: "none", "int8", "int4", "int4_hadamard".
+    #[serde(default)]
+    pub weight_quant: Option<String>,
+    /// Keep original unquantized weights in cache (None/Some(true) = keep; Some(false) passes `--drop-original-weights`).
+    #[serde(default)]
+    pub keep_original_weights: Option<bool>,
+    /// KV cache quantization mode: "none", "int8", "fp8", "int4_asymmetric".
+    #[serde(default)]
+    pub kv_quant: Option<String>,
+    /// Disk-backed tensor streaming chunk buffer budget in MB (`--ssd-stream-budget-mb`).
+    #[serde(default)]
+    pub ssd_stream_budget_mb: Option<u32>,
+    /// Chunk size in tokens for chunked prefill (`--chunked-prefill-tokens`).
+    #[serde(default)]
+    pub chunked_prefill_tokens: Option<u32>,
+    /// Lossless speculative decoding mode: "none" or "ngram" (`--speculative`).
+    #[serde(default)]
+    pub speculative: Option<String>,
 }
 
 fn default_port() -> u16 {
     DEFAULT_SERVE_PORT
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Parsed `[RuntimeQuant]` summary reported by `neurobrix serve` in stderr logs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeQuantSummary {
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantized_tensors: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hits: Option<u32>,
+    pub saved_mb: f64,
+    pub quant_time_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "state",
     rename_all = "snake_case",
@@ -106,6 +139,8 @@ pub enum ServeStatus {
         model: String,
         base_url: String,
         port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime_quant: Option<RuntimeQuantSummary>,
     },
     RunningExternal {
         models: Vec<String>,
@@ -123,6 +158,7 @@ struct OwnedDaemon {
     child: Child,
     model: String,
     port: u16,
+    stderr_buf: Option<Arc<Mutex<String>>>,
 }
 
 #[derive(Default)]
@@ -208,6 +244,42 @@ pub(crate) fn backend_cli_flag(raw: Option<&str>) -> Result<Option<&'static str>
             "Unsupported execution mode '{other}'. Expected 'auto', 'triton', 'triton_sequential', 'compiled', or 'sequential'."
         )),
     }
+}
+
+/// Parse the last `[RuntimeQuant]` log line emitted by `neurobrix serve` during model load.
+pub(crate) fn parse_runtime_quant_from_log(log: &str) -> Option<RuntimeQuantSummary> {
+    let line = log.lines().rev().find(|l| l.contains("[RuntimeQuant]"))?;
+    let mut mode: Option<String> = None;
+    let mut quantized_tensors: Option<u32> = None;
+    let mut cache_hits: Option<u32> = None;
+    let mut saved_mb: Option<f64> = None;
+    let mut quant_time_s: Option<f64> = None;
+    let mut load_s: Option<f64> = None;
+
+    for token in line.split_whitespace() {
+        let Some((key, raw_val)) = token.split_once('=') else {
+            continue;
+        };
+        let val = raw_val.trim_end_matches(',');
+        match key {
+            "mode" => mode = Some(val.to_owned()),
+            "quantized_tensors" => quantized_tensors = val.parse::<u32>().ok(),
+            "cache_hits" => cache_hits = val.parse::<u32>().ok(),
+            "saved_mb" => saved_mb = val.parse::<f64>().ok(),
+            "quant_time_s" => quant_time_s = val.parse::<f64>().ok(),
+            "load_s" => load_s = val.parse::<f64>().ok(),
+            _ => {}
+        }
+    }
+
+    Some(RuntimeQuantSummary {
+        mode: mode?,
+        quantized_tensors,
+        cache_hits,
+        saved_mb: saved_mb?,
+        quant_time_s: quant_time_s?,
+        load_s,
+    })
 }
 
 pub(crate) fn build_gpu_visibility_env(
@@ -357,6 +429,69 @@ impl ServeManager {
             args.push("--accept-slow".to_owned());
         }
 
+        if let Some(mode) = config.weight_quant.as_deref().map(str::trim) {
+            match mode {
+                "" | "none" => {}
+                "int8" | "int4" | "int4_hadamard" => {
+                    args.push("--quantize-weights".to_owned());
+                    args.push(mode.to_owned());
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported weight quantization '{other}'. Expected 'none', 'int8', 'int4', or 'int4_hadamard'."
+                    ));
+                }
+            }
+        }
+
+        if config.keep_original_weights == Some(false) {
+            args.push("--drop-original-weights".to_owned());
+        }
+
+        if let Some(mode) = config.kv_quant.as_deref().map(str::trim) {
+            match mode {
+                "" | "none" => {}
+                "int8" | "fp8" | "int4_asymmetric" => {
+                    args.push("--kv-quant".to_owned());
+                    args.push(mode.to_owned());
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported KV cache quantization '{other}'. Expected 'none', 'int8', 'fp8', or 'int4_asymmetric'."
+                    ));
+                }
+            }
+        }
+
+        if let Some(budget) = config.ssd_stream_budget_mb {
+            if budget > 0 {
+                args.push("--ssd-stream-budget-mb".to_owned());
+                args.push(budget.to_string());
+            }
+        }
+
+        if let Some(tokens) = config.chunked_prefill_tokens {
+            if tokens > 0 {
+                args.push("--chunked-prefill-tokens".to_owned());
+                args.push(tokens.to_string());
+            }
+        }
+
+        if let Some(mode) = config.speculative.as_deref().map(str::trim) {
+            match mode {
+                "" | "none" => {}
+                "ngram" => {
+                    args.push("--speculative".to_owned());
+                    args.push(mode.to_owned());
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported speculative decoding mode '{other}'. Expected 'none' or 'ngram'."
+                    ));
+                }
+            }
+        }
+
         if let Some(verbosity) = config.verbosity.as_deref().map(str::trim) {
             match verbosity {
                 "" | "normal" => {}
@@ -477,7 +612,14 @@ impl ServeManager {
                             diagnostics: None,
                         };
                     }
-                    Ok(None) => Some((daemon.model.clone(), daemon.port)),
+                    Ok(None) => {
+                        let runtime_quant = daemon
+                            .stderr_buf
+                            .as_ref()
+                            .and_then(|buf| buf.lock().ok())
+                            .and_then(|s| parse_runtime_quant_from_log(&s));
+                        Some((daemon.model.clone(), daemon.port, runtime_quant))
+                    }
                     Err(err) => {
                         return ServeStatus::Failed {
                             reason: "Unable to inspect the owned daemon process.".into(),
@@ -490,16 +632,17 @@ impl ServeManager {
             }
         };
 
-        let probe_port = owned_info.as_ref().map_or(port, |(_, p)| *p);
+        let probe_port = owned_info.as_ref().map_or(port, |(_, p, _)| *p);
         let base_url = Self::base_url(probe_port);
 
         match probe_models(&base_url).await {
             Ok(models) => {
-                if let Some((model, owned_port)) = owned_info {
+                if let Some((model, owned_port, runtime_quant)) = owned_info {
                     ServeStatus::RunningOwned {
                         model,
                         base_url: Self::base_url(owned_port),
                         port: owned_port,
+                        runtime_quant,
                     }
                 } else {
                     ServeStatus::RunningExternal {
@@ -534,11 +677,17 @@ impl ServeManager {
         }
     }
 
-    fn register_owned_child(
+    #[cfg(test)]
+    fn register_owned_child(&self, child: Child, model: String, port: u16) -> Result<(), String> {
+        self.register_owned_child_with_logs(child, model, port, None)
+    }
+
+    fn register_owned_child_with_logs(
         &self,
         mut child: Child,
         model: String,
         port: u16,
+        stderr_buf: Option<Arc<Mutex<String>>>,
     ) -> Result<(), String> {
         let previous = {
             let mut guard = self.state.lock().expect("serve manager lock");
@@ -547,7 +696,12 @@ impl ServeManager {
                 terminate_gracefully(&mut child, GRACEFUL_STOP_TIMEOUT);
                 return Err("Studio is shutting down.".into());
             }
-            guard.owned.replace(OwnedDaemon { child, model, port })
+            guard.owned.replace(OwnedDaemon {
+                child,
+                model,
+                port,
+                stderr_buf,
+            })
         };
         if let Some(mut prev) = previous {
             terminate_gracefully(&mut prev.child, GRACEFUL_STOP_TIMEOUT);
@@ -656,7 +810,12 @@ impl ServeManager {
             });
         }
 
-        if let Err(reason) = self.register_owned_child(child, config.model.clone(), config.port) {
+        if let Err(reason) = self.register_owned_child_with_logs(
+            child,
+            config.model.clone(),
+            config.port,
+            Some(Arc::clone(&stderr_buf)),
+        ) {
             return ServeStatus::Failed {
                 reason,
                 diagnostics: None,
@@ -705,10 +864,15 @@ impl ServeManager {
             }
 
             if probe_models(&base_url).await.is_ok() {
+                let runtime_quant = stderr_buf
+                    .lock()
+                    .ok()
+                    .and_then(|s| parse_runtime_quant_from_log(&s));
                 return ServeStatus::RunningOwned {
                     model: config.model,
                     base_url,
                     port: config.port,
+                    runtime_quant,
                 };
             }
 
@@ -1098,6 +1262,7 @@ mod tests {
             model: "Z-Image-Turbo".into(),
             base_url: "http://127.0.0.1:8765/v1".into(),
             port: 8765,
+            runtime_quant: None,
         };
         let v = serde_json::to_value(&owned).expect("serialize RunningOwned");
         assert_eq!(v["state"], "running_owned");
@@ -1341,5 +1506,84 @@ mod tests {
             !alive,
             "owned serve child (PID {pid}) outlived stop_owned_sync"
         );
+    }
+
+    #[test]
+    fn builds_081_quantization_and_optimization_flags() {
+        let cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("int4_hadamard".into()),
+            keep_original_weights: Some(false),
+            kv_quant: Some("int4_asymmetric".into()),
+            ssd_stream_budget_mb: Some(1024),
+            chunked_prefill_tokens: Some(512),
+            speculative: Some("ngram".into()),
+            ..Default::default()
+        };
+        let args = ServeManager::build_args(&cfg).expect("valid 0.8.1 flags");
+        assert!(args.windows(2).any(|w| w == ["--quantize-weights", "int4_hadamard"]));
+        assert!(args.contains(&"--drop-original-weights".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--kv-quant", "int4_asymmetric"]));
+        assert!(args.windows(2).any(|w| w == ["--ssd-stream-budget-mb", "1024"]));
+        assert!(args.windows(2).any(|w| w == ["--chunked-prefill-tokens", "512"]));
+        assert!(args.windows(2).any(|w| w == ["--speculative", "ngram"]));
+
+        // Default "none" / keep_original_weights=true / 0 budgets omit flags.
+        let default_cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("none".into()),
+            keep_original_weights: Some(true),
+            kv_quant: Some("none".into()),
+            ssd_stream_budget_mb: Some(0),
+            chunked_prefill_tokens: Some(0),
+            speculative: Some("none".into()),
+            ..Default::default()
+        };
+        let default_args = ServeManager::build_args(&default_cfg).expect("default 0.8.1 flags");
+        for omitted in [
+            "--quantize-weights",
+            "--drop-original-weights",
+            "--kv-quant",
+            "--ssd-stream-budget-mb",
+            "--chunked-prefill-tokens",
+            "--speculative",
+        ] {
+            assert!(!default_args.contains(&omitted.to_owned()), "should omit {omitted}");
+        }
+
+        // Invalid modes fail closed.
+        assert!(ServeManager::build_args(&ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            weight_quant: Some("int2".into()),
+            ..Default::default()
+        }).is_err());
+        assert!(ServeManager::build_args(&ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            kv_quant: Some("fp4".into()),
+            ..Default::default()
+        }).is_err());
+        assert!(ServeManager::build_args(&ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            speculative: Some("eagle3".into()),
+            ..Default::default()
+        }).is_err());
+    }
+
+    #[test]
+    fn parses_runtime_quant_summary_from_daemon_logs() {
+        let log = "\
+INFO neurobrix: loading model...\n\
+INFO neurobrix: [RuntimeQuant] active: mode=int4_hadamard quantized_tensors=196 cache_hits=0 saved_mb=5420.5 quant_time_s=3.412 load_s=4.100\n\
+INFO neurobrix: ready\n";
+        let summary = parse_runtime_quant_from_log(log).expect("parsed RuntimeQuant");
+        assert_eq!(summary.mode, "int4_hadamard");
+        assert_eq!(summary.quantized_tensors, Some(196));
+        assert_eq!(summary.cache_hits, Some(0));
+        assert!((summary.saved_mb - 5420.5).abs() < 1e-6);
+        assert!((summary.quant_time_s - 3.412).abs() < 1e-6);
+        assert_eq!(summary.load_s, Some(4.1));
+        assert!(parse_runtime_quant_from_log("INFO neurobrix: no quant log\n").is_none());
     }
 }

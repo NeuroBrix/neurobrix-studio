@@ -1,6 +1,6 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
 import { adoptCompaction, chatPayload } from "#lib/services/chat-history.js";
-import { getEngineAvailability } from "#lib/services/engine-discovery.js";
+import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
   type AuthStatus,
   type CatalogModel,
@@ -55,6 +55,11 @@ import {
   upgradeEngine,
   writeProjectInstructions,
 } from "#lib/services/studio.js";
+import {
+  checkTorchPreflight,
+  parseTorchMismatchFromDiagnostics,
+  type TorchPreflightIssue,
+} from "#lib/services/torch-preflight.js";
 import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.js";
 
 /** The start-up engine install/update, as the notice shows it. */
@@ -115,6 +120,7 @@ export interface ModelLoadLine {
 export class StudioState {
   initialized = $state(false);
   settings = $state<StudioSettings>({ ...DEFAULT_SETTINGS });
+  engineAvailability = $state.raw<EngineAvailability>({ state: "absent" });
 
   // Enterprise Hub Authentication (RFC 8252 PKCE)
   authStatus = $state.raw<AuthStatus>({ state: "signed_out" });
@@ -137,6 +143,7 @@ export class StudioState {
   serveStatus = $state.raw<ServeStatus>({ state: "stopped", port: DEFAULT_SETTINGS.servePort });
   serveStarting = $state(false);
   serveStopping = $state(false);
+  torchPreflightIssue = $state.raw<TorchPreflightIssue | null>(null);
   activeServeConfig = $state<{
     backend: StudioSettings["backend"];
     hardwareProfile: string;
@@ -377,6 +384,12 @@ export class StudioState {
     if (this.serveStatus.state === "running_owned" && this.serveStatus.model === model.slug) {
       return;
     }
+    const preflightIssue = checkTorchPreflight(this.settings.backend, this.engineAvailability);
+    if (preflightIssue) {
+      this.torchPreflightIssue = preflightIssue;
+      return;
+    }
+    this.torchPreflightIssue = null;
     this.serveStarting = true;
     this.inferenceError = null;
     let run!: Promise<void>;
@@ -408,12 +421,28 @@ export class StudioState {
           acceptSlow: this.settings.acceptSlowDefault,
           disableUpdateCheck: this.settings.disableUpdateCheck,
           extraArgs,
+          weightQuant: this.settings.weightQuant,
+          keepOriginalWeights: this.settings.keepOriginalWeights,
+          kvQuant: this.settings.kvQuant,
+          ssdStreamBudgetMb: this.settings.ssdStreamBudgetMb,
+          chunkedPrefillTokens: this.settings.chunkedPrefillTokens,
+          speculative: this.settings.speculative,
         });
         if (seq === this.serveStatusSeq) {
           this.serveStatus = nextStatus;
           this.activeServeConfig = nextStatus.state === "running_owned" ? requestedConfig : null;
           if (nextStatus.state === "running_owned" || nextStatus.state === "running_external") {
             this.clearStaleMaintenanceFailure();
+            this.torchPreflightIssue = null;
+          } else if (nextStatus.state === "failed") {
+            const tritonAvailable =
+              this.engineAvailability.state === "compatible"
+                ? Boolean(this.engineAvailability.branches?.triton)
+                : true;
+            this.torchPreflightIssue = parseTorchMismatchFromDiagnostics(
+              nextStatus.diagnostics,
+              tritonAvailable,
+            );
           }
         }
       } finally {
@@ -425,6 +454,19 @@ export class StudioState {
     })();
     this.servePromise = run;
     await run;
+  }
+
+  dismissTorchPreflight(): void {
+    this.torchPreflightIssue = null;
+  }
+
+  async switchToTritonAndServe(model?: CatalogModel | null): Promise<void> {
+    this.torchPreflightIssue = null;
+    await this.updateSettings({ ...this.settings, backend: "triton" });
+    const target = model ?? this.selectedModel;
+    if (target) {
+      await this.ensureServing(target);
+    }
   }
 
   async stopDaemon(): Promise<void> {
@@ -1072,6 +1114,7 @@ export class StudioState {
   async maintainEngine(): Promise<void> {
     if (!this.settings.autoCheckUpdates || this.upgrading) return;
     const availability = await getEngineAvailability();
+    this.engineAvailability = availability;
     const version = installedEngineVersion(availability);
     let updateAvailable = false;
     if (version !== null) {

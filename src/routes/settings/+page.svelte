@@ -613,6 +613,105 @@
         <span>{i18n.t.settings.acceptSlowDefaultLabel}</span>
       </label>
     </div>
+
+    <div class="space-y-3 border-t pt-4">
+      <h4 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {i18n.t.settings.quantizationSection}
+      </h4>
+
+      <div class="grid gap-4 md:grid-cols-2">
+        <label class="space-y-1 text-sm">
+          <span class="font-medium">{i18n.t.settings.weightQuantLabel}</span>
+          <select
+            bind:value={draft.weightQuant}
+            data-testid="setting-weight-quant"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            <option value="none">{i18n.t.settings.weightQuantNone}</option>
+            <option value="int8">{i18n.t.settings.weightQuantInt8}</option>
+            <option value="int4">{i18n.t.settings.weightQuantInt4}</option>
+            <option value="int4_hadamard">{i18n.t.settings.weightQuantInt4Hadamard}</option>
+          </select>
+        </label>
+
+        <label class="space-y-1 text-sm">
+          <span class="font-medium">{i18n.t.settings.kvQuantLabel}</span>
+          <select
+            bind:value={draft.kvQuant}
+            data-testid="setting-kv-quant"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            <option value="none">{i18n.t.settings.kvQuantNone}</option>
+            <option value="int8">{i18n.t.settings.kvQuantInt8}</option>
+            <option value="fp8">{i18n.t.settings.kvQuantFp8}</option>
+            <option value="int4_asymmetric">{i18n.t.settings.kvQuantInt4Asymmetric}</option>
+          </select>
+        </label>
+
+        <label class="space-y-1 text-sm">
+          <span class="font-medium">{i18n.t.settings.speculativeLabel}</span>
+          <select
+            bind:value={draft.speculative}
+            data-testid="setting-speculative"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            <option value="none">{i18n.t.settings.speculativeNone}</option>
+            <option value="ngram">{i18n.t.settings.speculativeNgram}</option>
+          </select>
+        </label>
+
+        <label class="space-y-1 text-sm">
+          <span class="font-medium">{i18n.t.settings.ssdStreamBudgetLabel}</span>
+          <input
+            type="number"
+            min="0"
+            step="64"
+            value={draft.ssdStreamBudgetMb ?? ""}
+            oninput={(e) => {
+              draft = {
+                ...draft,
+                ssdStreamBudgetMb: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+              };
+            }}
+            placeholder={i18n.t.settings.ssdStreamBudgetPlaceholder}
+            data-testid="setting-ssd-stream-budget"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+        </label>
+
+        <label class="space-y-1 text-sm">
+          <span class="font-medium">{i18n.t.settings.chunkedPrefillLabel}</span>
+          <input
+            type="number"
+            min="0"
+            step="64"
+            value={draft.chunkedPrefillTokens ?? ""}
+            oninput={(e) => {
+              draft = {
+                ...draft,
+                chunkedPrefillTokens: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+              };
+            }}
+            placeholder={i18n.t.settings.chunkedPrefillPlaceholder}
+            data-testid="setting-chunked-prefill"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+        </label>
+      </div>
+
+      <label class="flex cursor-pointer items-start gap-2.5 text-xs">
+        <input
+          type="checkbox"
+          bind:checked={draft.keepOriginalWeights}
+          data-testid="setting-keep-original-weights"
+          class="mt-0.5 size-4 accent-primary"
+        >
+        <span>
+          <span class="font-medium">{i18n.t.settings.keepOriginalWeightsLabel}</span>
+          <span class="block text-muted-foreground">{i18n.t.settings.keepOriginalWeightsHelp}</span>
+        </span>
+      </label>
+    </div>
   </div>
 
   <!-- 3. Text Generation & Sampling Defaults -->
