@@ -98,28 +98,11 @@ pub struct StudioSettings {
     /// Diagnostics verbosity: "normal", "verbose" (-v), or "debug" (-vv)
     #[serde(default = "default_verbosity")]
     pub verbosity: String,
-    /// Engine 0.8 serving & runtime tuning defaults
-    #[serde(default)]
-    pub gpu_memory_utilization: Option<f32>,
-    #[serde(default)]
-    pub dtype: String,
-    #[serde(default)]
-    pub kv_cache_dtype: String,
-    #[serde(default)]
-    pub batch_size: Option<u32>,
+    /// Engine 0.8 serving & runtime flags
     #[serde(default)]
     pub certified_only: bool,
     #[serde(default)]
     pub accept_slow_default: bool,
-    /// Multimodal / video / audio / image defaults
-    #[serde(default)]
-    pub num_frames: Option<u32>,
-    #[serde(default)]
-    pub fps: Option<u32>,
-    #[serde(default)]
-    pub no_resolution_binning: bool,
-    #[serde(default)]
-    pub speaker: String,
     /// Suppress engine daily update check (`NEUROBRIX_NO_UPDATE_CHECK=1`)
     #[serde(default)]
     pub disable_update_check: bool,
@@ -158,16 +141,8 @@ impl Default for StudioSettings {
             image_size: "1024x1024".into(),
             image_guidance_scale: None,
             verbosity: default_verbosity(),
-            gpu_memory_utilization: None,
-            dtype: String::new(),
-            kv_cache_dtype: String::new(),
-            batch_size: None,
             certified_only: false,
             accept_slow_default: false,
-            num_frames: None,
-            fps: None,
-            no_resolution_binning: false,
-            speaker: String::new(),
             disable_update_check: false,
             auto_check_updates: true,
             extra_serve_flags: String::new(),

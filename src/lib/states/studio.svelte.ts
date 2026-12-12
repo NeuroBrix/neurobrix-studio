@@ -392,10 +392,6 @@ export class StudioState {
           timeout: this.settings.serveTimeout,
           apiKeyFile: this.settings.apiKeyFile || undefined,
           verbosity: this.settings.verbosity,
-          gpuMemoryUtilization: this.settings.gpuMemoryUtilization,
-          dtype: this.settings.dtype || undefined,
-          kvCacheDtype: this.settings.kvCacheDtype || undefined,
-          batchSize: this.settings.batchSize,
           certifiedOnly: this.settings.certifiedOnly,
           acceptSlow: this.settings.acceptSlowDefault,
           disableUpdateCheck: this.settings.disableUpdateCheck,
@@ -767,18 +763,6 @@ export class StudioState {
 
   /** Explicit Stop button: stop the owned serving daemon and release VRAM/RAM. */
   async stopModel(): Promise<void> {
-    await this.unloadModel();
-  }
-
-  /** The Load button: load the selected model (a loaded other model is unloaded first). */
-  async loadSelectedModel(): Promise<void> {
-    const model = this.selectedModel;
-    if (!model?.installed) return;
-    await this.loadModel(model);
-  }
-
-  /** The Unload button: stop the model Studio serves. */
-  async unloadModel(): Promise<void> {
     this.modelLoadLine = null;
     await this.stopDaemon();
   }

@@ -161,7 +161,7 @@ fn load_cached_avatar(app_data_dir: &Path) -> Option<String> {
 }
 
 async fn fetch_and_cache_avatar(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     app_data_dir: &Path,
     hub_base_url: &str,
     user: &mut HubUser,
@@ -181,7 +181,13 @@ async fn fetch_and_cache_avatar(
     }
 
     let fetched = async {
-        let resp = client.get(&resolved).send().await.ok()?;
+        let avatar_client = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?;
+        let mut resp = avatar_client.get(&resolved).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -190,8 +196,14 @@ async fn fetch_and_cache_avatar(
                 return None;
             }
         }
-        let bytes = resp.bytes().await.ok()?;
-        if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_AVATAR_BYTES {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
             return None;
         }
         let (mime, ext) = detect_image_mime(&bytes)?;

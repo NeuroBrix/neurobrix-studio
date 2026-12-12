@@ -144,7 +144,7 @@
         {:else if model.state === "ready"}
           {studio.serveStatus.state === "running_external"
             ? `${i18n.t.workspace.engineExternal} :${studio.serveStatus.port}`
-            : `${i18n.t.workspace.running}${studio.settings.backend && studio.settings.backend !== "auto" ? ` · ${studio.settings.backend}` : ""}`}
+            : `${i18n.t.workspace.running} · ${studio.settings.backend === "auto" ? "triton" : studio.settings.backend}${studio.settings.hardwareProfile ? ` · ${studio.settings.hardwareProfile}` : ""}`}
         {:else if model.state === "error"}
           {i18n.t.workspace.modelError}: {model.reason}
         {:else}
@@ -459,7 +459,7 @@
         {i18n.t.workspace.loadingLine} {line.model}… {loadSeconds} s
       {:else if line.phase === "ready"}
         {line.model}
-        — {i18n.t.workspace.modelReady}
+        — {i18n.t.workspace.running}
       {:else}
         {`${line.model} — ${i18n.t.workspace.modelError}${line.reason ? `: ${line.reason}` : ""}`}
       {/if}

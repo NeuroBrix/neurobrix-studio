@@ -70,16 +70,8 @@ export interface StudioSettings {
   imageSize: string;
   imageGuidanceScale: number | null;
   verbosity: EngineVerbosity;
-  gpuMemoryUtilization: number | null;
-  dtype: string;
-  kvCacheDtype: string;
-  batchSize: number | null;
   certifiedOnly: boolean;
   acceptSlowDefault: boolean;
-  numFrames: number | null;
-  fps: number | null;
-  noResolutionBinning: boolean;
-  speaker: string;
   disableUpdateCheck: boolean;
   autoCheckUpdates: boolean;
   extraServeFlags: string;
@@ -112,16 +104,8 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   imageSize: "1024x1024",
   imageGuidanceScale: null,
   verbosity: "normal",
-  gpuMemoryUtilization: null,
-  dtype: "",
-  kvCacheDtype: "",
-  batchSize: null,
   certifiedOnly: false,
   acceptSlowDefault: false,
-  numFrames: null,
-  fps: null,
-  noResolutionBinning: false,
-  speaker: "",
   disableUpdateCheck: false,
   autoCheckUpdates: true,
   extraServeFlags: "",
@@ -500,10 +484,6 @@ export async function startServe(config: {
   timeout?: number | null;
   apiKeyFile?: string;
   verbosity?: EngineVerbosity;
-  gpuMemoryUtilization?: number | null;
-  dtype?: string;
-  kvCacheDtype?: string;
-  batchSize?: number | null;
   certifiedOnly?: boolean;
   acceptSlow?: boolean;
   disableUpdateCheck?: boolean;

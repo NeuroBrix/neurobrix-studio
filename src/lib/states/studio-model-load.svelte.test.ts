@@ -83,10 +83,10 @@ describe("Loading and unloading a model", () => {
     expect(studio.modelState).toEqual({ state: "unloaded" });
   });
 
-  test("Load loads the selected model and the state reads Ready", async () => {
+  test("Start starts the selected model and the state reads Ready", async () => {
     const calls = nativeServe();
     studio.selectModel(TINY);
-    await studio.loadSelectedModel();
+    await studio.startModel();
     expect(started(calls)).toEqual([TINY.slug]);
     expect(studio.modelState).toEqual({ state: "ready" });
   });
@@ -123,8 +123,8 @@ describe("Loading and unloading a model", () => {
   test("Unload stops the loaded model", async () => {
     const calls = nativeServe();
     studio.selectModel(TINY);
-    await studio.loadSelectedModel();
-    await studio.unloadModel();
+    await studio.startModel();
+    await studio.stopModel();
     expect(calls.some(([c]) => c === "serve_stop")).toBe(true);
     expect(studio.modelState).toEqual({ state: "unloaded" });
   });
@@ -178,7 +178,7 @@ describe("Loading and unloading a model", () => {
   test("a load that fails shows the reason as the model state", async () => {
     nativeServe({ startFails: "Not enough memory for this plan." });
     studio.selectModel(TINY);
-    await studio.loadSelectedModel();
+    await studio.startModel();
     expect(studio.modelState).toEqual({
       state: "error",
       reason: "Not enough memory for this plan.",
