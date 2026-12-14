@@ -233,7 +233,7 @@ pub fn validate_slug(slug: &str) -> Result<&str, String> {
     Ok(slug)
 }
 
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
     if trimmed.eq_ignore_ascii_case("localhost") {
         return true;
@@ -380,7 +380,7 @@ pub enum HttpPlanAttempt {
     },
 }
 
-fn read_api_key(path: &str) -> Option<String> {
+pub(crate) fn read_api_key(path: &str) -> Option<String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return None;

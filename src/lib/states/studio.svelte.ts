@@ -1,6 +1,7 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
 import { adoptCompaction, chatPayload } from "#lib/services/chat-history.js";
 import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
+import { generateSpeech } from "#lib/services/speech.js";
 import {
   type AuthStatus,
   type CatalogModel,
@@ -61,6 +62,7 @@ import {
   type TorchPreflightIssue,
 } from "#lib/services/torch-preflight.js";
 import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.js";
+import { VoiceSelection } from "./voices.svelte.js";
 
 /** The start-up engine install/update, as the notice shows it. */
 export type EngineMaintenanceNotice =
@@ -80,12 +82,17 @@ export interface PendingSlowPlanConsent {
   retry: () => Promise<void>;
 }
 
-const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
+const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["STT", "VIDEO", "UPSCALER"]);
 const MAX_DOWNLOAD_LOGS = 80;
 const MAX_NIBUX_LOGS = 500;
 
 export function isWorkspaceSupportedCategory(category: string): boolean {
   return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
+}
+
+/** A text-to-speech model: its prompt is spoken with a voice the model lists. */
+export function isSpeechCategory(category: string): boolean {
+  return category.trim().toUpperCase() === "TTS";
 }
 
 function makeId(prefix: string): string {
@@ -154,6 +161,8 @@ export class StudioState {
   private projectMemorySeq = 0;
 
   selectedModel = $state.raw<CatalogModel | null>(null);
+  /** The served speech model's voices and the person's choice (TTS models only). */
+  readonly voices = new VoiceSelection();
   workspaceMode = $state<"chat" | "code">("chat");
 
   /** The one line the conversation shows while a send loads (or switches to) its model. */
@@ -973,6 +982,16 @@ export class StudioState {
         return;
       }
 
+      const speech = isSpeechCategory(capturedModel.category);
+      if (speech) {
+        // The voices are read before the first send of a model loaded by that send.
+        await this.voices.load(this.activeBaseUrl, capturedModel.slug);
+        if (this.voices.choiceRequired) {
+          this.inferenceError = i18n.t.workspace.voiceChoiceRequired;
+          return;
+        }
+      }
+
       const userMsg: StoredMessage = {
         id: makeId("msg"),
         role: "user",
@@ -989,6 +1008,25 @@ export class StudioState {
           size: this.settings.imageSize,
           steps: this.settings.imageSteps,
           guidanceScale: this.settings.imageGuidanceScale,
+          seed: this.settings.seed,
+          acceptSlow: options?.acceptSlow,
+        });
+        const assistantMsg: StoredMessage = {
+          id: makeId("msg"),
+          role: "assistant",
+          content: trimmed,
+          mediaDataUrl: media.dataUrl,
+          mediaPath: media.savedPath,
+          mediaMime: media.mimeType,
+          createdAt: Date.now(),
+        };
+        this.messages = [...this.messages, assistantMsg];
+      } else if (speech) {
+        const media = await generateSpeech({
+          baseUrl: this.activeBaseUrl,
+          model: capturedModel.slug,
+          input: trimmed,
+          voice: this.voices.selected,
           seed: this.settings.seed,
           acceptSlow: options?.acceptSlow,
         });

@@ -60,6 +60,14 @@ export interface Messages {
     promptLabel: string;
     promptPlaceholderChat: string;
     promptPlaceholderImage: string;
+    voiceLabel: string;
+    voiceChoose: string;
+    voiceChoiceRequired: string;
+    voicesLoading: string;
+    voicesError: string;
+    voicesRetry: string;
+    voiceDefault: string;
+    speechPlayerLabel: string;
     promptPlaceholderVideo: string;
     promptPlaceholderAudio: string;
     promptPlaceholderUpscale: string;

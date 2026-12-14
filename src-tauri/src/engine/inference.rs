@@ -33,7 +33,7 @@ pub fn image_request_timeout(accept_slow: bool) -> Option<Duration> {
     }
 }
 
-fn build_image_client(accept_slow: bool) -> Result<reqwest::Client, reqwest::Error> {
+pub(crate) fn build_image_client(accept_slow: bool) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
     if let Some(timeout) = image_request_timeout(accept_slow) {
         builder = builder.timeout(timeout);
@@ -341,13 +341,29 @@ impl InferenceManager {
         req: ImageGenRequest,
         output_dir: &Path,
     ) -> Result<GeneratedMedia, String> {
+        let rx = self.arm_cancel();
+        generate_image_with_cancel(req, output_dir, Some(rx)).await
+    }
+
+    /// Call `/v1/audio/speech` with explicit cancellation via [`Self::cancel`]
+    /// and persist the resulting WAV into `output_dir`.
+    pub async fn generate_speech(
+        &self,
+        req: super::speech::SpeechGenRequest,
+        api_key: Option<&str>,
+        output_dir: &Path,
+    ) -> Result<GeneratedMedia, String> {
+        let rx = self.arm_cancel();
+        super::speech::generate_speech_with_cancel(req, api_key, output_dir, Some(rx)).await
+    }
+
+    /// Cancel any running operation and arm the cancellation of the next one.
+    fn arm_cancel(&self) -> oneshot::Receiver<()> {
         let _ = self.cancel();
         let (tx, rx) = oneshot::channel::<()>();
-        {
-            let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
-            *guard = Some(tx);
-        }
-        generate_image_with_cancel(req, output_dir, Some(rx)).await
+        let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
+        *guard = Some(tx);
+        rx
     }
 }
 
