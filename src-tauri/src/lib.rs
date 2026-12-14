@@ -2,6 +2,7 @@ mod app_info;
 mod architecture;
 mod auth;
 mod engine;
+mod media_output;
 mod storage;
 
 use auth::{AuthManager, AuthStatus};
@@ -15,6 +16,7 @@ use engine::inference::{
 use engine::installer::InstallOutcome;
 use engine::nibux::{NibuxAvailability, NibuxManager, NibuxRunRequest, NibuxStreamEvent};
 use engine::serve::{ServeManager, ServeStartConfig, ServeStatus};
+use engine::speech::{SpeechGenRequest, VoicesOutcome};
 use engine::EngineAvailability;
 use std::sync::Arc;
 use storage::{
@@ -404,12 +406,33 @@ async fn inference_generate_image(
     app: AppHandle,
     manager: State<'_, InferenceManager>,
 ) -> Result<GeneratedMedia, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Could not resolve app data dir: {e}"))?
-        .join("outputs");
+    let dir = media_output::output_folder(&app)?;
     manager.generate_image(request, &dir).await
+}
+
+/// The bearer key from the configured `--api-key-file`, when one is set and readable.
+fn configured_api_key(app: &AppHandle) -> Option<String> {
+    let dir = app.path().app_data_dir().ok()?;
+    engine::plan::read_api_key(&storage::load_settings(&dir).api_key_file)
+}
+
+/// The served model's voices (`GET /v1/audio/voices`, loopback only).
+#[tauri::command]
+async fn inference_list_voices(base_url: String, app: AppHandle) -> Result<VoicesOutcome, String> {
+    engine::speech::fetch_voices(&base_url, configured_api_key(&app).as_deref()).await
+}
+
+#[tauri::command]
+async fn inference_generate_speech(
+    request: SpeechGenRequest,
+    app: AppHandle,
+    manager: State<'_, InferenceManager>,
+) -> Result<GeneratedMedia, String> {
+    let dir = media_output::output_folder(&app)?;
+    let api_key = configured_api_key(&app);
+    manager
+        .generate_speech(request, api_key.as_deref(), &dir)
+        .await
 }
 
 #[tauri::command]
@@ -693,6 +716,7 @@ pub fn run() {
         .manage(InferenceManager::new())
         .manage(Arc::new(ImportManager::new()))
         .manage(Arc::new(NibuxManager::new()))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // The Studio-named instance lives under the application cache
@@ -730,6 +754,9 @@ pub fn run() {
             inference_chat_stream,
             inference_cancel,
             inference_generate_image,
+            inference_list_voices,
+            inference_generate_speech,
+            media_output::output_folder_check,
             settings_load,
             settings_save,
             history_list,

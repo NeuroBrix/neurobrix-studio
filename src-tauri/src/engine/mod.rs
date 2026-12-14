@@ -18,6 +18,7 @@ pub mod plan;
 pub mod process;
 pub mod quant_cache;
 pub mod serve;
+pub mod speech;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod testing;

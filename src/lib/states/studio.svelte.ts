@@ -1,6 +1,7 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
 import { adoptCompaction, chatPayload } from "#lib/services/chat-history.js";
 import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
+import { generateSpeech } from "#lib/services/speech.js";
 import {
   type AuthStatus,
   type CatalogModel,
@@ -61,6 +62,7 @@ import {
   type TorchPreflightIssue,
 } from "#lib/services/torch-preflight.js";
 import { decideMaintenance, installedEngineVersion } from "./engine-maintenance.js";
+import { VoiceSelection } from "./voices.svelte.js";
 
 /** The start-up engine install/update, as the notice shows it. */
 export type EngineMaintenanceNotice =
@@ -80,12 +82,17 @@ export interface PendingSlowPlanConsent {
   retry: () => Promise<void>;
 }
 
-const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
+const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["STT", "VIDEO", "UPSCALER"]);
 const MAX_DOWNLOAD_LOGS = 80;
 const MAX_NIBUX_LOGS = 500;
 
 export function isWorkspaceSupportedCategory(category: string): boolean {
   return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
+}
+
+/** A text-to-speech model: its prompt is spoken with a voice the model lists. */
+export function isSpeechCategory(category: string): boolean {
+  return category.trim().toUpperCase() === "TTS";
 }
 
 function makeId(prefix: string): string {
@@ -154,7 +161,19 @@ export class StudioState {
   private projectMemorySeq = 0;
 
   selectedModel = $state.raw<CatalogModel | null>(null);
+  /** The served speech model's voices and the person's choice (TTS models only). */
+  readonly voices = new VoiceSelection();
   workspaceMode = $state<"chat" | "code">("chat");
+
+  /** Send waits for a voice choice: a speech model in chat mode with several voices, none chosen. */
+  get voiceChoiceBlocksSend(): boolean {
+    return (
+      this.workspaceMode === "chat" &&
+      this.selectedModel !== null &&
+      isSpeechCategory(this.selectedModel.category) &&
+      this.voices.choiceRequired
+    );
+  }
 
   /** The one line the conversation shows while a send loads (or switches to) its model. */
   modelLoadLine = $state.raw<ModelLoadLine | null>(null);
@@ -188,6 +207,8 @@ export class StudioState {
   messages = $state<StoredMessage[]>([]);
   generating = $state(false);
   inferenceError = $state<string | null>(null);
+  /** The current send's identity: Stop or a newer send changes it, and an older send stands down. */
+  private sendSeq = 0;
 
   // History & Projects
   history = $state.raw<ConversationSummary[]>([]);
@@ -790,9 +811,12 @@ export class StudioState {
     family: string;
     mode: "chat" | "code";
     projectId: string | null;
+    /** The conversation's own turns when a send owns them (it may no longer be the visible one). */
+    messages?: StoredMessage[];
   }): Promise<void> {
-    if (this.messages.length === 0) return;
-    const firstUser = this.messages.find((m) => m.role === "user");
+    const messages = context?.messages ?? this.messages;
+    if (messages.length === 0) return;
+    const firstUser = messages.find((m) => m.role === "user");
     const title = (firstUser?.content ?? "Session").slice(0, 64);
     const record: ConversationRecord = {
       id: context?.conversationId ?? this.activeConversationId,
@@ -802,7 +826,7 @@ export class StudioState {
       mode: context?.mode ?? this.workspaceMode,
       projectId: (context ? context.projectId : this.activeProjectId) ?? undefined,
       updatedAt: Date.now(),
-      messages: $state.snapshot(this.messages),
+      messages: $state.snapshot(messages),
     };
     await saveHistoryItem(record);
     await this.refreshHistory();
@@ -925,24 +949,31 @@ export class StudioState {
     await pending.retry();
   }
 
-  async sendPrompt(prompt: string, options?: { acceptSlow?: boolean }): Promise<void> {
+  /**
+   * Send the prompt. Resolves to the text when the send gives it back unsent (a voice must be
+   * chosen, or the model's voices could not be read), otherwise to `null`.
+   */
+  async sendPrompt(prompt: string, options?: { acceptSlow?: boolean }): Promise<string | null> {
     const trimmed = prompt.trim();
-    if (!trimmed || this.generating || this.nibuxRunning) return;
+    if (!trimmed || this.generating || this.nibuxRunning) return null;
     if (!this.selectedModel) {
       this.inferenceError = i18n.t.workspace.noModelSelected;
-      return;
+      return null;
     }
     if (!isWorkspaceSupportedCategory(this.selectedModel.category)) {
       this.inferenceError = `Model family "${this.selectedModel.category}" is not yet supported in the workspace.`;
-      return;
+      return null;
     }
     if (!this.selectedModel.installed) {
       this.openDownloadModal(this.selectedModel);
-      return;
+      return null;
     }
     // One send, one stream: from here a second send is refused, through the model's load too.
     this.inferenceError = null;
     this.generating = true;
+    const sendId = ++this.sendSeq;
+    // The voice chosen when Send is pressed is the one spoken, whatever is picked meanwhile.
+    const voiceAtSend = this.voices.model === this.selectedModel.slug ? this.voices.selected : null;
     if (!this.isModelCurrentlyServing(this.selectedModel)) {
       this.sendLoading = true;
       const ready = await this.loadInline(this.selectedModel).finally(() => {
@@ -950,14 +981,14 @@ export class StudioState {
       });
       if (!ready) {
         this.generating = false;
-        return;
+        return null;
       }
     }
 
     if (this.workspaceMode === "code") {
       this.generating = false;
       await this.launchNibux(trimmed);
-      return;
+      return null;
     }
 
     const capturedModel = this.selectedModel;
@@ -970,7 +1001,37 @@ export class StudioState {
     try {
       const ready = await this.ensureModelReady(capturedModel);
       if (!ready) {
-        return;
+        return null;
+      }
+
+      const speech = isSpeechCategory(capturedModel.category);
+      let voice: string | null = null;
+      if (speech) {
+        // The voices are read before the first send of a model loaded by that send.
+        await this.voices.load(this.activeBaseUrl, capturedModel.slug);
+        // Stopped (or replaced by a newer send) during the read: nothing is sent.
+        if (sendId !== this.sendSeq) return null;
+        const voices = this.voices;
+        // Only a successful read of this model's voices lets the send go on: `null` (no voice
+        // list) is a valid answer, a failed or stale read is not.
+        if (
+          voices.error !== null ||
+          voices.model !== capturedModel.slug ||
+          voices.list === undefined
+        ) {
+          this.inferenceError =
+            voices.error !== null && voices.model === capturedModel.slug
+              ? `${i18n.t.workspace.voicesError}: ${voices.error}`
+              : i18n.t.workspace.voicesError;
+          return trimmed;
+        }
+        if (voices.choiceRequired) {
+          this.inferenceError = i18n.t.workspace.voiceChoiceRequired;
+          return trimmed;
+        }
+        const keptAtSend =
+          voiceAtSend !== null && voices.list?.data.some((entry) => entry.id === voiceAtSend);
+        voice = keptAtSend ? voiceAtSend : voices.selected;
       }
 
       const userMsg: StoredMessage = {
@@ -979,7 +1040,16 @@ export class StudioState {
         content: trimmed,
         createdAt: Date.now(),
       };
-      this.messages = [...this.messages, userMsg];
+      // A media send owns its conversation's turns: it completes them even if another
+      // conversation is shown by then.
+      const sendTurns = [...messagesBeforeSend, userMsg];
+      const mediaSend = capturedModel.category === "IMAGE" || speech;
+      if (!mediaSend) {
+        this.messages = [...this.messages, userMsg];
+      } else if (this.activeConversationId === capturedConversationId) {
+        this.messages = sendTurns;
+      }
+      let ownedTurns: StoredMessage[] | undefined;
 
       if (capturedModel.category === "IMAGE") {
         const media = await generateImage({
@@ -992,16 +1062,21 @@ export class StudioState {
           seed: this.settings.seed,
           acceptSlow: options?.acceptSlow,
         });
-        const assistantMsg: StoredMessage = {
-          id: makeId("msg"),
-          role: "assistant",
-          content: trimmed,
-          mediaDataUrl: media.dataUrl,
-          mediaPath: media.savedPath,
-          mediaMime: media.mimeType,
-          createdAt: Date.now(),
-        };
-        this.messages = [...this.messages, assistantMsg];
+        // A stopped or superseded send neither replaces nor saves its conversation's turns.
+        if (sendId !== this.sendSeq) return null;
+        ownedTurns = this.completeMediaTurns(capturedConversationId, sendTurns, trimmed, media);
+      } else if (speech) {
+        const media = await generateSpeech({
+          baseUrl: this.activeBaseUrl,
+          model: capturedModel.slug,
+          input: trimmed,
+          voice,
+          seed: this.settings.seed,
+          acceptSlow: options?.acceptSlow,
+        });
+        // A stopped or superseded send neither replaces nor saves its conversation's turns.
+        if (sendId !== this.sendSeq) return null;
+        ownedTurns = this.completeMediaTurns(capturedConversationId, sendTurns, trimmed, media);
       } else {
         const assistantId = makeId("msg");
         const assistantMsg: StoredMessage = {
@@ -1071,8 +1146,12 @@ export class StudioState {
         family: capturedModel.category,
         mode: capturedMode,
         projectId: capturedProjectId,
+        messages: ownedTurns,
       });
+      return null;
     } catch (err: unknown) {
+      // A stopped or superseded send's failure belongs to no current send: it changes no error, no turns, no consent.
+      if (sendId !== this.sendSeq) return null;
       if (err instanceof SlowPlanConsentRequiredError) {
         if (this.activeConversationId === capturedConversationId) {
           this.messages = messagesBeforeSend;
@@ -1089,9 +1168,36 @@ export class StudioState {
       } else {
         this.inferenceError = err instanceof Error ? err.message : String(err);
       }
+      return null;
     } finally {
-      this.generating = false;
+      // A send stopped and followed by a newer one leaves `generating` to the newer one.
+      if (sendId === this.sendSeq) this.generating = false;
     }
+  }
+
+  /**
+   * A media reply closes its send's turns: the result is appended to the captured
+   * conversation's own turns, shown only while that conversation is still the active one,
+   * and returned so the send persists that conversation with its own history.
+   */
+  private completeMediaTurns(
+    conversationId: string,
+    sendTurns: StoredMessage[],
+    content: string,
+    media: { dataUrl: string; savedPath: string; mimeType: string },
+  ): StoredMessage[] {
+    const assistantMsg: StoredMessage = {
+      id: makeId("msg"),
+      role: "assistant",
+      content,
+      mediaDataUrl: media.dataUrl,
+      mediaPath: media.savedPath,
+      mediaMime: media.mimeType,
+      createdAt: Date.now(),
+    };
+    const turns = [...sendTurns, assistantMsg];
+    if (this.activeConversationId === conversationId) this.messages = turns;
+    return turns;
   }
 
   async stopGeneration(): Promise<void> {
@@ -1100,8 +1206,13 @@ export class StudioState {
       this.nibuxRunning = false;
       return;
     }
-    await cancelInference();
-    this.generating = false;
+    // The current send stands down where it waits (the voice read included).
+    this.sendSeq += 1;
+    try {
+      await cancelInference();
+    } finally {
+      this.generating = false;
+    }
   }
 
   async selectProject(projectId: string | null): Promise<void> {

@@ -60,6 +60,14 @@ export interface Messages {
     promptLabel: string;
     promptPlaceholderChat: string;
     promptPlaceholderImage: string;
+    voiceLabel: string;
+    voiceChoose: string;
+    voiceChoiceRequired: string;
+    voicesLoading: string;
+    voicesError: string;
+    voicesRetry: string;
+    voiceDefault: string;
+    speechPlayerLabel: string;
     promptPlaceholderVideo: string;
     promptPlaceholderAudio: string;
     promptPlaceholderUpscale: string;
@@ -67,7 +75,7 @@ export interface Messages {
     send: string;
     stop: string;
     newConversation: string;
-    downloadAsset: string;
+    showInFolder: string;
     reasoningLabel: string;
     compactionNote: string;
     cutAtContextEnd: string;
@@ -209,6 +217,12 @@ export interface Messages {
     languageSection: string;
     languageLabel: string;
     languageHelp: string;
+    outputFolderSection: string;
+    outputFolderHelp: string;
+    outputFolderLabel: string;
+    outputFolderDefault: string;
+    outputFolderChoose: string;
+    outputFolderReset: string;
     engineUpdatesSection: string;
     enginePathLabel: string;
     enginePathPlaceholder: string;

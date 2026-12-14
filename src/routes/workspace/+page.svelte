@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    Download,
     FileText,
     FolderOpen,
     MessageSquare,
@@ -9,13 +8,17 @@
     Square,
     Terminal,
   } from "@lucide/svelte";
+  import { untrack } from "svelte";
   import EngineNote from "#lib/components/engine-note.svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
+  import ShowInFolder from "#lib/components/show-in-folder.svelte";
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
+  import VoiceSelector from "#lib/components/voice-selector.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { engineLines } from "#lib/services/engine-notes.js";
+  import { speechCaptionsUrl } from "#lib/services/speech.js";
   import { formatTorchBackendLabel } from "#lib/services/torch-preflight.js";
-  import { studio } from "#lib/states/studio.svelte.js";
+  import { isSpeechCategory, studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
   // seconds shown while a model loads (the engine reports no load progress of its own)
@@ -33,6 +36,28 @@
       ? 0
       : Math.max(0, Math.round((now - studio.modelLoadStartedAt) / 1000)),
   );
+
+  const speechModel = $derived(
+    studio.selectedModel && isSpeechCategory(studio.selectedModel.category)
+      ? studio.selectedModel
+      : null,
+  );
+  // A speech model's voices are read once it is served; another model clears them.
+  $effect(() => {
+    const target = speechModel?.slug ?? null;
+    const ready = model.state === "ready";
+    const baseUrl = studio.activeBaseUrl;
+    untrack(() => {
+      if (target === null) {
+        studio.voices.reset();
+      } else if (ready) {
+        void studio.voices.load(baseUrl, target);
+      } else if (studio.voices.model !== target) {
+        studio.voices.reset();
+      }
+    });
+  });
+  const voiceChoiceRequired = $derived(studio.voiceChoiceBlocksSend);
 
   function handleCancelSlowPlan(): void {
     const restored = studio.cancelSlowPlanConsent();
@@ -59,6 +84,9 @@
     if (cat === "IMAGE") {
       return i18n.t.workspace.promptPlaceholderImage;
     }
+    if (isSpeechCategory(cat)) {
+      return i18n.t.workspace.promptPlaceholderAudio;
+    }
     return i18n.t.workspace.promptPlaceholderChat;
   });
 
@@ -66,21 +94,27 @@
     studio.selectedModel ? !studio.selectedModel.conversational : false,
   );
 
+  function send(): void {
+    const text = promptDraft.trim();
+    if (!text || voiceChoiceRequired) return;
+    promptDraft = "";
+    void studio.sendPrompt(text).then((givenBack) => {
+      // A send that waited for a voice choice (or could not read the voices) gives its text back.
+      if (givenBack !== null && !promptDraft.trim()) {
+        promptDraft = givenBack;
+      }
+    });
+  }
+
   function handleSubmit(event: SubmitEvent): void {
     event.preventDefault();
-    const text = promptDraft.trim();
-    if (!text) return;
-    promptDraft = "";
-    void studio.sendPrompt(text);
+    send();
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      const text = promptDraft.trim();
-      if (!text) return;
-      promptDraft = "";
-      void studio.sendPrompt(text);
+      send();
     }
   }
 
@@ -191,6 +225,10 @@
             ? i18n.t.workspace.switchAndStart
             : i18n.t.workspace.start}
         </button>
+      {/if}
+
+      {#if speechModel && studio.workspaceMode === "chat"}
+        <VoiceSelector selection={studio.voices} />
       {/if}
 
       <!-- Project selector -->
@@ -493,24 +531,38 @@
               {/if}
 
               {#if msg.mediaDataUrl}
+                {@const isAudio = msg.mediaMime?.startsWith("audio/") ?? false}
                 <div class="space-y-2">
-                  <img
-                    src={msg.mediaDataUrl}
-                    alt={msg.content}
-                    class="max-h-[28rem] rounded-lg border object-contain"
-                  >
+                  {#if isAudio}
+                    <p class="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                      {msg.content}
+                    </p>
+                    <audio
+                      controls
+                      src={msg.mediaDataUrl}
+                      aria-label={i18n.t.workspace.speechPlayerLabel}
+                      class="w-full max-w-xl"
+                    >
+                      <track
+                        kind="captions"
+                        label={i18n.t.workspace.speechPlayerLabel}
+                        src={speechCaptionsUrl(msg.content)}
+                      >
+                    </audio>
+                  {:else}
+                    <img
+                      src={msg.mediaDataUrl}
+                      alt={msg.content}
+                      class="max-h-[28rem] rounded-lg border object-contain"
+                    >
+                  {/if}
                   <div
                     class="flex items-center justify-between gap-2 text-xs text-muted-foreground"
                   >
                     <span class="truncate font-mono">{msg.mediaPath ?? ""}</span>
-                    <a
-                      href={msg.mediaDataUrl}
-                      download={`neurobrix-${msg.id}.png`}
-                      class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
-                    >
-                      <Download class="size-3.5" />
-                      {i18n.t.workspace.downloadAsset}
-                    </a>
+                    {#if msg.mediaPath}
+                      <ShowInFolder path={msg.mediaPath} />
+                    {/if}
                   </div>
                 </div>
               {:else}
@@ -605,7 +657,8 @@
     {:else}
       <button
         type="submit"
-        disabled={!promptDraft.trim() || studio.sendLoading}
+        disabled={!promptDraft.trim() || studio.sendLoading || voiceChoiceRequired}
+        aria-describedby={voiceChoiceRequired ? "voice-choice-hint" : undefined}
         class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
       >
         <Send class="size-4" />

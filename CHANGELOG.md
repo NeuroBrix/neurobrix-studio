@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Text-to-Speech in Workspace**: Speech models can now be used in `Workspace`: pick one of the voices the model offers (its default is preselected; when it names none, Studio asks you to choose), type your text, then play the generated audio in the conversation or download it as a WAV file.
+
 ## 0.1.4
 
 - **NeuroBrix Studio Branding**: Updated the desktop application icon, favicon, and sidebar mark to use the NeuroBrix Studio logo.
