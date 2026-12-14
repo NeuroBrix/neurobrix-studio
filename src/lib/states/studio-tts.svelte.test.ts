@@ -310,6 +310,33 @@ describe("StudioState text-to-speech send", () => {
     expect(saved).not.toContain("/outputs/stopped.wav");
   });
 
+  test("a stopped send failing late changes neither the newer send's error, turns nor consent", async () => {
+    mockListVoices.mockResolvedValue(null);
+    const spokenA = deferred<typeof MEDIA>();
+    const spokenB = deferred<typeof MEDIA>();
+    mockGenerateSpeech.mockReturnValueOnce(spokenA.promise).mockReturnValueOnce(spokenB.promise);
+    const state = makeRunningState();
+
+    const sendA = state.sendPrompt("First text");
+    await vi.waitFor(() => expect(mockGenerateSpeech).toHaveBeenCalledOnce());
+    await state.stopGeneration();
+    const sendB = state.sendPrompt("Second text");
+    await vi.waitFor(() => expect(mockGenerateSpeech).toHaveBeenCalledTimes(2));
+    const shownBefore = [...state.messages];
+
+    spokenA.reject(new Error("the stopped request failed"));
+    await sendA;
+    expect(state.inferenceError).toBeNull();
+    expect(state.messages).toEqual(shownBefore);
+    expect(state.pendingSlowPlanConsent).toBeNull();
+    expect(state.generating).toBe(true);
+
+    spokenB.resolve(MEDIA);
+    await sendB;
+    expect(state.inferenceError).toBeNull();
+    expect(state.generating).toBe(false);
+  });
+
   test("the voice spoken is the one chosen when Send was pressed, not one picked meanwhile", async () => {
     mockListVoices.mockResolvedValueOnce({
       object: "list",

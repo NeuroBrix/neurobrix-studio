@@ -1150,6 +1150,8 @@ export class StudioState {
       });
       return null;
     } catch (err: unknown) {
+      // A stopped or superseded send's failure belongs to no current send: it changes no error, no turns, no consent.
+      if (sendId !== this.sendSeq) return null;
       if (err instanceof SlowPlanConsentRequiredError) {
         if (this.activeConversationId === capturedConversationId) {
           this.messages = messagesBeforeSend;
