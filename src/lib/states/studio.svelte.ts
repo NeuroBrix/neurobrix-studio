@@ -1062,6 +1062,8 @@ export class StudioState {
           seed: this.settings.seed,
           acceptSlow: options?.acceptSlow,
         });
+        // A stopped or superseded send neither replaces nor saves its conversation's turns.
+        if (sendId !== this.sendSeq) return null;
         ownedTurns = this.completeMediaTurns(capturedConversationId, sendTurns, trimmed, media);
       } else if (speech) {
         const media = await generateSpeech({
@@ -1072,6 +1074,8 @@ export class StudioState {
           seed: this.settings.seed,
           acceptSlow: options?.acceptSlow,
         });
+        // A stopped or superseded send neither replaces nor saves its conversation's turns.
+        if (sendId !== this.sendSeq) return null;
         ownedTurns = this.completeMediaTurns(capturedConversationId, sendTurns, trimmed, media);
       } else {
         const assistantId = makeId("msg");

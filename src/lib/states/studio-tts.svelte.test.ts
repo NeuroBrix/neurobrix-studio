@@ -290,13 +290,24 @@ describe("StudioState text-to-speech send", () => {
     await vi.waitFor(() => expect(mockGenerateSpeech).toHaveBeenCalledTimes(2));
     expect(state.generating).toBe(true);
 
-    spokenA.resolve(MEDIA);
+    const shownBefore = [...state.messages];
+    const savedBefore = mockSaveHistoryItem.mock.calls.length;
+    spokenA.resolve({ ...MEDIA, savedPath: "/outputs/stopped.wav" });
     await sendA;
     expect(state.generating).toBe(true);
+    // The stopped send neither replaces the shown turns nor saves its conversation.
+    expect(state.messages).toEqual(shownBefore);
+    expect(mockSaveHistoryItem.mock.calls.length).toBe(savedBefore);
 
     spokenB.resolve(MEDIA);
     await sendB;
     expect(state.generating).toBe(false);
+    const paths = state.messages.map((m) => m.mediaPath).filter(Boolean);
+    expect(paths).toEqual([MEDIA.savedPath]);
+    expect(mockSaveHistoryItem.mock.calls.length).toBe(savedBefore + 1);
+    const saved = JSON.stringify(mockSaveHistoryItem.mock.calls.at(-1));
+    expect(saved).toContain("Second text");
+    expect(saved).not.toContain("/outputs/stopped.wav");
   });
 
   test("the voice spoken is the one chosen when Send was pressed, not one picked meanwhile", async () => {
