@@ -61,13 +61,25 @@ const IMAGE_MODEL: CatalogModel = {
   description: "Text to image",
 };
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+} {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
+
+const OTHER_SPEECH_MODEL: CatalogModel = {
+  ...SPEECH_MODEL,
+  slug: "org/other-speech-model",
+  name: "Other speech model",
+};
 
 function makeRunningState(model: CatalogModel = SPEECH_MODEL): StudioState {
   const state = new StudioState();
@@ -135,7 +147,7 @@ describe("StudioState text-to-speech send", () => {
     });
     const state = makeRunningState();
 
-    await state.sendPrompt("Hello there");
+    await expect(state.sendPrompt("Hello there")).resolves.toBe("Hello there");
 
     expect(mockListVoices).toHaveBeenCalledOnce();
     expect(mockGenerateSpeech).not.toHaveBeenCalled();
@@ -215,6 +227,105 @@ describe("StudioState text-to-speech send", () => {
     expect(mockGenerateSpeech).not.toHaveBeenCalled();
     expect(state.messages).toEqual([]);
     expect(state.inferenceError).not.toBeNull();
+  });
+
+  test("another speech model's loaded voices never speak a send made for the first model", async () => {
+    const firstRead = deferred<VoiceList | null>();
+    mockListVoices
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValueOnce({ object: "list", default: "voice_b", data: [{ id: "voice_b" }] });
+    const state = makeRunningState();
+
+    const send = state.sendPrompt("Hello there");
+    await vi.waitFor(() => expect(mockListVoices).toHaveBeenCalledOnce());
+    // The person switches to another speech model, whose voice list loads at once.
+    await state.voices.load(state.activeBaseUrl, OTHER_SPEECH_MODEL.slug);
+    expect(state.voices.list?.data.map((voice) => voice.id)).toEqual(["voice_b"]);
+    firstRead.resolve({ object: "list", default: "voice_a", data: [{ id: "voice_a" }] });
+
+    await expect(send).resolves.toBe("Hello there");
+    expect(mockGenerateSpeech).not.toHaveBeenCalled();
+    expect(state.messages).toEqual([]);
+    expect(state.inferenceError).not.toBeNull();
+    expect(state.generating).toBe(false);
+  });
+
+  test("a failed reload of a list read earlier sends nothing, though the earlier list is kept", async () => {
+    mockListVoices.mockResolvedValueOnce({
+      object: "list",
+      default: "voice_a",
+      data: [{ id: "voice_a" }],
+    });
+    const state = makeRunningState();
+    await state.voices.load(state.activeBaseUrl, SPEECH_MODEL.slug);
+    const reread = deferred<VoiceList | null>();
+    mockListVoices.mockReturnValueOnce(reread.promise);
+    const reload = state.voices.reload();
+
+    const send = state.sendPrompt("Hello there");
+    reread.reject(new Error("voices unreadable"));
+    await reload;
+
+    expect(state.voices.list?.data.map((voice) => voice.id)).toEqual(["voice_a"]);
+    expect(state.voices.error).toBe("voices unreadable");
+    await expect(send).resolves.toBe("Hello there");
+    expect(mockListVoices).toHaveBeenCalledTimes(2);
+    expect(mockGenerateSpeech).not.toHaveBeenCalled();
+    expect(state.messages).toEqual([]);
+    expect(state.inferenceError).toContain("voices unreadable");
+  });
+
+  test("a stopped send finishing late leaves Generating to the newer send still running", async () => {
+    mockListVoices.mockResolvedValue(null);
+    const spokenA = deferred<typeof MEDIA>();
+    const spokenB = deferred<typeof MEDIA>();
+    mockGenerateSpeech.mockReturnValueOnce(spokenA.promise).mockReturnValueOnce(spokenB.promise);
+    const state = makeRunningState();
+
+    const sendA = state.sendPrompt("First text");
+    await vi.waitFor(() => expect(mockGenerateSpeech).toHaveBeenCalledOnce());
+    await state.stopGeneration();
+    expect(state.generating).toBe(false);
+    const sendB = state.sendPrompt("Second text");
+    await vi.waitFor(() => expect(mockGenerateSpeech).toHaveBeenCalledTimes(2));
+    expect(state.generating).toBe(true);
+
+    spokenA.resolve(MEDIA);
+    await sendA;
+    expect(state.generating).toBe(true);
+
+    spokenB.resolve(MEDIA);
+    await sendB;
+    expect(state.generating).toBe(false);
+  });
+
+  test("the voice spoken is the one chosen when Send was pressed, not one picked meanwhile", async () => {
+    mockListVoices.mockResolvedValueOnce({
+      object: "list",
+      default: "voice_a",
+      data: [{ id: "voice_a" }, { id: "voice_b" }],
+    });
+    mockGenerateSpeech.mockResolvedValueOnce(MEDIA);
+    const state = makeRunningState();
+    await state.voices.load(state.activeBaseUrl, SPEECH_MODEL.slug);
+    state.voices.select("voice_b");
+    const reread = deferred<VoiceList | null>();
+    mockListVoices.mockReturnValueOnce(reread.promise);
+    const reload = state.voices.reload();
+
+    const send = state.sendPrompt("Hello there");
+    // While the voices are read again, the person picks another voice.
+    state.voices.select("voice_a");
+    reread.resolve({
+      object: "list",
+      default: "voice_a",
+      data: [{ id: "voice_a" }, { id: "voice_b" }],
+    });
+    await reload;
+    await send;
+
+    expect(mockGenerateSpeech).toHaveBeenCalledOnce();
+    expect(mockGenerateSpeech.mock.calls[0][0].voice).toBe("voice_b");
   });
 
   test("speech finishing after a new session completes its own conversation, not the new one", async () => {

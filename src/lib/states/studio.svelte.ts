@@ -972,6 +972,8 @@ export class StudioState {
     this.inferenceError = null;
     this.generating = true;
     const sendId = ++this.sendSeq;
+    // The voice chosen when Send is pressed is the one spoken, whatever is picked meanwhile.
+    const voiceAtSend = this.voices.model === this.selectedModel.slug ? this.voices.selected : null;
     if (!this.isModelCurrentlyServing(this.selectedModel)) {
       this.sendLoading = true;
       const ready = await this.loadInline(this.selectedModel).finally(() => {
@@ -1027,7 +1029,9 @@ export class StudioState {
           this.inferenceError = i18n.t.workspace.voiceChoiceRequired;
           return trimmed;
         }
-        voice = voices.selected;
+        const keptAtSend =
+          voiceAtSend !== null && voices.list?.data.some((entry) => entry.id === voiceAtSend);
+        voice = keptAtSend ? voiceAtSend : voices.selected;
       }
 
       const userMsg: StoredMessage = {
