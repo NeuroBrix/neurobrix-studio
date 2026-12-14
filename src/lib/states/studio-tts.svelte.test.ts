@@ -9,6 +9,8 @@ const mockGenerateSpeech =
   >();
 const mockSaveHistoryItem = vi.fn().mockResolvedValue(undefined);
 const mockListHistory = vi.fn().mockResolvedValue([]);
+const mockGenerateImage =
+  vi.fn<() => Promise<{ dataUrl: string; savedPath: string; mimeType: string }>>();
 
 vi.mock("#lib/services/speech.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#lib/services/speech.js")>();
@@ -25,6 +27,7 @@ vi.mock("#lib/services/studio.js", async (importOriginal) => {
     ...actual,
     saveHistoryItem: (...args: unknown[]) => mockSaveHistoryItem(...args),
     listHistory: () => mockListHistory(),
+    generateImage: () => mockGenerateImage(),
   };
 });
 
@@ -49,12 +52,29 @@ const MEDIA = {
   mimeType: "audio/wav",
 };
 
-function makeRunningState(): StudioState {
+const IMAGE_MODEL: CatalogModel = {
+  ...SPEECH_MODEL,
+  slug: "org/image-model",
+  name: "Image model",
+  category: "IMAGE",
+  family: "image",
+  description: "Text to image",
+};
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function makeRunningState(model: CatalogModel = SPEECH_MODEL): StudioState {
   const state = new StudioState();
-  state.selectedModel = SPEECH_MODEL;
+  state.selectedModel = model;
   state.serveStatus = {
     state: "running_owned",
-    model: SPEECH_MODEL.slug,
+    model: model.slug,
     baseUrl: "http://127.0.0.1:8765/v1",
     port: 8765,
   };
@@ -65,6 +85,7 @@ describe("StudioState text-to-speech send", () => {
   beforeEach(() => {
     mockListVoices.mockReset();
     mockGenerateSpeech.mockReset();
+    mockGenerateImage.mockReset();
     mockSaveHistoryItem.mockClear();
   });
 
@@ -149,5 +170,114 @@ describe("StudioState text-to-speech send", () => {
 
     expect(state.inferenceError).toBe(refusal);
     expect(state.generating).toBe(false);
+  });
+
+  test("Stop pressed while the voices are read: the send stands down and nothing is sent", async () => {
+    const read = deferred<VoiceList | null>();
+    mockListVoices.mockReturnValueOnce(read.promise);
+    const state = makeRunningState();
+
+    const send = state.sendPrompt("Hello there");
+    await vi.waitFor(() => expect(mockListVoices).toHaveBeenCalledOnce());
+    await state.stopGeneration();
+    read.resolve(null);
+
+    await expect(send).resolves.toBeNull();
+    expect(mockGenerateSpeech).not.toHaveBeenCalled();
+    expect(state.messages).toEqual([]);
+    expect(state.generating).toBe(false);
+  });
+
+  test("a failed voice read sends nothing, says why and gives the text back", async () => {
+    mockListVoices.mockRejectedValueOnce(new Error("voices unreadable"));
+    const state = makeRunningState();
+
+    await expect(state.sendPrompt("Hello there")).resolves.toBe("Hello there");
+
+    expect(mockGenerateSpeech).not.toHaveBeenCalled();
+    expect(state.messages).toEqual([]);
+    expect(state.inferenceError).toContain("voices unreadable");
+    expect(state.generating).toBe(false);
+  });
+
+  test("a voice read that no longer belongs to the sent model sends nothing", async () => {
+    const read = deferred<VoiceList | null>();
+    mockListVoices.mockReturnValueOnce(read.promise);
+    const state = makeRunningState();
+
+    const send = state.sendPrompt("Hello there");
+    await vi.waitFor(() => expect(mockListVoices).toHaveBeenCalledOnce());
+    // Another model is chosen meanwhile: its voices replace the pending read.
+    state.voices.reset();
+    read.resolve({ object: "list", default: "voice_a", data: [{ id: "voice_a" }] });
+
+    await expect(send).resolves.toBe("Hello there");
+    expect(mockGenerateSpeech).not.toHaveBeenCalled();
+    expect(state.messages).toEqual([]);
+    expect(state.inferenceError).not.toBeNull();
+  });
+
+  test("speech finishing after a new session completes its own conversation, not the new one", async () => {
+    mockListVoices.mockResolvedValue(null);
+    const spoken = deferred<typeof MEDIA>();
+    mockGenerateSpeech.mockReturnValueOnce(spoken.promise);
+    const state = makeRunningState();
+    const conversationA = state.activeConversationId;
+
+    const send = state.sendPrompt("Hello there");
+    await vi.waitFor(() => expect(mockGenerateSpeech).toHaveBeenCalledOnce());
+    state.newConversation();
+    spoken.resolve(MEDIA);
+    await send;
+
+    expect(state.activeConversationId).not.toBe(conversationA);
+    expect(state.messages).toEqual([]);
+    expect(mockSaveHistoryItem).toHaveBeenCalledOnce();
+    const record = mockSaveHistoryItem.mock.calls[0][0] as {
+      id: string;
+      messages: { role: string; mediaDataUrl?: string }[];
+    };
+    expect(record.id).toBe(conversationA);
+    expect(record.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(record.messages[1].mediaDataUrl).toBe(MEDIA.dataUrl);
+  });
+
+  test("an image finishing after a new session completes its own conversation, not the new one", async () => {
+    const drawn = deferred<{ dataUrl: string; savedPath: string; mimeType: string }>();
+    mockGenerateImage.mockReturnValueOnce(drawn.promise);
+    const state = makeRunningState(IMAGE_MODEL);
+    const conversationA = state.activeConversationId;
+
+    const send = state.sendPrompt("A lighthouse");
+    await vi.waitFor(() => expect(mockGenerateImage).toHaveBeenCalledOnce());
+    state.newConversation();
+    drawn.resolve({
+      dataUrl: "data:image/png;base64,AA==",
+      savedPath: "/o/i.png",
+      mimeType: "image/png",
+    });
+    await send;
+
+    expect(state.messages).toEqual([]);
+    const record = mockSaveHistoryItem.mock.calls[0][0] as { id: string; messages: unknown[] };
+    expect(record.id).toBe(conversationA);
+    expect(record.messages).toHaveLength(2);
+  });
+
+  test("the voice choice blocks Send in chat mode only (the selector is hidden in Code mode)", async () => {
+    mockListVoices.mockResolvedValue({
+      object: "list",
+      default: null,
+      data: [{ id: "voice_a" }, { id: "voice_b" }],
+    });
+    const state = makeRunningState();
+    await state.voices.load(state.activeBaseUrl, SPEECH_MODEL.slug);
+
+    expect(state.voiceChoiceBlocksSend).toBe(true);
+    state.workspaceMode = "code";
+    expect(state.voiceChoiceBlocksSend).toBe(false);
+    state.workspaceMode = "chat";
+    state.voices.select("voice_a");
+    expect(state.voiceChoiceBlocksSend).toBe(false);
   });
 });

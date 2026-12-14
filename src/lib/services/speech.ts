@@ -105,11 +105,15 @@ export async function generateSpeech(request: SpeechRequest): Promise<SpeechMedi
  * as a data URL. The cue spans the whole clip (the engine reports no word timings).
  */
 export function speechCaptionsUrl(spokenText: string): string {
-  // A cue's text may not hold "-->" nor a blank line (either would end or break the cue).
+  // A cue's text may not hold "-->" nor a blank line (either would end or break the cue),
+  // and "&", "<", ">" are WebVTT markup: they are escaped ("&" first) to be shown as typed.
   const cue = spokenText
     .replaceAll("-->", "->")
     .replace(/\n\s*\n/g, "\n")
-    .trim();
+    .trim()
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
   const vtt = `WEBVTT\n\n00:00:00.000 --> 99:59:59.999\n${cue}\n`;
   return `data:text/vtt;charset=utf-8,${encodeURIComponent(vtt)}`;
 }

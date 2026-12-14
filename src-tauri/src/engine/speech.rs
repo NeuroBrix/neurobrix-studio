@@ -170,7 +170,15 @@ pub async fn generate_speech_with_cancel(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        // The error body is read under the same cancel as the success body: an engine that
+        // sends error headers and then stalls must not hold Stop.
+        let text = match cancel_rx.as_mut() {
+            Some(rx) => tokio::select! {
+                _ = rx => return Err("Speech generation cancelled.".to_owned()),
+                read = resp.text() => read.unwrap_or_default(),
+            },
+            None => resp.text().await.unwrap_or_default(),
+        };
         return Err(format!("Engine returned HTTP {status}: {text}"));
     }
 
@@ -334,6 +342,22 @@ mod tests {
     }
 
     #[test]
+    fn tauri_conf_csp_lets_speech_results_and_captions_play() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).expect("tauri.conf.json");
+        let csp = conf["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp string");
+        let media_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("media-src "))
+            .expect("media-src directive");
+        let sources: Vec<&str> = media_src.split_whitespace().skip(1).collect();
+        assert_eq!(sources, ["'self'", "data:"], "{media_src}");
+    }
+
+    #[test]
     fn wav_header_is_checked() {
         assert!(is_wav(WAV));
         assert!(!is_wav(b"{\"error\":1}"));
@@ -423,6 +447,44 @@ mod tests {
         );
         assert!(err.contains("HTTP 400"), "{err}");
         assert!(err.contains("choose a voice"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn cancelling_stops_a_stalled_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (headers_sent_tx, headers_sent_rx) = oneshot::channel::<()>();
+        // Error headers announce a body that never comes: the read would wait forever.
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await.expect("read");
+            stream
+                .write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 64\r\n\r\npartial",
+                )
+                .await
+                .expect("write");
+            let _ = headers_sent_tx.send(());
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(stream);
+        });
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let mut req = request(None, None);
+        req.base_url = format!("http://{addr}/v1");
+        let dir = std::env::temp_dir().join("nbx-studio-speech-stalled-error-unused");
+        let call = tokio::spawn(async move {
+            generate_speech_with_cancel(req, None, &dir, Some(cancel_rx)).await
+        });
+        headers_sent_rx.await.expect("headers sent");
+        cancel_tx.send(()).expect("cancel");
+        let err = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("cancel resolves the stalled error read")
+            .expect("join")
+            .expect_err("cancelled");
+        server.abort();
+        assert_eq!(err, "Speech generation cancelled.");
     }
 
     #[tokio::test]

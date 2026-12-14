@@ -57,7 +57,7 @@
       }
     });
   });
-  const voiceChoiceRequired = $derived(speechModel !== null && studio.voices.choiceRequired);
+  const voiceChoiceRequired = $derived(studio.voiceChoiceBlocksSend);
 
   function handleCancelSlowPlan(): void {
     const restored = studio.cancelSlowPlanConsent();
@@ -98,10 +98,10 @@
     const text = promptDraft.trim();
     if (!text || voiceChoiceRequired) return;
     promptDraft = "";
-    void studio.sendPrompt(text).then(() => {
-      // A send that waited for a voice choice gives its text back.
-      if (speechModel && studio.voices.choiceRequired && !promptDraft.trim()) {
-        promptDraft = text;
+    void studio.sendPrompt(text).then((givenBack) => {
+      // A send that waited for a voice choice (or could not read the voices) gives its text back.
+      if (givenBack !== null && !promptDraft.trim()) {
+        promptDraft = givenBack;
       }
     });
   }

@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: https://neurobrix.org; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* http://[::1]:* https://neurobrix.org https://api.github.com; font-src 'self' data:"
+      "csp": "default-src 'self'; img-src 'self' data: blob: https://neurobrix.org; media-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* http://[::1]:* https://neurobrix.org https://api.github.com; font-src 'self' data:"
     }
   },
   "bundle": {

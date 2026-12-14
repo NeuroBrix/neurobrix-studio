@@ -132,5 +132,13 @@ describe("speech service transport", () => {
 test("the captions track holds the spoken text in one cue", () => {
   const url = speechCaptionsUrl("Line one --> two\n\n\nthree");
   const vtt = decodeURIComponent(url.slice("data:text/vtt;charset=utf-8,".length));
-  expect(vtt).toBe("WEBVTT\n\n00:00:00.000 --> 99:59:59.999\nLine one -> two\nthree\n");
+  expect(vtt).toBe("WEBVTT\n\n00:00:00.000 --> 99:59:59.999\nLine one -&gt; two\nthree\n");
+});
+
+test("the captions cue escapes WebVTT markup so the text shows as typed", () => {
+  const url = speechCaptionsUrl("a <b>bold</b> & <c.x>tag</c> &amp;");
+  const vtt = decodeURIComponent(url.slice("data:text/vtt;charset=utf-8,".length));
+  expect(vtt).toBe(
+    "WEBVTT\n\n00:00:00.000 --> 99:59:59.999\na &lt;b&gt;bold&lt;/b&gt; &amp; &lt;c.x&gt;tag&lt;/c&gt; &amp;amp;\n",
+  );
 });
