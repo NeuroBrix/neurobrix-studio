@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    Download,
     FileText,
     FolderOpen,
     MessageSquare,
@@ -12,6 +11,7 @@
   import { untrack } from "svelte";
   import EngineNote from "#lib/components/engine-note.svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
+  import ShowInFolder from "#lib/components/show-in-folder.svelte";
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import VoiceSelector from "#lib/components/voice-selector.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
@@ -560,14 +560,9 @@
                     class="flex items-center justify-between gap-2 text-xs text-muted-foreground"
                   >
                     <span class="truncate font-mono">{msg.mediaPath ?? ""}</span>
-                    <a
-                      href={msg.mediaDataUrl}
-                      download={`neurobrix-${msg.id}.${isAudio ? "wav" : "png"}`}
-                      class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
-                    >
-                      <Download class="size-3.5" />
-                      {i18n.t.workspace.downloadAsset}
-                    </a>
+                    {#if msg.mediaPath}
+                      <ShowInFolder path={msg.mediaPath} />
+                    {/if}
                   </div>
                 </div>
               {:else}

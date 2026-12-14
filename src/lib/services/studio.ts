@@ -84,6 +84,8 @@ export interface StudioSettings {
   ssdStreamBudgetMb: number | null;
   chunkedPrefillTokens: number | null;
   speculative: SpeculativeMode;
+  /** Folder generated images and speech are saved in; empty = the default (in the Downloads folder). */
+  outputFolder: string;
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
@@ -124,6 +126,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   ssdStreamBudgetMb: null,
   chunkedPrefillTokens: null,
   speculative: "none",
+  outputFolder: "",
 };
 
 export interface CatalogModel {

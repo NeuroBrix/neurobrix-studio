@@ -15,6 +15,7 @@
   import AccountAvatar from "#lib/components/account-avatar.svelte";
   import AppInformation from "#lib/components/app-information.svelte";
   import EngineStatus from "#lib/components/engine-status.svelte";
+  import SettingsOutputFolder from "#lib/components/settings-output-folder.svelte";
   import SettingsQuantCache from "#lib/components/settings-quant-cache.svelte";
   import SettingsStorage from "#lib/components/settings-storage.svelte";
   import { i18n, LOCALE_LABELS, SUPPORTED_LOCALES } from "#lib/i18n/index.svelte.js";
@@ -148,6 +149,12 @@
     if (!trimmed) return null;
     const parsed = Number.parseFloat(trimmed);
     return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  /** A chosen or reset output folder is stored at once, with the rest of the draft. */
+  async function handleOutputFolderChange(outputFolder: string): Promise<void> {
+    draft = { ...draft, outputFolder };
+    await studio.updateSettings(draft);
   }
 
   async function handleLocaleChange(event: Event): Promise<void> {
@@ -300,6 +307,9 @@
     </select>
   </label>
 </section>
+
+<!-- Output folder: where generated images and speech are saved -->
+<SettingsOutputFolder folder={draft.outputFolder} onChange={handleOutputFolderChange} />
 
 <!-- Storage: the store and the cache, each cleared on its own -->
 <SettingsStorage />

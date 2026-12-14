@@ -13,7 +13,7 @@ use super::plan::is_loopback_host;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// Upper bound for reading the voice list (a small JSON document).
@@ -196,14 +196,7 @@ pub async fn generate_speech_with_cancel(
         return Err("Engine response is not a WAV file.".to_owned());
     }
 
-    std::fs::create_dir_all(output_dir)
-        .map_err(|e| format!("Could not create outputs dir: {e}"))?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let file_path = output_dir.join(format!("speech_{ts}.wav"));
-    std::fs::write(&file_path, &bytes)
-        .map_err(|e| format!("Could not write generated speech: {e}"))?;
+    let file_path = crate::media_output::save_new_file(output_dir, "speech", "wav", &bytes)?;
 
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(GeneratedMedia {
@@ -396,6 +389,7 @@ mod tests {
         ));
         let dir =
             std::env::temp_dir().join(format!("nbx-studio-speech-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("output folder");
         let mut req = request(Some("voice_a"), Some(3));
         req.base_url = format!("http://{addr}/v1");
         let media = generate_speech_with_cancel(req, Some("secret-key"), &dir, None)

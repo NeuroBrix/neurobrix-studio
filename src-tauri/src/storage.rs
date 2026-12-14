@@ -132,6 +132,10 @@ pub struct StudioSettings {
     /// Lossless speculative decoding mode: "none" or "ngram" (`--speculative`)
     #[serde(default = "default_none_mode")]
     pub speculative: String,
+    /// Folder generated images and speech are saved in; empty = the default
+    /// (`NeuroBrix Studio` inside the OS Downloads folder).
+    #[serde(default)]
+    pub output_folder: String,
 }
 
 impl Default for StudioSettings {
@@ -174,6 +178,7 @@ impl Default for StudioSettings {
             ssd_stream_budget_mb: None,
             chunked_prefill_tokens: None,
             speculative: default_none_mode(),
+            output_folder: String::new(),
         }
     }
 }

@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
@@ -484,14 +484,7 @@ async fn generate_image_with_cancel(
         .decode(b64)
         .map_err(|e| format!("Invalid base64 image payload: {e}"))?;
 
-    std::fs::create_dir_all(output_dir)
-        .map_err(|e| format!("Could not create outputs dir: {e}"))?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let file_path = output_dir.join(format!("image_{ts}.png"));
-    std::fs::write(&file_path, &raw_bytes)
-        .map_err(|e| format!("Could not write generated image: {e}"))?;
+    let file_path = crate::media_output::save_new_file(output_dir, "image", "png", &raw_bytes)?;
 
     Ok(GeneratedMedia {
         data_url: format!("data:image/png;base64,{b64}"),

@@ -2,6 +2,7 @@ mod app_info;
 mod architecture;
 mod auth;
 mod engine;
+mod media_output;
 mod storage;
 
 use auth::{AuthManager, AuthStatus};
@@ -405,11 +406,7 @@ async fn inference_generate_image(
     app: AppHandle,
     manager: State<'_, InferenceManager>,
 ) -> Result<GeneratedMedia, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Could not resolve app data dir: {e}"))?
-        .join("outputs");
+    let dir = media_output::output_folder(&app)?;
     manager.generate_image(request, &dir).await
 }
 
@@ -431,11 +428,7 @@ async fn inference_generate_speech(
     app: AppHandle,
     manager: State<'_, InferenceManager>,
 ) -> Result<GeneratedMedia, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Could not resolve app data dir: {e}"))?
-        .join("outputs");
+    let dir = media_output::output_folder(&app)?;
     let api_key = configured_api_key(&app);
     manager
         .generate_speech(request, api_key.as_deref(), &dir)
@@ -723,6 +716,7 @@ pub fn run() {
         .manage(InferenceManager::new())
         .manage(Arc::new(ImportManager::new()))
         .manage(Arc::new(NibuxManager::new()))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // The Studio-named instance lives under the application cache
@@ -762,6 +756,7 @@ pub fn run() {
             inference_generate_image,
             inference_list_voices,
             inference_generate_speech,
+            media_output::output_folder_check,
             settings_load,
             settings_save,
             history_list,

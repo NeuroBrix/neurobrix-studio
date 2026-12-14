@@ -75,7 +75,7 @@ export interface Messages {
     send: string;
     stop: string;
     newConversation: string;
-    downloadAsset: string;
+    showInFolder: string;
     reasoningLabel: string;
     compactionNote: string;
     cutAtContextEnd: string;
@@ -217,6 +217,12 @@ export interface Messages {
     languageSection: string;
     languageLabel: string;
     languageHelp: string;
+    outputFolderSection: string;
+    outputFolderHelp: string;
+    outputFolderLabel: string;
+    outputFolderDefault: string;
+    outputFolderChoose: string;
+    outputFolderReset: string;
     engineUpdatesSection: string;
     enginePathLabel: string;
     enginePathPlaceholder: string;
