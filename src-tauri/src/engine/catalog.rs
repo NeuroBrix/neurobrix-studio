@@ -323,6 +323,11 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
     let local_slugs = &local.slugs;
     let mut grouped: BTreeMap<String, Vec<CatalogModel>> = BTreeMap::new();
     let mut seen_slugs = HashSet::new();
+    // Map bare Hub model name -> unambiguous `conversational` classification, so a
+    // local cache entry without `name.json` keeps non-chat UI behaviour when its
+    // bare folder id matches a Hub model (e.g. IMAGE / VIDEO / TTS) while staying
+    // in `LOCAL` under its exact engine local id.
+    let mut hub_conversational_by_name: HashMap<String, Option<bool>> = HashMap::new();
 
     for raw in raw_models {
         let installed = local_slugs.contains(&raw.slug);
@@ -331,6 +336,15 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
         } else {
             raw.category.to_ascii_uppercase()
         };
+        let conversational = is_conversational_category(&category);
+        hub_conversational_by_name
+            .entry(raw.name.clone())
+            .and_modify(|slot| {
+                if *slot != Some(conversational) {
+                    *slot = None;
+                }
+            })
+            .or_insert(Some(conversational));
         let family = raw
             .metadata
             .and_then(|m| m.family)
@@ -342,7 +356,7 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
             slug: raw.slug,
             name: raw.name,
             org: raw.org,
-            conversational: is_conversational_category(&category),
+            conversational,
             category: category.clone(),
             family,
             description: raw.description,
@@ -359,6 +373,10 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
     for slug in local_slugs {
         if !seen_slugs.contains(slug) {
             let org = slug.split_once('/').map_or("local", |(o, _)| o).to_owned();
+            let conversational = hub_conversational_by_name
+                .get(slug)
+                .and_then(|v| *v)
+                .unwrap_or(true);
             grouped
                 .entry("LOCAL".to_owned())
                 .or_default()
@@ -372,7 +390,7 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
                     license: String::new(),
                     file_size_bytes: None,
                     installed: true,
-                    conversational: true,
+                    conversational,
                     container_fit: local.fit_of(slug),
                 });
         }
@@ -1107,6 +1125,61 @@ mod tests {
         assert!(
             catalog.families.iter().all(|f| f.id != "LOCAL"),
             "exact Hub slug install must not duplicate into LOCAL"
+        );
+    }
+
+    #[test]
+    fn local_cache_non_chat_model_without_name_json_preserves_non_conversational_flag() {
+        let hub_sana = HubModelRaw {
+            slug: "Efficient-Large-Model/Sana_1600M_1024px_MultiLing".into(),
+            name: "Sana_1600M_1024px_MultiLing".into(),
+            org: "Efficient-Large-Model".into(),
+            category: "IMAGE".into(),
+            description: "Sana image model".into(),
+            license: "Apache-2.0".into(),
+            file_size: None,
+            metadata: None,
+        };
+        let mut slugs = HashSet::new();
+        slugs.insert("Sana_1600M_1024px_MultiLing".to_owned());
+        slugs.insert("my-custom-local-llm".to_owned());
+        let local = LocalModels {
+            slugs,
+            fits: HashMap::new(),
+        };
+        let catalog = merge_catalog(vec![hub_sana], &local);
+
+        let image = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "IMAGE")
+            .expect("IMAGE family");
+        assert!(!image.models[0].installed);
+
+        let local_group = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LOCAL")
+            .expect("LOCAL family");
+        let sana_local = local_group
+            .models
+            .iter()
+            .find(|m| m.slug == "Sana_1600M_1024px_MultiLing")
+            .expect("Sana local entry");
+        assert!(sana_local.installed);
+        assert!(
+            !sana_local.conversational,
+            "non-chat Hub model in LOCAL must keep conversational=false"
+        );
+
+        let custom_local = local_group
+            .models
+            .iter()
+            .find(|m| m.slug == "my-custom-local-llm")
+            .expect("custom local entry");
+        assert!(
+            custom_local.conversational,
+            "unknown local-only model defaults to conversational=true"
         );
     }
 
