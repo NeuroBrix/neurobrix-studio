@@ -193,9 +193,9 @@ pub struct LocalModels {
 }
 
 impl LocalModels {
-    /// The fit of an installed model, looked up by hub slug, else by name.
-    fn fit_of(&self, slug: &str, name: &str) -> Option<ContainerFit> {
-        self.fits.get(slug).or_else(|| self.fits.get(name)).cloned()
+    /// The fit of an installed model, looked up by the exact id the engine reported.
+    fn fit_of(&self, id: &str) -> Option<ContainerFit> {
+        self.fits.get(id).cloned()
     }
 }
 
@@ -269,7 +269,6 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
     let local = tokio::task::spawn_blocking(move || read_local(configured_path.as_deref()))
         .await
         .unwrap_or_default();
-    let local_slugs = &local.slugs;
 
     let client = match reqwest::Client::builder()
         .user_agent("neurobrix-studio/0.1")
@@ -312,11 +311,21 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
         }
     };
 
+    merge_catalog(raw_models, &local)
+}
+
+/// Merge the Hub catalogue with locally installed engine models (`neurobrix list --json`).
+///
+/// A Hub entry is marked installed ONLY when the engine reports its exact Hub slug; a local
+/// cache directory without `name.json` (whose engine id is the bare folder name) stays under
+/// `LOCAL` with its exact local id so `neurobrix serve --model <id>` finds it.
+fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCatalog {
+    let local_slugs = &local.slugs;
     let mut grouped: BTreeMap<String, Vec<CatalogModel>> = BTreeMap::new();
     let mut seen_slugs = HashSet::new();
 
     for raw in raw_models {
-        let installed = local_slugs.contains(&raw.slug) || local_slugs.contains(&raw.name);
+        let installed = local_slugs.contains(&raw.slug);
         let category = if raw.category.trim().is_empty() {
             "OTHER".to_owned()
         } else {
@@ -326,9 +335,7 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
             .metadata
             .and_then(|m| m.family)
             .unwrap_or_else(|| category.to_ascii_lowercase());
-        let container_fit = installed
-            .then(|| local.fit_of(&raw.slug, &raw.name))
-            .flatten();
+        let container_fit = installed.then(|| local.fit_of(&raw.slug)).flatten();
         seen_slugs.insert(raw.slug.clone());
 
         let model = CatalogModel {
@@ -347,16 +354,18 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
         grouped.entry(category).or_default().push(model);
     }
 
-    // Also include any local-only models not present in the Hub list.
+    // Include every local-only engine id not matched by exact Hub slug (e.g. a local cache
+    // directory without `name.json`), keeping the engine's exact local id as `slug`.
     for slug in local_slugs {
         if !seen_slugs.contains(slug) {
+            let org = slug.split_once('/').map_or("local", |(o, _)| o).to_owned();
             grouped
                 .entry("LOCAL".to_owned())
                 .or_default()
                 .push(CatalogModel {
                     slug: slug.clone(),
                     name: slug.rsplit('/').next().unwrap_or(slug).to_owned(),
-                    org: slug.split('/').next().unwrap_or("local").to_owned(),
+                    org,
                     category: "LOCAL".to_owned(),
                     family: "local".to_owned(),
                     description: "Locally cached container.".into(),
@@ -364,7 +373,7 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
                     file_size_bytes: None,
                     installed: true,
                     conversational: true,
-                    container_fit: local.fit_of(slug, slug),
+                    container_fit: local.fit_of(slug),
                 });
         }
     }
@@ -393,9 +402,9 @@ fn offline_catalog(local: &LocalModels, warning: String) -> ModelCatalog {
         .iter()
         .cloned()
         .map(|slug| CatalogModel {
-            container_fit: local.fit_of(&slug, &slug),
+            container_fit: local.fit_of(&slug),
             name: slug.rsplit('/').next().unwrap_or(&slug).to_owned(),
-            org: slug.split('/').next().unwrap_or("local").to_owned(),
+            org: slug.split_once('/').map_or("local", |(o, _)| o).to_owned(),
             slug,
             category: "LOCAL".to_owned(),
             family: "local".to_owned(),
@@ -1018,6 +1027,87 @@ mod tests {
             r#"{"schema":2,"models":[{"name":"xinntao/Real-ESRGAN-RealESRGAN_x4plus"}]}"#;
         let set2 = parse_local_list_json(obj_json);
         assert!(set2.contains("xinntao/Real-ESRGAN-RealESRGAN_x4plus"));
+    }
+
+    fn hub_granite() -> HubModelRaw {
+        HubModelRaw {
+            slug: "ibm-granite/granite-3.1-1b-a400m-instruct".into(),
+            name: "granite-3.1-1b-a400m-instruct".into(),
+            org: "ibm-granite".into(),
+            category: "LLM".into(),
+            description: "Granite MoE".into(),
+            license: "Apache-2.0".into(),
+            file_size: None,
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn local_cache_entry_without_name_json_keeps_engine_local_id_and_does_not_claim_hub_slug() {
+        let mut slugs = HashSet::new();
+        slugs.insert("granite-3.1-1b-a400m-instruct".to_owned());
+        let local = LocalModels {
+            slugs,
+            fits: HashMap::new(),
+        };
+        let catalog = merge_catalog(vec![hub_granite()], &local);
+
+        let llm = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LLM")
+            .expect("LLM family");
+        let hub_entry = llm
+            .models
+            .iter()
+            .find(|m| m.slug == "ibm-granite/granite-3.1-1b-a400m-instruct")
+            .expect("hub entry");
+        assert!(
+            !hub_entry.installed,
+            "Hub slug must not be marked installed when engine only knows the bare local id"
+        );
+
+        let local_group = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LOCAL")
+            .expect("LOCAL family");
+        assert_eq!(local_group.models.len(), 1);
+        let local_entry = &local_group.models[0];
+        assert_eq!(local_entry.slug, "granite-3.1-1b-a400m-instruct");
+        assert_eq!(local_entry.org, "local");
+        assert!(local_entry.installed);
+
+        let installed_slugs: Vec<&str> = catalog
+            .families
+            .iter()
+            .flat_map(|f| f.models.iter())
+            .filter(|m| m.installed)
+            .map(|m| m.slug.as_str())
+            .collect();
+        assert_eq!(installed_slugs, vec!["granite-3.1-1b-a400m-instruct"]);
+    }
+
+    #[test]
+    fn hub_installed_entry_with_name_json_matches_hub_slug_without_local_duplicate() {
+        let mut slugs = HashSet::new();
+        slugs.insert("ibm-granite/granite-3.1-1b-a400m-instruct".to_owned());
+        let local = LocalModels {
+            slugs,
+            fits: HashMap::new(),
+        };
+        let catalog = merge_catalog(vec![hub_granite()], &local);
+
+        let llm = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LLM")
+            .expect("LLM family");
+        assert!(llm.models[0].installed);
+        assert!(
+            catalog.families.iter().all(|f| f.id != "LOCAL"),
+            "exact Hub slug install must not duplicate into LOCAL"
+        );
     }
 
     #[test]
