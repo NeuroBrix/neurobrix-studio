@@ -101,6 +101,10 @@ pub struct Executed {
     pub new_engine_path: Option<PathBuf>,
     /// True once the engine's `neurobrix setup` finished with exit code 0.
     pub setup_completed: bool,
+    /// True when the plan intentionally made no changes (e.g. an editable
+    /// source install left untouched), so callers must preserve existing
+    /// setup bookkeeping instead of overwriting it.
+    pub skipped: bool,
 }
 
 /// The step [`execute_then_setup`] is in, told to the caller as it starts.
@@ -132,10 +136,19 @@ pub fn plan(
         return InstallPlan::Unsupported;
     }
     let managed_dir = data_dir.join(MANAGED_ENV_DIR);
+    let managed_or_editable = || {
+        if env_has_editable_engine(&managed_dir) {
+            InstallPlan::EditableUntouched {
+                engine: managed_engine_executable(Platform::current(), &managed_dir),
+            }
+        } else {
+            InstallPlan::ManagedInstall {
+                env_dir: managed_dir.clone(),
+            }
+        }
+    };
     let Some(engine) = engine else {
-        return InstallPlan::ManagedInstall {
-            env_dir: managed_dir,
-        };
+        return managed_or_editable();
     };
     if is_editable_install(engine) {
         return InstallPlan::EditableUntouched {
@@ -143,9 +156,7 @@ pub fn plan(
         };
     }
     let Some(bin_dir) = engine.parent() else {
-        return InstallPlan::ManagedInstall {
-            env_dir: managed_dir,
-        };
+        return managed_or_editable();
     };
     let components: Vec<String> = engine
         .components()
@@ -166,9 +177,7 @@ pub fn plan(
             return InstallPlan::PipUpgrade { python };
         }
     }
-    InstallPlan::ManagedInstall {
-        env_dir: managed_dir,
-    }
+    managed_or_editable()
 }
 
 /// True when `engine` lives inside Studio's own managed environment (`managed_dir`).
@@ -189,7 +198,7 @@ pub(crate) fn is_inside_managed_env(engine: &Path, managed_dir: &Path) -> bool {
 
 /// True when `engine` belongs to an editable / source install of `neurobrix`:
 /// - PEP 610 `neurobrix-*.dist-info/direct_url.json` with `dir_info.editable == true`
-/// - a `.pth` path hook referencing `neurobrix` (e.g. `_editable_impl_neurobrix.pth`,
+/// - an exact `neurobrix` editable `.pth` hook (`_editable_impl_neurobrix.pth`,
 ///   `__editable__.neurobrix-*.pth`, `neurobrix.pth`)
 /// - a legacy `neurobrix.egg-link`
 pub fn is_editable_install(engine: &Path) -> bool {
@@ -199,9 +208,37 @@ pub fn is_editable_install(engine: &Path) -> bool {
     let Some(env_root) = bin_dir.parent() else {
         return false;
     };
+    env_has_editable_engine(env_root)
+}
+
+/// True when the Python environment rooted at `env_root` contains an editable /
+/// source install of `neurobrix`.
+pub(crate) fn env_has_editable_engine(env_root: &Path) -> bool {
     candidate_site_packages(env_root)
         .iter()
         .any(|site_packages| site_packages_has_editable_engine(site_packages))
+}
+
+/// True only for `.pth` editable hooks whose package name matches `ENGINE_PACKAGE`
+/// on an exact package-name boundary (never unrelated packages such as
+/// `neurobrix_tools` or `neurobrix_plugins`).
+fn is_engine_editable_pth(lowercase_name: &str) -> bool {
+    let Some(stem) = lowercase_name.strip_suffix(".pth") else {
+        return false;
+    };
+    if stem == ENGINE_PACKAGE
+        || stem == format!("_editable_impl_{ENGINE_PACKAGE}")
+        || stem == format!("editable_{ENGINE_PACKAGE}")
+        || stem == format!("_{ENGINE_PACKAGE}_editable")
+    {
+        return true;
+    }
+    if let Some(rest) = stem.strip_prefix("__editable__.") {
+        if rest == ENGINE_PACKAGE || rest.starts_with(&format!("{ENGINE_PACKAGE}-")) {
+            return true;
+        }
+    }
+    false
 }
 
 fn candidate_site_packages(env_root: &Path) -> Vec<PathBuf> {
@@ -258,7 +295,7 @@ fn site_packages_has_editable_engine(site_packages: &Path) -> bool {
                 }
             }
         }
-        if name.ends_with(".pth") && name.contains(ENGINE_PACKAGE) && path.is_file() {
+        if is_engine_editable_pth(&name) && path.is_file() {
             return true;
         }
         if name == egg_link && path.is_file() {
@@ -298,12 +335,17 @@ pub fn execute(
     find_tool: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Executed {
     match plan {
-        InstallPlan::EditableUntouched { .. } => done(InstallOutcome {
-            success: true,
-            message: "The engine is an editable source install and was left untouched.".into(),
-            diagnostics: None,
-            full_log: None,
-        }),
+        InstallPlan::EditableUntouched { .. } => Executed {
+            outcome: InstallOutcome {
+                success: true,
+                message: "The engine is an editable source install and was left untouched.".into(),
+                diagnostics: None,
+                full_log: None,
+            },
+            new_engine_path: None,
+            setup_completed: false,
+            skipped: true,
+        },
         InstallPlan::Unsupported => done(fail(UNSUPPORTED_MESSAGE, None)),
         InstallPlan::PipUpgrade { python } => done(upgrade_in_env(runner, find_tool, &python)),
         InstallPlan::UvToolUpgrade => match find_tool("uv") {
@@ -517,6 +559,7 @@ fn upgrade_managed_env(
         outcome: installed,
         new_engine_path: Some(executable),
         setup_completed: false,
+        skipped: false,
     })
 }
 
@@ -641,6 +684,7 @@ fn done(outcome: InstallOutcome) -> Executed {
         outcome,
         new_engine_path: None,
         setup_completed: false,
+        skipped: false,
     }
 }
 
@@ -702,6 +746,7 @@ pub fn execute_then_setup(
                     },
                     new_engine_path: updated.new_engine_path,
                     setup_completed: true,
+                    skipped: false,
                 };
             }
         }
@@ -1861,5 +1906,128 @@ mod tests {
                 env_dir: studio_data.join(MANAGED_ENV_DIR)
             }
         );
+    }
+
+    #[test]
+    fn unrelated_pth_files_do_not_suppress_engine_updates() {
+        assert!(is_engine_editable_pth("neurobrix.pth"));
+        assert!(is_engine_editable_pth("_editable_impl_neurobrix.pth"));
+        assert!(is_engine_editable_pth("__editable__.neurobrix-0.8.1.pth"));
+        assert!(is_engine_editable_pth("__editable__.neurobrix.pth"));
+        assert!(!is_engine_editable_pth("neurobrix_plugins.pth"));
+        assert!(!is_engine_editable_pth(
+            "__editable__.neurobrix_tools-1.0.pth"
+        ));
+        assert!(!is_engine_editable_pth("other_neurobrix.pth"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unrelated_pth_in_managed_env_site_packages_still_allows_pip_upgrade() {
+        let root = std::env::temp_dir().join(format!(
+            "studio-unrelated-pth-managed-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let studio_data = root.join("studio-data");
+        let managed = studio_data.join(MANAGED_ENV_DIR);
+        let bin = managed.join("bin");
+        let sp = managed.join("lib").join("python3.11").join("site-packages");
+        let dist = sp.join("neurobrix-0.7.11.dist-info");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&dist).unwrap();
+        let engine = bin.join("neurobrix");
+        let python = bin.join("python3");
+        std::fs::write(&engine, "#!/bin/sh\n").unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(dist.join("METADATA"), "Name: neurobrix\nVersion: 0.7.11\n").unwrap();
+        std::fs::write(sp.join("neurobrix_plugins.pth"), "/opt/plugins\n").unwrap();
+        std::fs::write(
+            sp.join("__editable__.neurobrix_tools-1.0.pth"),
+            "/opt/tools\n",
+        )
+        .unwrap();
+
+        assert!(!is_editable_install(&engine));
+        let chosen = plan(Some(&engine), &studio_data, false, &|p| p.is_file());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(chosen, InstallPlan::PipUpgrade { python });
+    }
+
+    #[test]
+    fn editable_install_via_windows_lib_site_packages_layout_is_detected() {
+        let root =
+            std::env::temp_dir().join(format!("studio-editable-win-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let venv = root.join("win_venv");
+        let scripts = venv.join("Scripts");
+        let sp = venv.join("Lib").join("site-packages");
+        let dist = sp.join("neurobrix-0.8.1.dist-info");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::create_dir_all(&dist).unwrap();
+        let engine = scripts.join("neurobrix.exe");
+        std::fs::write(&engine, "").unwrap();
+        std::fs::write(
+            dist.join("direct_url.json"),
+            r#"{"dir_info": {"editable": true}, "url": "file:///C:/src/neurobrix"}"#,
+        )
+        .unwrap();
+
+        assert!(is_editable_install(&engine));
+        let chosen = plan(Some(&engine), &root.join("studio-data"), false, &|_| true);
+        assert_eq!(chosen, InstallPlan::EditableUntouched { engine });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreign_wheel_fallback_preserves_editable_managed_destination() {
+        let root = std::env::temp_dir().join(format!(
+            "studio-editable-managed-dest-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let foreign_bin = root.join("foreign_venv").join("bin");
+        std::fs::create_dir_all(&foreign_bin).unwrap();
+        let foreign_engine = foreign_bin.join("neurobrix");
+        std::fs::write(&foreign_engine, "#!/bin/sh\n").unwrap();
+
+        let studio_data = root.join("studio-data");
+        let managed_sp = studio_data
+            .join(MANAGED_ENV_DIR)
+            .join("lib")
+            .join("python3.11")
+            .join("site-packages");
+        std::fs::create_dir_all(&managed_sp).unwrap();
+        std::fs::write(
+            managed_sp.join("_editable_impl_neurobrix.pth"),
+            "/src/neurobrix/src\n",
+        )
+        .unwrap();
+
+        let chosen = plan(Some(&foreign_engine), &studio_data, false, &|p| p.is_file());
+        assert!(matches!(chosen, InstallPlan::EditableUntouched { .. }));
+        let runner = Recorder {
+            calls: Mutex::new(Vec::new()),
+            exit: 0,
+        };
+        let executed = execute_then_setup(
+            chosen,
+            Some(&foreign_engine),
+            &runner,
+            &|_| None,
+            &|_| {},
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+                journal: &|_| {},
+            },
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(executed.outcome.success);
+        assert!(executed.skipped);
+        assert!(runner.calls.lock().unwrap().is_empty());
     }
 }

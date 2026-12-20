@@ -454,6 +454,7 @@ fn try_interpreter(
         },
         new_engine_path: Some(executable),
         setup_completed: true,
+        skipped: false,
     })
 }
 
@@ -597,6 +598,7 @@ fn machine_refused(reason: &str, refusals: &[Refusal]) -> Executed {
         ),
         new_engine_path: None,
         setup_completed: false,
+        skipped: false,
     }
 }
 
@@ -619,6 +621,7 @@ fn none_fits(usable: &[Interpreter], refusals: &[Refusal], setup_log: Option<Str
         ),
         new_engine_path: None,
         setup_completed: false,
+        skipped: false,
     }
 }
 
