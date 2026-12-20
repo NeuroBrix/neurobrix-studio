@@ -334,6 +334,11 @@ async fn engine_upgrade(
     };
     match executed {
         Ok(executed) => {
+            if executed.skipped {
+                // Intentionally left untouched (e.g. an editable source install): preserve
+                // existing settings and setup bookkeeping instead of clearing them.
+                return executed.outcome;
+            }
             let mut settings = storage::load_settings(&data_dir);
             // how it ended, failure included: the path when one was made, the setup time only
             // when its setup finished, and the outcome (done or failed, its message, when)
