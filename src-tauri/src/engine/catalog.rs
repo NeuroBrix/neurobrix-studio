@@ -1184,6 +1184,51 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_bare_hub_name_falls_back_to_conversational_true() {
+        let hub_image = HubModelRaw {
+            slug: "org-a/shared-model".into(),
+            name: "shared-model".into(),
+            org: "org-a".into(),
+            category: "IMAGE".into(),
+            description: "Image variant".into(),
+            license: "Apache-2.0".into(),
+            file_size: None,
+            metadata: None,
+        };
+        let hub_llm = HubModelRaw {
+            slug: "org-b/shared-model".into(),
+            name: "shared-model".into(),
+            org: "org-b".into(),
+            category: "LLM".into(),
+            description: "Chat variant".into(),
+            license: "Apache-2.0".into(),
+            file_size: None,
+            metadata: None,
+        };
+        let mut slugs = HashSet::new();
+        slugs.insert("shared-model".to_owned());
+        let local = LocalModels {
+            slugs,
+            fits: HashMap::new(),
+        };
+        let catalog = merge_catalog(vec![hub_image, hub_llm], &local);
+        let local_group = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LOCAL")
+            .expect("LOCAL family");
+        let entry = local_group
+            .models
+            .iter()
+            .find(|m| m.slug == "shared-model")
+            .expect("shared-model local entry");
+        assert!(
+            entry.conversational,
+            "ambiguous bare Hub name across IMAGE and LLM must fall back to conversational=true"
+        );
+    }
+
+    #[test]
     fn classifies_conversational_categories() {
         assert!(is_conversational_category("LLM"));
         assert!(is_conversational_category("CODE"));
