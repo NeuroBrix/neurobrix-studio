@@ -580,6 +580,24 @@
   {/if}
 
   <!-- Unified bottom prompt bar -->
+  {#if studio.activeCapabilities?.controls.negativePrompt}
+    <div class="flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-1.5">
+      <label
+        for="workspace-negative-prompt"
+        class="shrink-0 text-xs font-medium text-muted-foreground"
+      >
+        {i18n.t.workspace.negativePromptLabel}
+      </label>
+      <input
+        id="workspace-negative-prompt"
+        data-testid="negative-prompt-input"
+        type="text"
+        bind:value={studio.negativePrompt}
+        placeholder={i18n.t.workspace.negativePromptPlaceholder}
+        class="flex-1 bg-transparent text-xs outline-none"
+      >
+    </div>
+  {/if}
   <form
     onsubmit={handleSubmit}
     class="flex items-end gap-2 rounded-xl border bg-background p-2.5 shadow-2xs"
@@ -593,6 +611,19 @@
       {placeholder}
       class="min-h-[2.75rem] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none"
     ></textarea>
+    {#if studio.activeCapabilities?.controls.thinking.supported}
+      <button
+        type="button"
+        data-testid="thinking-toggle"
+        aria-pressed={studio.effectiveThinking}
+        onclick={() => studio.toggleThinking()}
+        class="rounded-lg border px-2.5 py-2 text-xs font-medium transition {studio.effectiveThinking
+          ? 'border-primary/40 bg-primary/10 text-primary'
+          : 'text-muted-foreground hover:bg-muted'}"
+      >
+        {studio.effectiveThinking ? i18n.t.workspace.thinkingOn : i18n.t.workspace.thinkingOff}
+      </button>
+    {/if}
     {#if (studio.generating || studio.nibuxRunning) && !studio.sendLoading}
       <button
         type="button"

@@ -169,6 +169,38 @@ export interface RuntimeQuantSummary {
   loadS?: number | null;
 }
 
+export interface CapabilityInputs {
+  text: boolean;
+  image: boolean;
+  video: boolean;
+  audio: boolean;
+  referenceAudio: boolean;
+}
+
+export interface ThinkingCapability {
+  supported: boolean;
+  default?: boolean | null;
+}
+
+export interface VoicesCapability {
+  supported: boolean;
+  default?: string | null;
+  items: string[];
+  cloning: boolean;
+}
+
+export interface CapabilityControls {
+  negativePrompt: boolean;
+  thinking: ThinkingCapability;
+  voices: VoicesCapability;
+}
+
+export interface ModelCapabilities {
+  family: string;
+  inputs: CapabilityInputs;
+  controls: CapabilityControls;
+}
+
 export type ServeStatus =
   | { state: "stopped"; port: number }
   | {
@@ -177,9 +209,67 @@ export type ServeStatus =
       baseUrl: string;
       port: number;
       runtimeQuant?: RuntimeQuantSummary | null;
+      capabilities?: ModelCapabilities | null;
     }
-  | { state: "running_external"; models: string[]; baseUrl: string; port: number }
+  | {
+      state: "running_external";
+      models: string[];
+      baseUrl: string;
+      port: number;
+      capabilities?: ModelCapabilities | null;
+    }
   | { state: "failed"; reason: string; diagnostics?: string };
+
+const FORM_GATED_LICENSE_PATTERNS = [
+  "gemma",
+  "medgemma",
+  "llama",
+  "flux-1-dev",
+  "flux.1-dev",
+  "flux-dev",
+  "health-ai",
+  "hai-def",
+  "stability ai",
+  "stability-ai",
+  "stabilityai",
+];
+
+const LICENSE_ACCEPTANCE_STORAGE_KEY = "neurobrix.studio.formGatedLicenses.v1";
+
+/** Return true when a model license requires explicit tier-2 form-gated confirmation. */
+export function isFormGatedLicense(license: string | null | undefined): boolean {
+  const norm = (license ?? "").trim().toLowerCase();
+  if (!norm) return false;
+  return FORM_GATED_LICENSE_PATTERNS.some((pat) => norm.includes(pat));
+}
+
+function licenseAcceptanceKey(slug: string, license: string): string {
+  return `${slug.trim().toLowerCase()}::${license.trim().toLowerCase()}`;
+}
+
+export function hasAcceptedFormGatedLicense(slug: string, license: string): boolean {
+  if (typeof localStorage === "undefined") return false;
+  try {
+    const raw = localStorage.getItem(LICENSE_ACCEPTANCE_STORAGE_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, number>;
+    return typeof map[licenseAcceptanceKey(slug, license)] === "number";
+  } catch {
+    return false;
+  }
+}
+
+export function recordFormGatedLicenseAcceptance(slug: string, license: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const raw = localStorage.getItem(LICENSE_ACCEPTANCE_STORAGE_KEY);
+    const map: Record<string, number> = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    map[licenseAcceptanceKey(slug, license)] = Date.now();
+    localStorage.setItem(LICENSE_ACCEPTANCE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors in restricted webview environments.
+  }
+}
 
 export interface UpgradeOutcome {
   success: boolean;
@@ -554,6 +644,30 @@ export const runtimeQuantSummarySchema = v.object({
   loadS: v.optional(v.nullable(v.number())),
 });
 
+export const modelCapabilitiesSchema = v.object({
+  family: v.string(),
+  inputs: v.object({
+    text: v.boolean(),
+    image: v.boolean(),
+    video: v.boolean(),
+    audio: v.boolean(),
+    referenceAudio: v.boolean(),
+  }),
+  controls: v.object({
+    negativePrompt: v.boolean(),
+    thinking: v.object({
+      supported: v.boolean(),
+      default: v.optional(v.nullable(v.boolean())),
+    }),
+    voices: v.object({
+      supported: v.boolean(),
+      default: v.optional(v.nullable(v.string())),
+      items: v.array(v.string()),
+      cloning: v.boolean(),
+    }),
+  }),
+});
+
 export const serveStatusSchema = v.variant("state", [
   v.object({ state: v.literal("stopped"), port: v.number() }),
   v.object({
@@ -562,12 +676,14 @@ export const serveStatusSchema = v.variant("state", [
     baseUrl: v.optional(v.string(), ""),
     port: v.number(),
     runtimeQuant: v.optional(v.nullable(runtimeQuantSummarySchema)),
+    capabilities: v.optional(v.nullable(modelCapabilitiesSchema)),
   }),
   v.object({
     state: v.literal("running_external"),
     models: v.array(v.string()),
     baseUrl: v.optional(v.string(), ""),
     port: v.number(),
+    capabilities: v.optional(v.nullable(modelCapabilitiesSchema)),
   }),
   v.object({
     state: v.literal("failed"),
@@ -676,6 +792,7 @@ export async function streamChat(
     topK?: number | null;
     repetitionPenalty?: number | null;
     seed?: number | null;
+    enableThinking?: boolean | null;
     acceptSlow?: boolean;
   },
   onEvent: (ev: StreamEvent) => void,
@@ -751,6 +868,7 @@ export async function generateImage(request: {
   baseUrl: string;
   model: string;
   prompt: string;
+  negativePrompt?: string | null;
   size?: string;
   steps?: number;
   guidanceScale?: number | null;

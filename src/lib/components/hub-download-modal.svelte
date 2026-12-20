@@ -6,12 +6,29 @@
     formatDaemonChannelNote,
     formatPlanBytes,
     formatPlanUnavailableReason,
+    hasAcceptedFormGatedLicense,
+    isFormGatedLicense,
+    recordFormGatedLicenseAcceptance,
     resolvePlanBytes,
     type StrategyTier,
   } from "#lib/services/studio.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
   const plan = $derived(studio.downloadPlan);
+
+  const needsFormLicenseGate = $derived(
+    Boolean(studio.pendingDownloadModel && isFormGatedLicense(studio.pendingDownloadModel.license)),
+  );
+
+  let formLicenseAccepted = $state(false);
+
+  $effect(() => {
+    const model = studio.pendingDownloadModel;
+    formLicenseAccepted =
+      model && isFormGatedLicense(model.license)
+        ? hasAcceptedFormGatedLicense(model.slug, model.license ?? "")
+        : false;
+  });
 
   const downloadSizeBytes = $derived.by(() => {
     const fromPlan = resolvePlanBytes(plan?.downloadSizeBytes, plan?.downloadSizeMb);
@@ -243,6 +260,24 @@
         </p>
       {/if}
 
+      {#if needsFormLicenseGate && !studio.downloadSuccess}
+        <div
+          class="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200"
+          data-testid="form-gated-license-box"
+        >
+          <p>{i18n.t.hubModal.formGatedLicenseNotice}</p>
+          <label class="mt-2 flex cursor-pointer items-start gap-2 font-medium">
+            <input
+              type="checkbox"
+              class="mt-0.5 size-3.5 shrink-0 accent-primary"
+              bind:checked={formLicenseAccepted}
+              data-testid="form-gated-license-checkbox"
+            >
+            <span>{i18n.t.hubModal.formGatedLicenseCheckbox}</span>
+          </label>
+        </div>
+      {/if}
+
       <div class="mt-5 flex justify-end gap-2">
         <button
           type="button"
@@ -260,8 +295,13 @@
           <button
             type="button"
             class="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            onclick={() => studio.confirmHubDownload()}
-            disabled={studio.downloading}
+            onclick={() => {
+              if (needsFormLicenseGate) {
+                recordFormGatedLicenseAcceptance(model.slug, model.license ?? "");
+              }
+              void studio.confirmHubDownload();
+            }}
+            disabled={studio.downloading || (needsFormLicenseGate && !formLicenseAccepted)}
           >
             <CloudDownload class="size-4" />
             {studio.downloading
