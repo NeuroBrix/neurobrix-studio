@@ -723,6 +723,7 @@ mod tests {
             top_k: loaded.top_k,
             repetition_penalty: loaded.repetition_penalty,
             seed: loaded.seed,
+            enable_thinking: None,
             accept_slow: false,
         };
         let body = crate::engine::inference::build_chat_completion_body(&req);
@@ -763,6 +764,7 @@ mod tests {
             top_k: loaded.top_k,
             repetition_penalty: loaded.repetition_penalty,
             seed: loaded.seed,
+            enable_thinking: None,
             accept_slow: false,
         };
         let body = crate::engine::inference::build_chat_completion_body(&req);

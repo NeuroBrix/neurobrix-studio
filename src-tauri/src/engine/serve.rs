@@ -127,6 +127,66 @@ pub struct RuntimeQuantSummary {
     pub load_s: Option<f64>,
 }
 
+/// Container-driven capabilities returned by `GET /v1/capabilities`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilities {
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub inputs: CapabilityInputs,
+    #[serde(default)]
+    pub controls: CapabilityControls,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityInputs {
+    #[serde(default)]
+    pub text: bool,
+    #[serde(default)]
+    pub image: bool,
+    #[serde(default)]
+    pub video: bool,
+    #[serde(default)]
+    pub audio: bool,
+    #[serde(default, alias = "reference_audio")]
+    pub reference_audio: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityControls {
+    #[serde(default, alias = "negative_prompt")]
+    pub negative_prompt: bool,
+    #[serde(default)]
+    pub thinking: ThinkingCapability,
+    #[serde(default)]
+    pub voices: VoicesCapability,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingCapability {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicesCapability {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub cloning: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "state",
@@ -143,11 +203,15 @@ pub enum ServeStatus {
         port: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         runtime_quant: Option<RuntimeQuantSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capabilities: Option<ModelCapabilities>,
     },
     RunningExternal {
         models: Vec<String>,
         base_url: String,
         port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capabilities: Option<ModelCapabilities>,
     },
     Failed {
         reason: String,
@@ -903,18 +967,21 @@ impl ServeManager {
 
         match probe_models(&base_url).await {
             Ok(models) => {
+                let capabilities = probe_capabilities(&base_url).await;
                 if let Some((model, owned_port, runtime_quant)) = owned_info {
                     ServeStatus::RunningOwned {
                         model,
                         base_url: Self::base_url(owned_port),
                         port: owned_port,
                         runtime_quant,
+                        capabilities,
                     }
                 } else {
                     ServeStatus::RunningExternal {
                         models,
                         base_url,
                         port: probe_port,
+                        capabilities,
                     }
                 }
             }
@@ -1013,10 +1080,12 @@ impl ServeManager {
 
         // If an external daemon is already listening on this port, do not collide or kill it.
         if let Ok(models) = probe_models(&base_url).await {
+            let capabilities = probe_capabilities(&base_url).await;
             return ServeStatus::RunningExternal {
                 models,
                 base_url,
                 port: config.port,
+                capabilities,
             };
         }
 
@@ -1065,7 +1134,7 @@ impl ServeManager {
         cmd.args(&args)
             .envs(envs)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
         let mut child = match cmd.spawn() {
@@ -1079,6 +1148,25 @@ impl ServeManager {
         };
 
         let stderr_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(mut pipe) = child.stdout.take() {
+            let sink = Arc::clone(&stderr_buf);
+            thread::spawn(move || {
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let text = String::from_utf8_lossy(&chunk[..n]);
+                            if let Ok(mut buf) = sink.lock() {
+                                if buf.len() < MAX_STDERR_BYTES {
+                                    buf.push_str(&text);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
         if let Some(mut pipe) = child.stderr.take() {
             let sink = Arc::clone(&stderr_buf);
             thread::spawn(move || {
@@ -1157,11 +1245,13 @@ impl ServeManager {
                     .lock()
                     .ok()
                     .and_then(|s| parse_runtime_quant_from_log(&s));
+                let capabilities = probe_capabilities(&base_url).await;
                 return ServeStatus::RunningOwned {
                     model: config.model,
                     base_url,
                     port: config.port,
                     runtime_quant,
+                    capabilities,
                 };
             }
 
@@ -1215,6 +1305,28 @@ impl Drop for ServeManager {
     fn drop(&mut self) {
         self.stop_owned_sync();
     }
+}
+
+#[derive(Deserialize)]
+struct CapabilitiesEnvelope {
+    capabilities: ModelCapabilities,
+}
+
+async fn probe_capabilities(base_url: &str) -> Option<ModelCapabilities> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(format!("{base_url}/capabilities"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let parsed: CapabilitiesEnvelope = resp.json().await.ok()?;
+    Some(parsed.capabilities)
 }
 
 #[derive(Deserialize)]
@@ -1552,6 +1664,7 @@ mod tests {
             base_url: "http://127.0.0.1:8765/v1".into(),
             port: 8765,
             runtime_quant: None,
+            capabilities: None,
         };
         let v = serde_json::to_value(&owned).expect("serialize RunningOwned");
         assert_eq!(v["state"], "running_owned");
@@ -1562,11 +1675,43 @@ mod tests {
             models: vec!["Z-Image-Turbo".into()],
             base_url: "http://127.0.0.1:8765/v1".into(),
             port: 8765,
+            capabilities: None,
         };
         let v2 = serde_json::to_value(&external).expect("serialize RunningExternal");
         assert_eq!(v2["state"], "running_external");
         assert_eq!(v2["baseUrl"], "http://127.0.0.1:8765/v1");
         assert!(v2.get("base_url").is_none());
+    }
+
+    #[test]
+    fn capabilities_envelope_deserializes_engine_v1_capabilities_payload() {
+        let raw = r#"{
+            "object": "neurobrix.capabilities",
+            "model": "Qwen3-VL-30B-A3B-Thinking",
+            "family": "vlm",
+            "capabilities": {
+                "family": "vlm",
+                "inputs": {
+                    "text": true,
+                    "image": true,
+                    "video": false,
+                    "audio": false,
+                    "reference_audio": false
+                },
+                "controls": {
+                    "negative_prompt": false,
+                    "thinking": { "supported": true, "default": true },
+                    "voices": { "supported": false, "default": null, "items": [], "cloning": false }
+                }
+            }
+        }"#;
+        let parsed: CapabilitiesEnvelope =
+            serde_json::from_str(raw).expect("parse v1/capabilities envelope");
+        assert_eq!(parsed.capabilities.family, "vlm");
+        assert!(parsed.capabilities.inputs.image);
+        assert!(!parsed.capabilities.controls.negative_prompt);
+        assert!(parsed.capabilities.controls.thinking.supported);
+        assert_eq!(parsed.capabilities.controls.thinking.default, Some(true));
     }
 
     #[test]

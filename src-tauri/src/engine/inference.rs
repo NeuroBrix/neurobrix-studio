@@ -64,6 +64,8 @@ pub struct ChatStreamRequest {
     pub repetition_penalty: Option<f32>,
     #[serde(default)]
     pub seed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
     #[serde(default)]
     pub accept_slow: bool,
 }
@@ -89,6 +91,8 @@ pub struct ChatCompletionBody<'a> {
     pub repetition_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
 }
 
 /// Build the serialized `/v1/chat/completions` body for a chat stream request.
@@ -107,6 +111,7 @@ pub fn build_chat_completion_body(req: &ChatStreamRequest) -> ChatCompletionBody
         top_k: req.top_k,
         repetition_penalty: req.repetition_penalty,
         seed: req.seed,
+        enable_thinking: req.enable_thinking,
     }
 }
 
@@ -187,6 +192,8 @@ pub struct ImageGenRequest {
     pub base_url: String,
     pub model: String,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
     pub size: Option<String>,
     pub steps: Option<u32>,
     #[serde(default)]
@@ -400,17 +407,22 @@ pub fn parse_sse_chunk(payload: &str) -> SseChunk {
     }
 }
 
-async fn generate_image_with_cancel(
-    req: ImageGenRequest,
-    output_dir: &Path,
-    mut cancel_rx: Option<oneshot::Receiver<()>>,
-) -> Result<GeneratedMedia, String> {
+/// Build the JSON payload sent to `/v1/images/generations`.
+pub fn build_image_generation_body(req: &ImageGenRequest) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": req.model,
         "prompt": req.prompt,
         "response_format": "b64_json",
     });
-    if let Some(size) = req.size {
+    if let Some(neg) = req
+        .negative_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body["negative_prompt"] = serde_json::json!(neg);
+    }
+    if let Some(size) = &req.size {
         body["size"] = serde_json::json!(size);
     }
     if let Some(steps) = req.steps {
@@ -422,6 +434,15 @@ async fn generate_image_with_cancel(
     if let Some(seed) = req.seed {
         body["seed"] = serde_json::json!(seed);
     }
+    body
+}
+
+async fn generate_image_with_cancel(
+    req: ImageGenRequest,
+    output_dir: &Path,
+    mut cancel_rx: Option<oneshot::Receiver<()>>,
+) -> Result<GeneratedMedia, String> {
+    let body = build_image_generation_body(&req);
 
     let client = build_image_client(req.accept_slow).map_err(|e| e.to_string())?;
 
@@ -619,6 +640,7 @@ mod tests {
             top_k: None,
             repetition_penalty: None,
             seed: None,
+            enable_thinking: None,
             accept_slow: false,
         }
     }
@@ -649,5 +671,51 @@ mod tests {
         let body = build_chat_completion_body(&req);
         let json = serde_json::to_value(&body).expect("serialize chat body");
         assert!(!json.as_object().expect("object").contains_key("max_tokens"));
+    }
+
+    #[test]
+    fn enable_thinking_is_omitted_when_none_and_forwarded_when_set() {
+        let mut req = sample_chat_request(None);
+        let omitted = serde_json::to_value(build_chat_completion_body(&req)).expect("serialize");
+        assert!(!omitted
+            .as_object()
+            .expect("obj")
+            .contains_key("enable_thinking"));
+
+        req.enable_thinking = Some(true);
+        let on = serde_json::to_value(build_chat_completion_body(&req)).expect("serialize");
+        assert_eq!(on.get("enable_thinking"), Some(&serde_json::json!(true)));
+
+        req.enable_thinking = Some(false);
+        let off = serde_json::to_value(build_chat_completion_body(&req)).expect("serialize");
+        assert_eq!(off.get("enable_thinking"), Some(&serde_json::json!(false)));
+    }
+
+    #[test]
+    fn image_generation_body_forwards_non_empty_negative_prompt() {
+        let base = ImageGenRequest {
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "PixArt-XL-2-1024-MS".into(),
+            prompt: "a red apple".into(),
+            negative_prompt: Some("   ".into()),
+            size: Some("1024x1024".into()),
+            steps: Some(20),
+            guidance_scale: Some(7.5),
+            seed: Some(42),
+            accept_slow: false,
+        };
+        let blank = build_image_generation_body(&base);
+        assert!(!blank
+            .as_object()
+            .expect("obj")
+            .contains_key("negative_prompt"));
+
+        let mut with_neg = base;
+        with_neg.negative_prompt = Some("blurry, artifacts".into());
+        let body = build_image_generation_body(&with_neg);
+        assert_eq!(
+            body.get("negative_prompt"),
+            Some(&serde_json::json!("blurry, artifacts"))
+        );
     }
 }

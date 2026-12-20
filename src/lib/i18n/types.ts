@@ -94,6 +94,11 @@ export interface Messages {
     torchPreflightSwitchedNotice: string;
     torchPreflightInstallHint: string;
     torchPreflightDismiss: string;
+    thinkingToggle: string;
+    thinkingOn: string;
+    thinkingOff: string;
+    negativePromptLabel: string;
+    negativePromptPlaceholder: string;
   };
   hubModal: {
     title: string;
@@ -139,6 +144,8 @@ export interface Messages {
       cliTaskFailed: string;
     };
     licenseLabel: string;
+    formGatedLicenseNotice: string;
+    formGatedLicenseCheckbox: string;
     confirmDownload: string;
     cancel: string;
     done: string;
@@ -162,6 +169,9 @@ export interface Messages {
   families: {
     LLM: string;
     CODE: string;
+    REASONING: string;
+    MEDICAL: string;
+    SCIENTIFIC: string;
     MULTIMODAL: string;
     VLM: string;
     AUDIO_LLM: string;
@@ -169,6 +179,7 @@ export interface Messages {
     VIDEO: string;
     TTS: string;
     STT: string;
+    MUSIC: string;
     UPSCALER: string;
     LOCAL: string;
     OTHER: string;

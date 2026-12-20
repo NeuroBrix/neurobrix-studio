@@ -26,6 +26,7 @@ import {
   listProjects,
   loadHistoryItem,
   loadSettings,
+  type ModelCapabilities,
   type ModelCatalog,
   type ModelPlanPreview,
   type NibuxAvailability,
@@ -214,6 +215,29 @@ export class StudioState {
   nibuxLogs = $state<NibuxLogLine[]>([]);
   private nibuxStreamLastId: Partial<Record<"stdout" | "stderr", string>> = {};
 
+  // Capability-driven per-session inference controls (/v1/capabilities)
+  enableThinking = $state<boolean | null>(null);
+  negativePrompt = $state("");
+
+  activeCapabilities = $derived.by((): ModelCapabilities | null => {
+    if (
+      this.serveStatus.state === "running_owned" ||
+      this.serveStatus.state === "running_external"
+    ) {
+      return this.serveStatus.capabilities ?? null;
+    }
+    return null;
+  });
+
+  effectiveThinking = $derived.by((): boolean => {
+    if (this.enableThinking !== null) return this.enableThinking;
+    return this.activeCapabilities?.controls?.thinking?.default ?? true;
+  });
+
+  toggleThinking(): void {
+    this.enableThinking = !this.effectiveThinking;
+  }
+
   activeBaseUrl = $derived.by(() => {
     if (
       this.serveStatus.state === "running_owned" ||
@@ -380,6 +404,10 @@ export class StudioState {
       return;
     }
     this.inferenceError = null;
+    if (this.selectedModel?.slug !== model.slug) {
+      this.enableThinking = null;
+      this.negativePrompt = "";
+    }
     this.selectedModel = model;
   }
 
@@ -982,10 +1010,14 @@ export class StudioState {
       this.messages = [...this.messages, userMsg];
 
       if (capturedModel.category === "IMAGE") {
+        const trimmedNegative = this.activeCapabilities?.controls?.negativePrompt
+          ? this.negativePrompt.trim() || undefined
+          : undefined;
         const media = await generateImage({
           baseUrl: this.activeBaseUrl,
           model: capturedModel.slug,
           prompt: trimmed,
+          negativePrompt: trimmedNegative,
           size: this.settings.imageSize,
           steps: this.settings.imageSteps,
           guidanceScale: this.settings.imageGuidanceScale,
@@ -1022,6 +1054,9 @@ export class StudioState {
             ? Math.floor(this.settings.maxTokens)
             : undefined;
 
+        const thinkingSupported = Boolean(this.activeCapabilities?.controls?.thinking?.supported);
+        const thinkingValue = thinkingSupported ? this.effectiveThinking : undefined;
+
         await streamChat(
           {
             baseUrl: this.activeBaseUrl,
@@ -1033,6 +1068,7 @@ export class StudioState {
             topK: this.settings.topK,
             repetitionPenalty: this.settings.repetitionPenalty,
             seed: this.settings.seed,
+            ...(thinkingValue !== undefined ? { enableThinking: thinkingValue } : {}),
             acceptSlow: options?.acceptSlow,
           },
           (ev) => {
