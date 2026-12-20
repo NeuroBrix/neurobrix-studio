@@ -304,6 +304,31 @@ async fn engine_check_release(current_version: Option<String>) -> ReleaseCheck {
     engine::catalog::check_latest_release(current_version).await
 }
 
+/// Record an [`engine::installer::Executed`] outcome into `settings` unless the
+/// plan was intentionally skipped (e.g. an editable source install left untouched).
+/// Returns `true` when `settings` was updated and should be persisted.
+fn apply_engine_install_outcome(
+    settings: &mut StudioSettings,
+    executed: &engine::installer::Executed,
+    finished_at: u64,
+) -> bool {
+    if executed.skipped {
+        return false;
+    }
+    let path = executed
+        .new_engine_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    settings.record_engine_install(
+        executed.outcome.success,
+        &executed.outcome.message,
+        path.as_deref(),
+        executed.setup_completed,
+        finished_at,
+    );
+    true
+}
+
 #[tauri::command]
 async fn engine_upgrade(
     app: AppHandle,
@@ -334,33 +359,18 @@ async fn engine_upgrade(
     };
     match executed {
         Ok(executed) => {
-            if executed.skipped {
-                // Intentionally left untouched (e.g. an editable source install): preserve
-                // existing settings and setup bookkeeping instead of clearing them.
-                return executed.outcome;
-            }
             let mut settings = storage::load_settings(&data_dir);
-            // how it ended, failure included: the path when one was made, the setup time only
-            // when its setup finished, and the outcome (done or failed, its message, when)
-            let path = executed
-                .new_engine_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned());
-            settings.record_engine_install(
-                executed.outcome.success,
-                &executed.outcome.message,
-                path.as_deref(),
-                executed.setup_completed,
-                unix_now(),
-            );
-            if let Err(err) = storage::save_settings(&data_dir, &settings) {
-                return UpgradeOutcome {
-                    success: false,
-                    message: "The engine was installed, but Studio could not save its settings."
-                        .into(),
-                    diagnostics: Some(err),
-                    full_log: None,
-                };
+            if apply_engine_install_outcome(&mut settings, &executed, unix_now()) {
+                if let Err(err) = storage::save_settings(&data_dir, &settings) {
+                    return UpgradeOutcome {
+                        success: false,
+                        message:
+                            "The engine was installed, but Studio could not save its settings."
+                                .into(),
+                        diagnostics: Some(err),
+                        full_log: None,
+                    };
+                }
             }
             executed.outcome
         }
@@ -807,5 +817,66 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_engine_install_outcome_preserves_bookkeeping_when_skipped_and_records_otherwise() {
+        let mut settings = StudioSettings {
+            engine_executable_path: "/dev/venv/bin/neurobrix".into(),
+            ..StudioSettings::default()
+        };
+        settings.record_engine_install(true, "initial setup", None, true, 1_700_000_000);
+        let original_path = settings.engine_executable_path.clone();
+        let original_setup = settings.engine_setup_completed_at;
+        let original_outcome = settings.engine_install_outcome.clone();
+
+        let skipped = engine::installer::Executed {
+            outcome: UpgradeOutcome {
+                success: true,
+                message: "The engine is an editable source install and was left untouched.".into(),
+                diagnostics: None,
+                full_log: None,
+            },
+            new_engine_path: None,
+            setup_completed: false,
+            skipped: true,
+        };
+        assert!(!apply_engine_install_outcome(
+            &mut settings,
+            &skipped,
+            1_700_000_100
+        ));
+        assert_eq!(settings.engine_executable_path, original_path);
+        assert_eq!(settings.engine_setup_completed_at, original_setup);
+        assert_eq!(settings.engine_install_outcome, original_outcome);
+
+        let recorded = engine::installer::Executed {
+            outcome: UpgradeOutcome {
+                success: true,
+                message: "updated".into(),
+                diagnostics: None,
+                full_log: None,
+            },
+            new_engine_path: Some(std::path::PathBuf::from("/data/engine-env/bin/neurobrix")),
+            setup_completed: true,
+            skipped: false,
+        };
+        assert!(apply_engine_install_outcome(
+            &mut settings,
+            &recorded,
+            1_700_000_200
+        ));
+        assert_eq!(
+            settings.engine_executable_path,
+            "/data/engine-env/bin/neurobrix"
+        );
+        assert_eq!(settings.engine_setup_completed_at, Some(1_700_000_200));
+        assert_eq!(
+            settings
+                .engine_install_outcome
+                .as_ref()
+                .map(|o| (o.message.as_str(), o.finished_at)),
+            Some(("updated", 1_700_000_200))
+        );
     }
 }

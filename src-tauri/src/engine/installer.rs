@@ -1921,6 +1921,39 @@ mod tests {
         assert!(!is_engine_editable_pth("other_neurobrix.pth"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unrelated_pth_in_managed_env_site_packages_still_allows_pip_upgrade() {
+        let root = std::env::temp_dir().join(format!(
+            "studio-unrelated-pth-managed-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let studio_data = root.join("studio-data");
+        let managed = studio_data.join(MANAGED_ENV_DIR);
+        let bin = managed.join("bin");
+        let sp = managed.join("lib").join("python3.11").join("site-packages");
+        let dist = sp.join("neurobrix-0.7.11.dist-info");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&dist).unwrap();
+        let engine = bin.join("neurobrix");
+        let python = bin.join("python3");
+        std::fs::write(&engine, "#!/bin/sh\n").unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(dist.join("METADATA"), "Name: neurobrix\nVersion: 0.7.11\n").unwrap();
+        std::fs::write(sp.join("neurobrix_plugins.pth"), "/opt/plugins\n").unwrap();
+        std::fs::write(
+            sp.join("__editable__.neurobrix_tools-1.0.pth"),
+            "/opt/tools\n",
+        )
+        .unwrap();
+
+        assert!(!is_editable_install(&engine));
+        let chosen = plan(Some(&engine), &studio_data, false, &|p| p.is_file());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(chosen, InstallPlan::PipUpgrade { python });
+    }
+
     #[test]
     fn editable_install_via_windows_lib_site_packages_layout_is_detected() {
         let root =
