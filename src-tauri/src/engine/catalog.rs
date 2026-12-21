@@ -138,7 +138,7 @@ struct HubModelRaw {
     file_size: Option<serde_json::Value>,
     #[serde(default)]
     metadata: Option<HubModelMetadata>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_specialties")]
     specialties: Vec<String>,
 }
 
@@ -172,6 +172,30 @@ fn normalize_specialties(values: impl IntoIterator<Item = String>) -> Vec<String
     out
 }
 
+/// Parse a JSON value as a tolerant list of specialty strings: `null`, absent, or
+/// non-array values yield an empty list; non-string elements are skipped; valid strings
+/// are trimmed and deduplicated preserving order. Shared by both Hub API and local
+/// `manifest.json` readers.
+fn parse_specialties_value(value: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    normalize_specialties(
+        items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned),
+    )
+}
+
+fn deserialize_specialties<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(parse_specialties_value(value.as_ref()))
+}
+
 /// Root `"specialties"` list recorded in an installed model's `manifest.json`.
 /// Returns an empty list when the manifest is absent, unreadable, or carries no valid list.
 pub fn local_manifest_specialties(cache_dir: &std::path::Path, entry: &str) -> Vec<String> {
@@ -181,18 +205,7 @@ pub fn local_manifest_specialties(cache_dir: &std::path::Path, entry: &str) -> V
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
     };
-    let Some(items) = manifest
-        .get("specialties")
-        .and_then(serde_json::Value::as_array)
-    else {
-        return Vec::new();
-    };
-    normalize_specialties(
-        items
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_owned),
-    )
+    parse_specialties_value(manifest.get("specialties"))
 }
 
 /// `neurobrix list --json`: each installed model's name and its cache entry (folder).
@@ -1407,6 +1420,66 @@ mod tests {
             .find(|m| m.slug == "chatterbox")
             .expect("offline chatterbox");
         assert_eq!(offline_chatter.specialties, vec!["voice-cloning"]);
+    }
+
+    #[test]
+    fn hub_models_array_tolerates_null_and_mixed_specialties_rows() {
+        let payload = serde_json::json!([
+            {
+                "slug": "org/null-row",
+                "name": "null-row",
+                "org": "org",
+                "category": "LLM",
+                "specialties": null
+            },
+            {
+                "slug": "org/mixed-row",
+                "name": "mixed-row",
+                "org": "org",
+                "category": "MULTIMODAL",
+                "specialties": ["medical", 42, null, " custom-tag ", "medical", {"bad": 1}]
+            },
+            {
+                "slug": "org/scalar-row",
+                "name": "scalar-row",
+                "org": "org",
+                "category": "LLM",
+                "specialties": "not-an-array"
+            },
+            {
+                "slug": "org/good-row",
+                "name": "good-row",
+                "org": "org",
+                "category": "LLM",
+                "specialties": ["formal-math"]
+            }
+        ]);
+        let parsed: Vec<HubModelRaw> = serde_json::from_value(payload)
+            .expect("malformed row specialties must not fail hub catalogue");
+        assert_eq!(parsed.len(), 4);
+        assert!(parsed[0].specialties.is_empty());
+        assert_eq!(parsed[1].specialties, vec!["medical", "custom-tag"]);
+        assert!(parsed[2].specialties.is_empty());
+        assert_eq!(parsed[3].specialties, vec!["formal-math"]);
+
+        let catalog = merge_catalog(parsed, &LocalModels::default());
+        assert!(catalog.hub_reachable);
+        assert_eq!(catalog.total_models, 4);
+        let all_models: Vec<&CatalogModel> = catalog
+            .families
+            .iter()
+            .flat_map(|f| f.models.iter())
+            .collect();
+        let good = all_models
+            .iter()
+            .find(|m| m.slug == "org/good-row")
+            .expect("good row");
+        assert_eq!(good.specialties, vec!["formal-math"]);
+        let mixed = all_models
+            .iter()
+            .find(|m| m.slug == "org/mixed-row")
+            .expect("mixed row");
+        assert_eq!(mixed.specialties, vec!["medical", "custom-tag"]);
     }
 
     #[test]
