@@ -184,11 +184,30 @@ export interface Messages {
     LOCAL: string;
     OTHER: string;
   };
+  specialties: {
+    general: string;
+    code: string;
+    reasoning: string;
+    "formal-math": string;
+    medical: string;
+    "text-to-image": string;
+    "text-to-video": string;
+    "image-to-video": string;
+    "video-editing": string;
+    "photo-restoration": string;
+    "super-resolution": string;
+    "voice-cloning": string;
+    "voice-synthesis": string;
+    transcription: string;
+  };
   models: {
     title: string;
     subtitle: string;
     refresh: string;
     searchPlaceholder: string;
+    allFamilies: string;
+    allSpecialties: string;
+    specialtyFilterLabel: string;
     totalCount: string;
     hubOffline: string;
     installedBadge: string;

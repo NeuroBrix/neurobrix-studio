@@ -137,6 +137,8 @@ export interface CatalogModel {
   fileSizeBytes: number | null;
   installed: boolean;
   conversational: boolean;
+  /** Domain/task specialties from container manifest.json or Hub catalogue. */
+  specialties?: string[];
   /** The installed container is outside the versions the engine runs, and the update that fixes it;
    * absent or null: serve it (inside the range, or an engine that does not publish its range). */
   containerFit?: ContainerFit | null;

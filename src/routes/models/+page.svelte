@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CloudDownload, RefreshCw } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
+  import { collectSpecialties, filterCatalogFamilies } from "#lib/services/catalog-filter.js";
   import type { CatalogModel } from "#lib/services/studio.js";
   import { formatBytes } from "#lib/services/studio.js";
   import { isWorkspaceSupportedCategory, studio } from "#lib/states/studio.svelte.js";
@@ -9,24 +10,18 @@
 
   let query = $state("");
   let selectedFamily = $state<string>("ALL");
+  let selectedSpecialty = $state<string>("ALL");
 
-  const filteredFamilies = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    return studio.catalog.families
-      .filter((f) => selectedFamily === "ALL" || f.id === selectedFamily)
-      .map((f) => ({
-        ...f,
-        models: f.models.filter(
-          (m) =>
-            !q ||
-            m.name.toLowerCase().includes(q) ||
-            m.slug.toLowerCase().includes(q) ||
-            m.org.toLowerCase().includes(q) ||
-            f.id.toLowerCase().includes(q),
-        ),
-      }))
-      .filter((f) => f.models.length > 0);
-  });
+  const availableSpecialties = $derived(collectSpecialties(studio.catalog.families));
+
+  const filteredFamilies = $derived(
+    filterCatalogFamilies(studio.catalog.families, {
+      query,
+      selectedFamily,
+      selectedSpecialty,
+      specialtyLabel: (slug) => i18n.specialtyLabel(slug),
+    }),
+  );
 
   function runCommandFor(model: CatalogModel): string {
     const fam = (model.family || model.category || "").toLowerCase();
@@ -151,7 +146,7 @@
           ? 'bg-primary text-primary-foreground'
           : 'hover:bg-accent'}"
       >
-        ALL
+        {i18n.t.models.allFamilies}
       </button>
       {#each studio.catalog.families as family (family.id)}
         <button
@@ -169,6 +164,38 @@
     </div>
   </div>
 
+  {#if availableSpecialties.length > 0}
+    <div class="flex flex-wrap items-center gap-1.5">
+      <span class="text-xs font-medium text-muted-foreground">
+        {i18n.t.models.specialtyFilterLabel}:
+      </span>
+      <button
+        type="button"
+        onclick={() => {
+          selectedSpecialty = "ALL";
+        }}
+        class="rounded-full border px-2.5 py-1 text-xs font-medium {selectedSpecialty === 'ALL'
+          ? 'bg-primary text-primary-foreground'
+          : 'hover:bg-accent'}"
+      >
+        {i18n.t.models.allSpecialties}
+      </button>
+      {#each availableSpecialties as spec (spec)}
+        <button
+          type="button"
+          onclick={() => {
+            selectedSpecialty = spec;
+          }}
+          class="rounded-full border px-2.5 py-1 text-xs font-medium {selectedSpecialty === spec
+            ? 'bg-primary text-primary-foreground'
+            : 'hover:bg-accent'}"
+        >
+          {i18n.specialtyLabel(spec)}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   <div class="space-y-6">
     {#each filteredFamilies as group (group.id)}
       <div class="space-y-3">
@@ -184,6 +211,17 @@
               <div class="space-y-1.5">
                 <h3 class="truncate font-semibold">{model.name}</h3>
                 <p class="font-mono text-xs text-muted-foreground">{model.slug}</p>
+                {#if (model.specialties?.length ?? 0) > 0}
+                  <div class="flex flex-wrap gap-1 pt-0.5">
+                    {#each model.specialties ?? [] as spec (spec)}
+                      <span
+                        class="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground"
+                      >
+                        {i18n.specialtyLabel(spec)}
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
                 {#if model.description}
                   <p class="line-clamp-2 text-xs text-muted-foreground">{model.description}</p>
                 {/if}

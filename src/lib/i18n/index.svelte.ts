@@ -24,6 +24,11 @@ export class I18nState {
     const key = category.toUpperCase() as keyof Messages["families"];
     return this.t.families[key] ?? category;
   }
+
+  specialtyLabel(slug: string): string {
+    const key = slug.trim().toLowerCase() as keyof Messages["specialties"];
+    return this.t.specialties[key] ?? slug;
+  }
 }
 
 export const i18n = new I18nState();
