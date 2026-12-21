@@ -32,6 +32,11 @@ pub struct CatalogModel {
     pub file_size_bytes: Option<u64>,
     pub installed: bool,
     pub conversational: bool,
+    /// Domain/task specialties declared by the container manifest or Hub catalogue
+    /// (e.g. `["medical"]`, `["general", "text-to-image"]`). Unknown slugs are kept
+    /// verbatim; `family` remains the sole driver of runtime/UI controls.
+    #[serde(default)]
+    pub specialties: Vec<String>,
     /// The installed container is outside the versions the engine runs: Studio offers the
     /// update that fixes it (the model's or the engine's) instead of serving it.
     #[serde(default)]
@@ -133,6 +138,8 @@ struct HubModelRaw {
     file_size: Option<serde_json::Value>,
     #[serde(default)]
     metadata: Option<HubModelMetadata>,
+    #[serde(default)]
+    specialties: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +156,43 @@ pub fn local_container_version(cache_dir: &std::path::Path, entry: &str) -> Opti
         .iter()
         .find_map(|key| manifest.get(*key).and_then(serde_json::Value::as_str))
         .map(str::to_owned)
+}
+
+/// Normalize a list of specialty strings: trim whitespace, drop blanks, deduplicate
+/// while preserving order. Unknown values are kept verbatim.
+fn normalize_specialties(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in values {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+/// Root `"specialties"` list recorded in an installed model's `manifest.json`.
+/// Returns an empty list when the manifest is absent, unreadable, or carries no valid list.
+pub fn local_manifest_specialties(cache_dir: &std::path::Path, entry: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(cache_dir.join(entry).join("manifest.json")) else {
+        return Vec::new();
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(items) = manifest
+        .get("specialties")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    normalize_specialties(
+        items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned),
+    )
 }
 
 /// `neurobrix list --json`: each installed model's name and its cache entry (folder).
@@ -190,12 +234,18 @@ fn parse_size(value: Option<&serde_json::Value>) -> Option<u64> {
 pub struct LocalModels {
     pub slugs: HashSet<String>,
     pub fits: HashMap<String, ContainerFit>,
+    pub specialties: HashMap<String, Vec<String>>,
 }
 
 impl LocalModels {
     /// The fit of an installed model, looked up by the exact id the engine reported.
     fn fit_of(&self, id: &str) -> Option<ContainerFit> {
         self.fits.get(id).cloned()
+    }
+
+    /// The manifest specialties of an installed model, looked up by exact engine id.
+    fn specialties_of(&self, id: &str) -> Option<Vec<String>> {
+        self.specialties.get(id).filter(|s| !s.is_empty()).cloned()
     }
 }
 
@@ -220,24 +270,28 @@ pub fn read_local(configured_path: Option<&std::path::Path>) -> LocalModels {
         return LocalModels {
             slugs: parse_local_list_json(&list),
             fits: HashMap::new(),
+            specialties: HashMap::new(),
         };
     };
     let range = container_range::parse_range(record.supported_container_versions.as_ref());
-    let fits = record
-        .cache
-        .map(|cache| {
-            parse_local_entries(&list)
-                .into_iter()
-                .filter_map(|(name, entry)| {
-                    let local = local_container_version(&cache, &entry);
-                    container_range::fit(local.as_deref(), &range).map(|fit| (name, fit))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut fits = HashMap::new();
+    let mut specialties = HashMap::new();
+    if let Some(cache) = record.cache {
+        for (name, entry) in parse_local_entries(&list) {
+            let local = local_container_version(&cache, &entry);
+            if let Some(fit) = container_range::fit(local.as_deref(), &range) {
+                fits.insert(name.clone(), fit);
+            }
+            let specs = local_manifest_specialties(&cache, &entry);
+            if !specs.is_empty() {
+                specialties.insert(name, specs);
+            }
+        }
+    }
     LocalModels {
         slugs: parse_local_list_json(&list),
         fits,
+        specialties,
     }
 }
 
@@ -350,6 +404,14 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
             .and_then(|m| m.family)
             .unwrap_or_else(|| category.to_ascii_lowercase());
         let container_fit = installed.then(|| local.fit_of(&raw.slug)).flatten();
+        let hub_specs = normalize_specialties(raw.specialties);
+        let specialties = if !hub_specs.is_empty() {
+            hub_specs
+        } else if installed {
+            local.specialties_of(&raw.slug).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         seen_slugs.insert(raw.slug.clone());
 
         let model = CatalogModel {
@@ -357,6 +419,7 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
             name: raw.name,
             org: raw.org,
             conversational,
+            specialties,
             category: category.clone(),
             family,
             description: raw.description,
@@ -391,6 +454,7 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
                     file_size_bytes: None,
                     installed: true,
                     conversational,
+                    specialties: local.specialties_of(slug).unwrap_or_default(),
                     container_fit: local.fit_of(slug),
                 });
         }
@@ -421,6 +485,7 @@ fn offline_catalog(local: &LocalModels, warning: String) -> ModelCatalog {
         .cloned()
         .map(|slug| CatalogModel {
             container_fit: local.fit_of(&slug),
+            specialties: local.specialties_of(&slug).unwrap_or_default(),
             name: slug.rsplit('/').next().unwrap_or(&slug).to_owned(),
             org: slug.split_once('/').map_or("local", |(o, _)| o).to_owned(),
             slug,
@@ -1057,6 +1122,7 @@ mod tests {
             license: "Apache-2.0".into(),
             file_size: None,
             metadata: None,
+            specialties: Vec::new(),
         }
     }
 
@@ -1067,6 +1133,7 @@ mod tests {
         let local = LocalModels {
             slugs,
             fits: HashMap::new(),
+            specialties: HashMap::new(),
         };
         let catalog = merge_catalog(vec![hub_granite()], &local);
 
@@ -1113,6 +1180,7 @@ mod tests {
         let local = LocalModels {
             slugs,
             fits: HashMap::new(),
+            specialties: HashMap::new(),
         };
         let catalog = merge_catalog(vec![hub_granite()], &local);
 
@@ -1139,6 +1207,7 @@ mod tests {
             license: "Apache-2.0".into(),
             file_size: None,
             metadata: None,
+            specialties: Vec::new(),
         };
         let mut slugs = HashSet::new();
         slugs.insert("Sana_1600M_1024px_MultiLing".to_owned());
@@ -1146,6 +1215,7 @@ mod tests {
         let local = LocalModels {
             slugs,
             fits: HashMap::new(),
+            specialties: HashMap::new(),
         };
         let catalog = merge_catalog(vec![hub_sana], &local);
 
@@ -1194,6 +1264,7 @@ mod tests {
             license: "Apache-2.0".into(),
             file_size: None,
             metadata: None,
+            specialties: Vec::new(),
         };
         let hub_llm = HubModelRaw {
             slug: "org-b/shared-model".into(),
@@ -1204,12 +1275,14 @@ mod tests {
             license: "Apache-2.0".into(),
             file_size: None,
             metadata: None,
+            specialties: Vec::new(),
         };
         let mut slugs = HashSet::new();
         slugs.insert("shared-model".to_owned());
         let local = LocalModels {
             slugs,
             fits: HashMap::new(),
+            specialties: HashMap::new(),
         };
         let catalog = merge_catalog(vec![hub_image, hub_llm], &local);
         let local_group = catalog
@@ -1226,6 +1299,114 @@ mod tests {
             entry.conversational,
             "ambiguous bare Hub name across IMAGE and LLM must fall back to conversational=true"
         );
+    }
+
+    #[test]
+    fn local_manifest_specialties_reads_root_array_and_keeps_unknown_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "studio-manifest-specialties-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("medgemma")).unwrap();
+        std::fs::write(
+            dir.join("medgemma").join("manifest.json"),
+            r#"{"nbx_container_version":"0.2","specialties":["medical"," custom-domain ","medical","",42]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            local_manifest_specialties(&dir, "medgemma"),
+            vec!["medical".to_owned(), "custom-domain".to_owned()]
+        );
+
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        std::fs::write(
+            dir.join("plain").join("manifest.json"),
+            r#"{"nbx_container_version":"0.2"}"#,
+        )
+        .unwrap();
+        assert!(local_manifest_specialties(&dir, "plain").is_empty());
+        assert!(local_manifest_specialties(&dir, "missing").is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_catalog_propagates_hub_and_local_specialties_without_altering_family() {
+        let hub_med = HubModelRaw {
+            slug: "google/medgemma-2-E4B-it".into(),
+            name: "medgemma-2-E4B-it".into(),
+            org: "google".into(),
+            category: "MULTIMODAL".into(),
+            description: "Medical VLM".into(),
+            license: "apache-2.0".into(),
+            file_size: None,
+            metadata: Some(HubModelMetadata {
+                family: Some("multimodal".into()),
+            }),
+            specialties: vec!["medical".into(), "quantum-sim".into()],
+        };
+        let hub_prover = HubModelRaw {
+            slug: "deepseek-ai/DeepSeek-Prover-V2-7B".into(),
+            name: "DeepSeek-Prover-V2-7B".into(),
+            org: "deepseek-ai".into(),
+            category: "LLM".into(),
+            description: "Formal math".into(),
+            license: "MIT".into(),
+            file_size: None,
+            metadata: Some(HubModelMetadata {
+                family: Some("llm".into()),
+            }),
+            specialties: Vec::new(),
+        };
+        let mut slugs = HashSet::new();
+        slugs.insert("deepseek-ai/DeepSeek-Prover-V2-7B".to_owned());
+        slugs.insert("chatterbox".to_owned());
+        let mut specialties = HashMap::new();
+        specialties.insert(
+            "deepseek-ai/DeepSeek-Prover-V2-7B".to_owned(),
+            vec!["formal-math".to_owned()],
+        );
+        specialties.insert("chatterbox".to_owned(), vec!["voice-cloning".to_owned()]);
+        let local = LocalModels {
+            slugs,
+            fits: HashMap::new(),
+            specialties,
+        };
+
+        let catalog = merge_catalog(vec![hub_med, hub_prover], &local);
+
+        let mm = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "MULTIMODAL")
+            .expect("MULTIMODAL family");
+        assert_eq!(mm.models[0].family, "multimodal");
+        assert_eq!(mm.models[0].specialties, vec!["medical", "quantum-sim"]);
+
+        let llm = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LLM")
+            .expect("LLM family");
+        assert_eq!(llm.models[0].family, "llm");
+        assert_eq!(llm.models[0].specialties, vec!["formal-math"]);
+
+        let local_group = catalog
+            .families
+            .iter()
+            .find(|f| f.id == "LOCAL")
+            .expect("LOCAL family");
+        assert_eq!(local_group.models[0].slug, "chatterbox");
+        assert_eq!(local_group.models[0].specialties, vec!["voice-cloning"]);
+
+        let offline = offline_catalog(&local, "offline".into());
+        let offline_chatter = offline.families[0]
+            .models
+            .iter()
+            .find(|m| m.slug == "chatterbox")
+            .expect("offline chatterbox");
+        assert_eq!(offline_chatter.specialties, vec!["voice-cloning"]);
     }
 
     #[test]
