@@ -201,6 +201,7 @@ export const en: Messages = {
     allFamilies: "All families",
     allSpecialties: "All specialties",
     specialtyFilterLabel: "Specialty",
+    noMatchingModels: "No models match the current filter.",
     totalCount: "Catalogue total",
     hubOffline: "NeuroBrix Hub is unreachable - showing locally cached models only.",
     installedBadge: "Local",

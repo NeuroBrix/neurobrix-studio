@@ -44,16 +44,20 @@ describe("catalog specialties i18n and filtering", () => {
     }
   });
 
-  it("returns localized specialty labels and displays unknown values verbatim without throwing", () => {
+  it("returns localized specialty labels and displays unknown or prototype-key values verbatim without throwing", () => {
     const state = new I18nState();
     state.setLocale("fr");
     expect(state.specialtyLabel("formal-math")).toBe("Maths formelles");
     expect(state.specialtyLabel("medical")).toBe("Médical");
     expect(state.specialtyLabel("quantum-sim")).toBe("quantum-sim");
+    expect(state.specialtyLabel("constructor")).toBe("constructor");
+    expect(state.specialtyLabel("__proto__")).toBe("__proto__");
 
     state.setLocale("ar");
     expect(state.specialtyLabel("medical")).toBe("طبي");
     expect(state.specialtyLabel("unknown-slug")).toBe("unknown-slug");
+    expect(state.specialtyLabel("constructor")).toBe("constructor");
+    expect(state.specialtyLabel("__proto__")).toBe("__proto__");
   });
 
   it("collects unique specialties in canonical order followed by unknown slugs alphabetically", () => {
@@ -135,7 +139,7 @@ describe("catalog specialties i18n and filtering", () => {
     const bySlug = filterCatalogFamilies(families, {
       query: "formal-math",
       selectedFamily: "ALL",
-      selectedSpecialty: "ALL",
+      selectedSpecialty: null,
       specialtyLabel: label,
     });
     expect(bySlug.map((g) => g.models.map((m) => m.name))).toEqual([["DeepSeek-Prover-V2-7B"]]);
@@ -144,9 +148,39 @@ describe("catalog specialties i18n and filtering", () => {
     const byFrLabel = filterCatalogFamilies(families, {
       query: "maths formelles",
       selectedFamily: "ALL",
-      selectedSpecialty: "ALL",
+      selectedSpecialty: null,
       specialtyLabel: label,
     });
     expect(byFrLabel.map((g) => g.models.map((m) => m.name))).toEqual([["DeepSeek-Prover-V2-7B"]]);
+
+    // Prototype-key specialty ("constructor" / "__proto__") does not throw during search
+    const protoFamilies: FamilyGroup[] = [
+      {
+        id: "LOCAL",
+        models: [
+          makeModel({
+            slug: "custom/proto",
+            name: "proto-model",
+            specialties: ["constructor", "__proto__", "ALL"],
+          }),
+        ],
+      },
+    ];
+    expect(
+      filterCatalogFamilies(protoFamilies, {
+        query: "nonexistent",
+        selectedFamily: "ALL",
+        selectedSpecialty: null,
+        specialtyLabel: label,
+      }),
+    ).toEqual([]);
+    expect(
+      filterCatalogFamilies(protoFamilies, {
+        query: "",
+        selectedFamily: "ALL",
+        selectedSpecialty: "ALL",
+        specialtyLabel: label,
+      }).map((g) => g.models.map((m) => m.name)),
+    ).toEqual([["proto-model"]]);
   });
 });

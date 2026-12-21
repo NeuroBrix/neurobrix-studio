@@ -9,7 +9,7 @@
   let open = $state(false);
   let activeFamilyId = $state<string | null>(null);
   let query = $state("");
-  let selectedSpecialty = $state<string>("ALL");
+  let selectedSpecialty = $state<string | null>(null);
 
   const supportedFamilies = $derived<FamilyGroup[]>(
     studio.catalog.families
@@ -21,11 +21,16 @@
       .filter((f) => f.models.length > 0),
   );
   const availableSpecialties = $derived(collectSpecialties(supportedFamilies));
+  const effectiveSpecialty = $derived(
+    selectedSpecialty !== null && availableSpecialties.includes(selectedSpecialty)
+      ? selectedSpecialty
+      : null,
+  );
   const families = $derived<FamilyGroup[]>(
     filterCatalogFamilies(supportedFamilies, {
       query,
       selectedFamily: "ALL",
-      selectedSpecialty,
+      selectedSpecialty: effectiveSpecialty,
       specialtyLabel: (slug) => i18n.specialtyLabel(slug),
     }),
   );
@@ -119,11 +124,12 @@
           <div class="flex flex-wrap items-center gap-1">
             <button
               type="button"
+              aria-pressed={effectiveSpecialty === null}
               onclick={() => {
-                selectedSpecialty = "ALL";
+                selectedSpecialty = null;
               }}
-              class="rounded-full border px-2 py-0.5 text-[11px] font-medium {selectedSpecialty ===
-              'ALL'
+              class="rounded-full border px-2 py-0.5 text-[11px] font-medium {effectiveSpecialty ===
+              null
                 ? 'bg-primary text-primary-foreground'
                 : 'hover:bg-accent'}"
             >
@@ -132,10 +138,11 @@
             {#each availableSpecialties as spec (spec)}
               <button
                 type="button"
+                aria-pressed={effectiveSpecialty === spec}
                 onclick={() => {
                   selectedSpecialty = spec;
                 }}
-                class="rounded-full border px-2 py-0.5 text-[11px] font-medium {selectedSpecialty ===
+                class="rounded-full border px-2 py-0.5 text-[11px] font-medium {effectiveSpecialty ===
                 spec
                   ? 'bg-primary text-primary-foreground'
                   : 'hover:bg-accent'}"
@@ -157,7 +164,11 @@
           </p>
           {#if families.length === 0}
             <p class="px-2.5 py-3 text-xs text-muted-foreground">
-              {studio.catalogLoading ? "…" : i18n.t.models.hubOffline}
+              {studio.catalogLoading
+                ? "…"
+                : supportedFamilies.length > 0
+                  ? i18n.t.models.noMatchingModels
+                  : i18n.t.models.hubOffline}
             </p>
           {:else}
             <ul class="space-y-0.5">
