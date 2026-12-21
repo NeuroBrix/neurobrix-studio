@@ -69,7 +69,7 @@ export function filterCatalogFamilies(
   options: {
     query: string;
     selectedFamily: string;
-    selectedSpecialty: string;
+    selectedSpecialty: string | null;
     specialtyLabel: (slug: string) => string;
   },
 ): FamilyGroup[] {
@@ -80,7 +80,7 @@ export function filterCatalogFamilies(
       ...f,
       models: f.models.filter((m) => {
         if (
-          selectedSpecialty !== "ALL" &&
+          selectedSpecialty !== null &&
           !(m.specialties ?? []).some(
             (s) => s.trim().toLowerCase() === selectedSpecialty.toLowerCase(),
           )

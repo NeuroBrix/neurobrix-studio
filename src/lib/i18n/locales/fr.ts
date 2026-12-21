@@ -205,6 +205,7 @@ export const fr: Messages = {
     allFamilies: "Toutes les familles",
     allSpecialties: "Toutes les spécialités",
     specialtyFilterLabel: "Spécialité",
+    noMatchingModels: "Aucun modèle ne correspond au filtre actuel.",
     totalCount: "Total catalogue",
     hubOffline: "NeuroBrix Hub injoignable - affichage des modèles locaux uniquement.",
     installedBadge: "Local",

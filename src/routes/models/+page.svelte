@@ -10,15 +10,20 @@
 
   let query = $state("");
   let selectedFamily = $state<string>("ALL");
-  let selectedSpecialty = $state<string>("ALL");
+  let selectedSpecialty = $state<string | null>(null);
 
   const availableSpecialties = $derived(collectSpecialties(studio.catalog.families));
+  const effectiveSpecialty = $derived(
+    selectedSpecialty !== null && availableSpecialties.includes(selectedSpecialty)
+      ? selectedSpecialty
+      : null,
+  );
 
   const filteredFamilies = $derived(
     filterCatalogFamilies(studio.catalog.families, {
       query,
       selectedFamily,
-      selectedSpecialty,
+      selectedSpecialty: effectiveSpecialty,
       specialtyLabel: (slug) => i18n.specialtyLabel(slug),
     }),
   );
@@ -171,10 +176,11 @@
       </span>
       <button
         type="button"
+        aria-pressed={effectiveSpecialty === null}
         onclick={() => {
-          selectedSpecialty = "ALL";
+          selectedSpecialty = null;
         }}
-        class="rounded-full border px-2.5 py-1 text-xs font-medium {selectedSpecialty === 'ALL'
+        class="rounded-full border px-2.5 py-1 text-xs font-medium {effectiveSpecialty === null
           ? 'bg-primary text-primary-foreground'
           : 'hover:bg-accent'}"
       >
@@ -183,10 +189,11 @@
       {#each availableSpecialties as spec (spec)}
         <button
           type="button"
+          aria-pressed={effectiveSpecialty === spec}
           onclick={() => {
             selectedSpecialty = spec;
           }}
-          class="rounded-full border px-2.5 py-1 text-xs font-medium {selectedSpecialty === spec
+          class="rounded-full border px-2.5 py-1 text-xs font-medium {effectiveSpecialty === spec
             ? 'bg-primary text-primary-foreground'
             : 'hover:bg-accent'}"
         >

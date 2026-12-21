@@ -21,13 +21,17 @@ export class I18nState {
   }
 
   familyLabel(category: string): string {
-    const key = category.toUpperCase() as keyof Messages["families"];
-    return this.t.families[key] ?? category;
+    const key = category.toUpperCase();
+    return Object.hasOwn(this.t.families, key)
+      ? this.t.families[key as keyof Messages["families"]]
+      : category;
   }
 
   specialtyLabel(slug: string): string {
-    const key = slug.trim().toLowerCase() as keyof Messages["specialties"];
-    return this.t.specialties[key] ?? slug;
+    const key = slug.trim().toLowerCase();
+    return Object.hasOwn(this.t.specialties, key)
+      ? this.t.specialties[key as keyof Messages["specialties"]]
+      : slug;
   }
 }
 

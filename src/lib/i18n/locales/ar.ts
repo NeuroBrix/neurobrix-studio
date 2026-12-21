@@ -197,6 +197,7 @@ export const ar: Messages = {
     allFamilies: "كل العائلات",
     allSpecialties: "كل التخصصات",
     specialtyFilterLabel: "التخصص",
+    noMatchingModels: "لا توجد نماذج تطابق عامل التصفية الحالي.",
     totalCount: "إجمالي الكتالوج",
     hubOffline: "تعذر الوصول إلى مركز NeuroBrix - يتم عرض النماذج المحلية فقط.",
     installedBadge: "محلي",

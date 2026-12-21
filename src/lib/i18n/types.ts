@@ -208,6 +208,7 @@ export interface Messages {
     allFamilies: string;
     allSpecialties: string;
     specialtyFilterLabel: string;
+    noMatchingModels: string;
     totalCount: string;
     hubOffline: string;
     installedBadge: string;
