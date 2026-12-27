@@ -338,14 +338,23 @@ describe("a reply said aloud", () => {
   });
 
   test("is offered by a family that answers in text and in sound, and by no other", () => {
-    expect(keys(speaks)).toEqual(["reply_aloud", "voice", "reference_audio", "language", "task"]);
-    expect(mediaOptions(speaks)[1]).toMatchObject({ choices: ["Ethan"], placeholder: "Ethan" });
+    expect(keys(speaks)).toEqual([
+      "reply_as_image",
+      "reply_aloud",
+      "voice",
+      "reference_audio",
+      "language",
+      "task",
+    ]);
+    expect(mediaOptions(speaks)[2]).toMatchObject({ choices: ["Ethan"], placeholder: "Ethan" });
     expect(keys(announced("multimodal", { modes: ["text", "audio"] }))).toEqual([
       "reply_aloud",
       "language",
       "task",
     ]);
-    expect(keys(announced("multimodal", { modes: ["image", "audio"] }))).toEqual([]);
+    expect(keys(announced("multimodal", { modes: ["image", "audio"] }))).not.toContain(
+      "reply_aloud",
+    );
     expect(keys(announced("llm", { modes: ["text"] }))).toEqual([]);
   });
 
@@ -370,6 +379,52 @@ describe("a reply said aloud", () => {
       reference_audio: sound.dataUrl,
       language: "fr",
       task: "podcast",
+    });
+  });
+});
+
+describe("a reply drawn as an image", () => {
+  const both = announced("multimodal", {
+    modes: ["text", "image", "audio"],
+    // the engine names every input of which the chat needs any one
+    inputs: { image: true, video: true, required: ["text", "image", "video"] },
+  });
+  const drawn = { reply_as_image: "true" };
+
+  test("is the user's choice for a model that also talks, and the only reply of one that does not", () => {
+    expect(mediaRoute(both, undefined)).toBeNull();
+    expect(mediaRoute(both, undefined, { reply_as_image: "false" })).toBeNull();
+    expect(mediaRoute(both, undefined, drawn)).toBe("images");
+    expect(mediaRoute(announced("multimodal", { modes: ["image"] }), undefined)).toBe("images");
+    expect(mediaRoute(announced("vlm", { modes: ["text"] }), undefined, drawn)).toBeNull();
+    expect(mediaRoute(announced("tts", { modes: ["image"] }), undefined, drawn)).toBe("speech");
+    expect(mediaOptions(announced("vlm", { modes: ["text"] }))).toEqual([]);
+    expect(mediaOptions(announced("image", { modes: ["text", "image"] }))[0].key).toBe("size");
+  });
+
+  test("shows the image options in place of the chat's", () => {
+    const keys = mediaOptions(both, drawn).map((option) => option.key);
+    expect(keys.slice(0, 4)).toEqual(["reply_as_image", "input_image", "reference_image", "size"]);
+    expect(keys).not.toContain("reply_aloud");
+    expect(keys).not.toContain("input_video");
+    expect(chatInputs(both)).toEqual(["image", "video"]);
+    expect(chatInputs(both, drawn)).toEqual([]);
+    expect(goesWithoutText(both, [picture], drawn)).toBe(false);
+  });
+
+  test("needs words alone, carries the picture it starts from, and never its own choice", () => {
+    expect(buildMediaRequest(both, "images", "a cat", drawn)).toEqual({
+      fields: { prompt: "a cat" },
+    });
+    const started = { ...drawn, input_image: [picture], reply_aloud: "true" };
+    expect(buildMediaRequest(both, "images", "a cat", started)).toEqual({
+      fields: { prompt: "a cat", input_image: picture.dataUrl },
+    });
+    expect(sentFiles(both, started)).toEqual([picture]);
+    expect(() => buildMediaRequest(both, "images", "", drawn)).toThrow("missing: text");
+    expect(buildSpokenReply(both, started)).toEqual({});
+    expect(buildSpokenReply(both, { reply_as_image: "false", reply_aloud: "true" })).toEqual({
+      modalities: ["text", "audio"],
     });
   });
 });

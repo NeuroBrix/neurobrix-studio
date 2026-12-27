@@ -70,7 +70,7 @@ describe("65-model catalog families and capability strings across all 4 locales"
 
   it("has a label for every option shown first", () => {
     const everything = {
-      modes: ["i2v", "v2v", "inpainting", "text", "audio"],
+      modes: ["i2v", "v2v", "inpainting", "text", "image", "audio"],
       inputs: { image: true, video: true, audio: true, referenceAudio: true },
       controls: {
         strength: { supported: true },

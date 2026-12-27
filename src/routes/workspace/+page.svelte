@@ -75,9 +75,15 @@
 
   // what the served model takes, as the engine announces it
   const inChat = $derived(studio.workspaceMode === "chat");
-  const route = $derived(mediaRoute(studio.activeCapabilities, studio.selectedModel?.category));
-  const options = $derived(inChat ? mediaOptions(studio.activeCapabilities) : []);
-  const attachable = $derived(inChat ? chatInputs(studio.activeCapabilities) : []);
+  const route = $derived(
+    mediaRoute(studio.activeCapabilities, studio.selectedModel?.category, studio.mediaDraft),
+  );
+  const options = $derived(
+    inChat ? mediaOptions(studio.activeCapabilities, studio.mediaDraft) : [],
+  );
+  const attachable = $derived(
+    inChat ? chatInputs(studio.activeCapabilities, studio.mediaDraft) : [],
+  );
   const canSend = $derived(Boolean(promptDraft.trim()) || studio.sendsWithoutText);
 
   async function handleAttach(input: HTMLInputElement): Promise<void> {
@@ -692,7 +698,7 @@
       {i18n.t.media.startHint}
     </p>
   {/if}
-  {#if inChat && studio.attachments.length > 0}
+  {#if attachable.length > 0 && studio.attachments.length > 0}
     <ul class="flex flex-wrap gap-2" data-testid="attachments">
       {#each studio.attachments as file, index (index)}
         <li class="flex max-w-60 items-center gap-1.5 rounded-md border bg-muted/40 p-1.5 text-xs">
@@ -743,7 +749,7 @@
       {placeholder}
       class="min-h-[2.75rem] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none"
     ></textarea>
-    {#if studio.activeCapabilities?.controls.thinking.supported}
+    {#if !route && studio.activeCapabilities?.controls.thinking.supported}
       <button
         type="button"
         data-testid="thinking-toggle"

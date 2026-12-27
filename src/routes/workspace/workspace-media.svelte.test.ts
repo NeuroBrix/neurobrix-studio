@@ -181,3 +181,29 @@ test("a reply said aloud shows its text and its player, and the choice is offere
     .element(screen.getByLabelText("Spoken reply", { exact: true }).first())
     .toBeVisible();
 });
+
+test("choosing an image as the reply opens its options and sets the chat's aside", async () => {
+  serve(
+    "VLM",
+    announced("multimodal", {
+      modes: ["text", "image"],
+      inputs: { image: true },
+      controls: { thinking: { supported: true } },
+    }),
+  );
+  studio.attachments = [sample("image", "seen.png")];
+  const screen = await render(Workspace);
+  const input = () => screen.container.querySelector('[data-testid="attach-input"]');
+  const toggle = () => screen.container.querySelector('[data-testid="thinking-toggle"]');
+  await expect.element(screen.getByLabelText("Reply as an image", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("seen.png")).toBeVisible();
+  expect(input()).not.toBeNull();
+  expect(toggle()).not.toBeNull();
+  studio.setMediaOption("reply_as_image", "true");
+  await expect.element(screen.getByLabelText("Size", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("seen.png")).not.toBeInTheDocument();
+  expect(input()).toBeNull();
+  expect(toggle()).toBeNull();
+  studio.setMediaOption("reply_as_image", "false");
+  await expect.element(screen.getByText("seen.png")).toBeVisible();
+});

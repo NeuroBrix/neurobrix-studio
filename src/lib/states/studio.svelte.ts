@@ -1054,7 +1054,7 @@ export class StudioState {
       said.negative_prompt = this.negativePrompt.trim() || null;
     }
     // an empty field keeps the model's own value: a setting never replaces a default the engine announces
-    for (const { key, placeholder } of mediaOptions(this.activeCapabilities)) {
+    for (const { key, placeholder } of mediaOptions(this.activeCapabilities, this.mediaDraft)) {
       if (placeholder !== undefined && key !== "seed") delete said[key];
     }
     return Object.fromEntries(Object.entries(said).filter(([, value]) => value != null));
@@ -1159,7 +1159,7 @@ export class StudioState {
         return true;
       }
 
-      const route = mediaRoute(this.activeCapabilities, capturedModel.category);
+      const route = mediaRoute(this.activeCapabilities, capturedModel.category, mediaDraft);
       if (!route && !trimmed && attachments.length === 0) return true;
       const request = route
         ? buildMediaRequest(this.activeCapabilities, route, trimmed, mediaDraft)

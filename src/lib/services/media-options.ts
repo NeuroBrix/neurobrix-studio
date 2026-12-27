@@ -51,18 +51,34 @@ const FAMILY_ROUTES: Record<string, MediaRoute> = {
   stt: "transcriptions",
 };
 
-/** The route of the served model; null for one that answers in the chat. */
+function familyRoute(family: string | undefined): MediaRoute | null {
+  return FAMILY_ROUTES[(family ?? "").trim().toLowerCase()] ?? null;
+}
+
+/** Whether a model that talks also draws: the user then says which of the two the reply is. */
+function choosesItsReply(c: ModelCapabilities): boolean {
+  return (
+    !familyRoute(c.family) && ["text", "image"].every((mode) => c.modes.supported.includes(mode))
+  );
+}
+
+/** The route of the served model; null for a reply in the chat. */
 export function mediaRoute(
   capabilities: ModelCapabilities | null,
   category: string | undefined,
+  draft: OptionDraft = {},
 ): MediaRoute | null {
-  const family = capabilities?.family || category || "";
-  return FAMILY_ROUTES[family.trim().toLowerCase()] ?? null;
+  const route = familyRoute(capabilities?.family || category);
+  if (route || !capabilities?.modes.supported.includes("image")) return route;
+  return choosesItsReply(capabilities) && draft.reply_as_image !== "true" ? null : "images";
 }
 
 /** The files a chat message may carry to the served model. */
-export function chatInputs(capabilities: ModelCapabilities | null): Attachment["kind"][] {
-  if (!capabilities || mediaRoute(capabilities, undefined)) return [];
+export function chatInputs(
+  capabilities: ModelCapabilities | null,
+  draft: OptionDraft = {},
+): Attachment["kind"][] {
+  if (!capabilities || mediaRoute(capabilities, undefined, draft)) return [];
   return (["image", "audio", "video"] as const).filter((kind) => capabilities.inputs[kind]);
 }
 
@@ -119,7 +135,8 @@ function imageOptions(c: ModelCapabilities): MediaOption[] {
     ...when(edits, first("image", "input_image")),
     ...when(c.modes.supported.includes("inpainting"), first("image", "mask_image")),
     ...when(edits, first("image", "reference_image")),
-    ...when(c.inputs.video, first("video", "input_video")),
+    // a model that also talks watches a video to speak of it, not to draw
+    ...when(c.inputs.video && familyRoute(c.family) !== null, first("video", "input_video")),
     ...when(c.controls.strength.supported, first("number", "strength")),
     first("text", "size", { placeholder: announcedSize(c) }),
     first("integer", "steps"),
@@ -271,8 +288,11 @@ function spokenReplyOptions(c: ModelCapabilities): MediaOption[] {
   ];
 }
 
-/** The options the served model's route takes; none while its announcement is not known. */
-export function mediaOptions(capabilities: ModelCapabilities | null): MediaOption[] {
+/** The options of the reply `draft` asks for; none while the model's announcement is not known. */
+export function mediaOptions(
+  capabilities: ModelCapabilities | null,
+  draft: OptionDraft = {},
+): MediaOption[] {
   if (!capabilities) return [];
   const upscales = capabilities.family.toLowerCase() === "upscaler";
   const options = {
@@ -281,8 +301,11 @@ export function mediaOptions(capabilities: ModelCapabilities | null): MediaOptio
     speech: speechOptions,
     transcriptions: transcriptionOptions,
   };
-  const route = mediaRoute(capabilities, undefined);
-  return (route ? options[route] : spokenReplyOptions)(capabilities).map((option) => {
+  const route = mediaRoute(capabilities, undefined, draft);
+  return [
+    ...when(choosesItsReply(capabilities), first("boolean", "reply_as_image")),
+    ...(route ? options[route] : spokenReplyOptions)(capabilities),
+  ].map((option) => {
     const own = capabilities.defaults[option.key];
     const said = typeof own === "number" || typeof own === "string" ? String(own) : undefined;
     return { ...option, placeholder: option.placeholder ?? said };
@@ -302,7 +325,7 @@ export function goesWithoutText(
 ): boolean {
   if (!capabilities) return false;
   const given = (key: string) => filesOf(draft, key).length > 0;
-  switch (mediaRoute(capabilities, undefined)) {
+  switch (mediaRoute(capabilities, undefined, draft)) {
     case null:
       return attachments.length > 0;
     case "transcriptions":
@@ -380,7 +403,9 @@ export function buildMediaRequest(
       throw new MediaInputError("missing", "input_image");
     }
   } else {
-    for (const input of capabilities?.inputs.required ?? []) {
+    // what a model that also talks announces is for the chat, any one of several; to draw, it needs words
+    const required = familyRoute(capabilities?.family) ? capabilities?.inputs.required : ["text"];
+    for (const input of required ?? []) {
       if (input === "text" && !prompt) throw new MediaInputError("missing", "text");
       const key = REQUIRED_KEYS[route][input];
       if (key && filesOf(draft, key).length === 0) throw new MediaInputError("missing", key);
@@ -391,8 +416,9 @@ export function buildMediaRequest(
 
   const fields: Record<string, unknown> = {};
   if (prompt) fields[route === "speech" ? "input" : "prompt"] = prompt;
-  for (const option of mediaOptions(capabilities)) {
-    if (option.key === "file") continue;
+  for (const option of mediaOptions(capabilities, draft)) {
+    // the sound file goes beside the fields, and the choice of an image is the route itself
+    if (option.key === "file" || option.key === "reply_as_image") continue;
     const value = readOption(option, draft);
     if (value !== undefined) fields[option.key] = value;
   }
@@ -407,11 +433,11 @@ export function buildSpokenReply(
   draft: OptionDraft,
 ): Record<string, unknown> {
   const given: Record<string, unknown> = {};
-  for (const option of mediaOptions(capabilities)) {
+  for (const option of mediaOptions(capabilities, draft)) {
     const value = readOption(option, draft);
     if (value !== undefined) given[option.key] = value;
   }
-  const { reply_aloud, voice, ...rest } = given;
+  const { reply_as_image: _reply, reply_aloud, voice, ...rest } = given;
   if (reply_aloud !== true) return {};
   return { modalities: ["text", "audio"], ...(voice ? { audio: { voice } } : {}), ...rest };
 }
@@ -421,7 +447,7 @@ export function sentFiles(
   capabilities: ModelCapabilities | null,
   draft: OptionDraft,
 ): Attachment[] {
-  return mediaOptions(capabilities)
+  return mediaOptions(capabilities, draft)
     .filter((option) => isFileKind(option.kind))
     .flatMap((option) => filesOf(draft, option.key));
 }

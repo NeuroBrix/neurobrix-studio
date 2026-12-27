@@ -134,6 +134,7 @@ export const en: Messages = {
       response_format: "Answer format",
       outscale: "Scale factor",
       reply_aloud: "Spoken reply",
+      reply_as_image: "Reply as an image",
     },
   },
   hubModal: {

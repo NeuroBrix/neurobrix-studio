@@ -131,6 +131,7 @@ export const ar: Messages = {
       response_format: "صيغة الإجابة",
       outscale: "معامل التكبير",
       reply_aloud: "إجابة منطوقة",
+      reply_as_image: "الإجابة بصورة",
     },
   },
   hubModal: {

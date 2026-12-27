@@ -136,6 +136,25 @@ describe("what each family of model is sent, and what its answer shows", () => {
     expect(second.messages[1]).toEqual({ role: "assistant", content: "A cat." });
   });
 
+  test("a model that talks and draws is asked for an image, then talks again", async () => {
+    const state = serving("VLM", announced("multimodal", { modes: ["text", "image"] }));
+    mockGenerateMedia.mockResolvedValue({ media: [made("image/png", "/out/a.png")] });
+    state.mediaDraft = { reply_as_image: "true" };
+    await state.sendPrompt("A red fox.");
+    expect(mockStreamChat).not.toHaveBeenCalled();
+    const request = mockGenerateMedia.mock.calls[0][0];
+    expect(request).toMatchObject({ route: "images", fields: { prompt: "A red fox." } });
+    // its size, steps and guidance are its own, not the workspace's
+    for (const key of ["size", "steps", "guidance_scale", "reply_as_image"]) {
+      expect(request.fields).not.toHaveProperty(key);
+    }
+    expect(state.messages[1]).toMatchObject({ mediaPath: "/out/a.png", mediaMime: "image/png" });
+    state.mediaDraft = { reply_as_image: "false" };
+    await state.sendPrompt("What did you draw?");
+    expect(mockStreamChat).toHaveBeenCalledTimes(1);
+    expect(mockGenerateMedia).toHaveBeenCalledTimes(1);
+  });
+
   test("a file alone is a message for a model that reads it, never in the code tab", async () => {
     const state = serving("VLM", announced("vlm", { inputs: { image: true } }));
     expect(state.sendsWithoutText).toBe(false);

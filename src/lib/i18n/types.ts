@@ -147,7 +147,8 @@ export interface Messages {
       | "task"
       | "response_format"
       | "outscale"
-      | "reply_aloud",
+      | "reply_aloud"
+      | "reply_as_image",
       string
     >;
   };
