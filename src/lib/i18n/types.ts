@@ -83,6 +83,7 @@ export interface Messages {
     nibuxIdle: string;
     codeNeedsProject: string;
     codeNotDone: string;
+    codeRefused: string;
     projectLabel: string;
     noProject: string;
     editMemory: string;

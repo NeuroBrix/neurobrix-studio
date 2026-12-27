@@ -5,6 +5,7 @@ import {
   type CodeAccess,
   type CodeAccessGrant,
   type CodeAccessRequest,
+  refusedTool,
 } from "#lib/services/code-access.js";
 import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
@@ -1398,6 +1399,8 @@ export class StudioState {
       const taskId = makeId("nibux");
       this.nibuxTaskId = taskId;
       this.nibuxStreamLastId = {};
+      // Kept apart from the shown lines, which are bounded: a refusal is never lost with them.
+      const refused: string[] = [];
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -1417,20 +1420,26 @@ export class StudioState {
         },
         (ev) => {
           if (ev.event === "stdout") {
+            const tool = refusedTool(ev.line);
+            if (tool !== null && !refused.includes(tool)) refused.push(tool);
             this.applyNibuxOutput("stdout", ev.line, ev.replace === true);
           } else if (ev.event === "stderr") {
             this.applyNibuxOutput("stderr", ev.line, ev.replace === true);
           } else if (ev.event === "exited") {
             this.nibuxStreamLastId = {};
+            const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
+            const notDone =
+              refused.length > 0
+                ? `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`
+                : ev.exit_code === 0
+                  ? null
+                  : i18n.t.workspace.codeNotDone;
             this.nibuxLogs = [
               ...this.nibuxLogs,
               {
                 id: makeId("log"),
-                stream: ev.exit_code === 0 ? "system" : "stderr",
-                text:
-                  ev.exit_code === 0
-                    ? "[exited: 0]"
-                    : `[exited: ${ev.exit_code ?? "signal"}] ${i18n.t.workspace.codeNotDone}`,
+                stream: notDone === null ? "system" : "stderr",
+                text: notDone === null ? exited : `${exited} ${notDone}`,
               },
             ];
             this.nibuxRunning = false;

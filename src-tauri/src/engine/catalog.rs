@@ -434,7 +434,7 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
 /// A Hub entry is marked installed ONLY when the engine reports its exact Hub slug; a local
 /// cache directory without `name.json` (whose engine id is the bare folder name) keeps its
 /// exact local id so `neurobrix serve --model <id>` finds it, in the category of its container.
-/// A Hub entry nobody gives a category is left out and named in the warning.
+/// A Hub entry nobody gives a category is left out and named in the warning, unless it is installed.
 fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCatalog {
     let local_slugs = &local.slugs;
     let mut grouped: BTreeMap<String, Vec<CatalogModel>> = BTreeMap::new();
@@ -443,16 +443,19 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
 
     for raw in raw_models {
         let installed = local_slugs.contains(&raw.slug);
-        seen_slugs.insert(raw.slug.clone());
         let hub_family = raw.metadata.and_then(|m| m.family);
         let given = |value: &str| Some(value.trim().to_ascii_uppercase()).filter(|c| !c.is_empty());
         let Some(category) = given(&raw.category)
             .or_else(|| local.categories.get(&raw.slug).cloned())
             .or_else(|| hub_family.as_deref().and_then(given))
         else {
-            without_category.push(raw.slug);
+            // An installed one is not lost: it is listed below, as every local id the Hub did not place.
+            if !installed {
+                without_category.push(raw.slug);
+            }
             continue;
         };
+        seen_slugs.insert(raw.slug.clone());
         let conversational = is_conversational_category(&category);
         let family = hub_family.unwrap_or_else(|| category.to_ascii_lowercase());
         let container_fit = installed.then(|| local.fit_of(&raw.slug)).flatten();
@@ -1215,6 +1218,31 @@ mod tests {
             catalog.families.iter().all(|f| f.id != "LOCAL"),
             "exact Hub slug install must not duplicate into LOCAL"
         );
+    }
+
+    #[test]
+    fn an_installed_model_the_hub_lists_without_a_category_stays_in_the_list_once() {
+        let slug = "org/no-category";
+        let local = LocalModels {
+            slugs: HashSet::from([slug.to_owned()]),
+            ..LocalModels::default()
+        };
+        let raw: Vec<HubModelRaw> = serde_json::from_value(serde_json::json!([
+            {"slug": slug, "name": "no-category", "org": "org", "category": ""}
+        ]))
+        .expect("hub row");
+        let catalog = merge_catalog(raw, &local);
+        let listed: Vec<(&str, &str, bool)> = catalog
+            .families
+            .iter()
+            .flat_map(|f| {
+                f.models
+                    .iter()
+                    .map(|m| (f.id.as_str(), m.slug.as_str(), m.installed))
+            })
+            .collect();
+        assert_eq!(listed, [("LOCAL", slug, true)]);
+        assert_eq!(catalog.warning, None);
     }
 
     #[test]

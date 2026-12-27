@@ -24,3 +24,20 @@ export interface CodeAccessGrant {
   access: CodeAccess;
   workingDir: string;
 }
+
+/**
+ * The tool NBX Code refused, when `line` is a whole `decision` line of its JSON stream that says so
+ * (`ask` with nobody to ask, or `deny`); null for any other line, a line still being written included.
+ */
+export function refusedTool(line: string): string | null {
+  if (!line.includes('"decision"')) return null;
+  try {
+    const said: unknown = JSON.parse(line);
+    if (typeof said !== "object" || said === null) return null;
+    const { event, tool, verdict } = said as Record<string, unknown>;
+    if (event !== "decision" || (verdict !== "ask" && verdict !== "deny")) return null;
+    return typeof tool === "string" ? tool : "?";
+  } catch {
+    return null;
+  }
+}

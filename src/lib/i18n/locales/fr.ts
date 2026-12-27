@@ -66,6 +66,7 @@ export const fr: Messages = {
     nibuxIdle: "Prêt",
     codeNeedsProject: "Choisissez un dossier de projet avant de lancer une tâche de code.",
     codeNotDone: "La tâche n'est pas terminée : voir les lignes ci-dessus.",
+    codeRefused: "La tâche n'est pas faite, ces appels ont été refusés :",
     projectLabel: "Projet",
     noProject: "Aucun projet",
     editMemory: "Mémoire du projet (nibux.md)",

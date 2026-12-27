@@ -64,6 +64,7 @@ export const ar: Messages = {
     nibuxIdle: "جاهز",
     codeNeedsProject: "اختر مجلد مشروع قبل تشغيل مهمة برمجية.",
     codeNotDone: "لم تكتمل المهمة: راجع الأسطر أعلاه.",
+    codeRefused: "لم تُنجز المهمة، رُفضت هذه الاستدعاءات:",
     projectLabel: "المشروع",
     noProject: "بدون مشروع",
     editMemory: "ذاكرة المشروع (nibux.md)",
