@@ -564,12 +564,17 @@
                 </figure>
               {/each}
 
+              {#if !msg.mediaDataUrl || msg.spokenReply}
+                <div class="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                  {msg.content}
+                </div>
+              {/if}
               {#if msg.mediaDataUrl}
-                <div class="space-y-2">
+                <div class="space-y-2" class:mt-2={msg.spokenReply}>
                   <MediaView
                     kind={kindOfType(msg.mediaMime) ?? "image"}
                     src={msg.mediaDataUrl}
-                    label={msg.content}
+                    label={msg.spokenReply ? i18n.t.media.labels.reply_aloud : msg.content}
                   />
                   <div
                     class="flex items-center justify-between gap-2 text-xs text-muted-foreground"
@@ -584,10 +589,6 @@
                       {i18n.t.workspace.downloadAsset}
                     </a>
                   </div>
-                </div>
-              {:else}
-                <div class="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                  {msg.content}
                 </div>
               {/if}
             </article>

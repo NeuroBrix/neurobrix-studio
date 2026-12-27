@@ -280,6 +280,8 @@ export interface StoredMessage {
   mediaDataUrl?: string;
   mediaPath?: string;
   mediaMime?: string;
+  /** On an answer: its media is the answer said aloud, shown beside its text. */
+  spokenReply?: boolean;
   createdAt: number;
   /** On the first message the engine kept when it compacted: see `chat-history.ts`. */
   compaction?: Compaction;
@@ -358,6 +360,12 @@ export const streamEventSchema = v.variant("event", [
   v.object({
     event: v.literal("finish"),
     reason: v.string(),
+  }),
+  v.object({
+    event: v.literal("audio"),
+    dataUrl: v.string(),
+    savedPath: v.string(),
+    mimeType: v.string(),
   }),
   v.object({
     event: v.literal("done"),
@@ -855,6 +863,8 @@ export async function streamChat(
     repetitionPenalty?: number | null;
     seed?: number | null;
     enableThinking?: boolean | null;
+    /** The options of a spoken reply, named as the engine reads them. */
+    fields?: Record<string, unknown>;
     acceptSlow?: boolean;
   },
   onEvent: (ev: StreamEvent) => void,

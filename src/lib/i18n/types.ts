@@ -146,7 +146,8 @@ export interface Messages {
       | "speed"
       | "task"
       | "response_format"
-      | "outscale",
+      | "outscale"
+      | "reply_aloud",
       string
     >;
   };

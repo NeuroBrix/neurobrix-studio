@@ -130,6 +130,7 @@ export const ar: Messages = {
       task: "المهمة",
       response_format: "صيغة الإجابة",
       outscale: "معامل التكبير",
+      reply_aloud: "إجابة منطوقة",
     },
   },
   hubModal: {

@@ -249,6 +249,28 @@ function transcriptionOptions(c: ModelCapabilities): MediaOption[] {
   ];
 }
 
+/**
+ * The options of a reply said aloud, for a chat model whose family answers in text and in sound.
+ * The engine alone knows whether this very model speaks, and says so when it does not.
+ */
+function spokenReplyOptions(c: ModelCapabilities): MediaOption[] {
+  if (!["text", "audio"].every((mode) => c.modes.supported.includes(mode))) return [];
+  const { speech, voices } = c.controls;
+  return [
+    first("boolean", "reply_aloud"),
+    ...when(
+      voices.supported,
+      first("text", "voice", {
+        choices: voices.items.map((voice) => voice.id),
+        placeholder: voices.default ?? undefined,
+      }),
+    ),
+    ...when(voices.cloning || c.inputs.referenceAudio, first("audio", "reference_audio")),
+    first("text", "language", { choices: speech.languages }),
+    first("text", "task"),
+  ];
+}
+
 /** The options the served model's route takes; none while its announcement is not known. */
 export function mediaOptions(capabilities: ModelCapabilities | null): MediaOption[] {
   if (!capabilities) return [];
@@ -260,8 +282,7 @@ export function mediaOptions(capabilities: ModelCapabilities | null): MediaOptio
     transcriptions: transcriptionOptions,
   };
   const route = mediaRoute(capabilities, undefined);
-  if (!route) return [];
-  return options[route](capabilities).map((option) => {
+  return (route ? options[route] : spokenReplyOptions)(capabilities).map((option) => {
     const own = capabilities.defaults[option.key];
     const said = typeof own === "number" || typeof own === "string" ? String(own) : undefined;
     return { ...option, placeholder: option.placeholder ?? said };
@@ -378,6 +399,21 @@ export function buildMediaRequest(
   return route === "transcriptions" && file
     ? { fields, file: { name: file.name, dataUrl: file.dataUrl } }
     : { fields };
+}
+
+/** What a chat request carries for its reply to be said aloud; nothing unless it is asked for. */
+export function buildSpokenReply(
+  capabilities: ModelCapabilities | null,
+  draft: OptionDraft,
+): Record<string, unknown> {
+  const given: Record<string, unknown> = {};
+  for (const option of mediaOptions(capabilities)) {
+    const value = readOption(option, draft);
+    if (value !== undefined) given[option.key] = value;
+  }
+  const { reply_aloud, voice, ...rest } = given;
+  if (reply_aloud !== true) return {};
+  return { modalities: ["text", "audio"], ...(voice ? { audio: { voice } } : {}), ...rest };
 }
 
 /** The files of `draft` the request carries, for the message that shows what was sent. */

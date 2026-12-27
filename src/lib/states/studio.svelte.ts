@@ -10,6 +10,7 @@ import {
 import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
   buildMediaRequest,
+  buildSpokenReply,
   goesWithoutText,
   MediaInputError,
   mediaLabel,
@@ -1163,6 +1164,7 @@ export class StudioState {
       const request = route
         ? buildMediaRequest(this.activeCapabilities, route, trimmed, mediaDraft)
         : null;
+      const spoken = route ? {} : buildSpokenReply(this.activeCapabilities, mediaDraft);
       const files = route ? sentFiles(this.activeCapabilities, mediaDraft) : attachments;
       const userMsg: StoredMessage = {
         id: makeId("msg"),
@@ -1218,6 +1220,7 @@ export class StudioState {
             repetitionPenalty: this.settings.repetitionPenalty,
             seed: this.settings.seed,
             ...(thinkingValue !== undefined ? { enableThinking: thinkingValue } : {}),
+            ...(Object.keys(spoken).length > 0 ? { fields: spoken } : {}),
             acceptSlow: options?.acceptSlow,
           },
           (ev) => {
@@ -1237,6 +1240,14 @@ export class StudioState {
               const fact =
                 ev.event === "note" ? { engineNote: ev.text } : { finishReason: ev.reason };
               show(thread.map((m) => (m.id === assistantId ? { ...m, ...fact } : m)));
+            } else if (ev.event === "audio") {
+              const sound = {
+                mediaDataUrl: ev.dataUrl,
+                mediaPath: ev.savedPath,
+                mediaMime: ev.mimeType,
+                spokenReply: true,
+              };
+              show(thread.map((m) => (m.id === assistantId ? { ...m, ...sound } : m)));
             } else if (ev.event === "compaction" && capturedModel.conversational) {
               const { event: _event, ...compaction } = ev;
               try {

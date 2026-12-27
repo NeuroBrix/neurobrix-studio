@@ -37,7 +37,7 @@ NeuroBrix Studio is the official desktop client for the NeuroBrix inference engi
 
 - **Local `neurobrix serve --http` lifecycle:** Studio manages a local loopback `neurobrix serve --http` daemon for your selected model, respects any external daemon already running on the port without terminating it, and cleanly stops all Studio-owned processes on exit.
 - **Multi-family AI workspace:** Cascading Family → Model picker combining locally cached `.nbx` containers with the NeuroBrix Model Hub catalog, with explicit download confirmation and live import progress:
-  - **Chat** (LLM, Reasoning, Vision/Multimodal, Audio-LLM) with streaming responses and collapsible reasoning blocks, and with images, sounds, or videos attached to a message when the model reads them.
+  - **Chat** (LLM, Reasoning, Vision/Multimodal, Audio-LLM) with streaming responses and collapsible reasoning blocks, and with images, sounds, or videos attached to a message when the model reads them, and a reply said aloud when the model speaks.
   - **Code** tab integrating the local `nibux` coding agent with live streaming output and shared project memory (`nibux.md`).
   - **Image, Video, Speech (TTS), Transcription (STT), and Upscaler** families, each with the input files (a start image, a recording, the image to enlarge) and the options the engine announces for the model, and with asset download.
 - **NeuroBrix Hub sign-in:** Browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.

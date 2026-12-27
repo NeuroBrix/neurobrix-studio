@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { announced, sample } from "./capabilities.fixture.js";
 import {
   buildMediaRequest,
+  buildSpokenReply,
   chatInputs,
   goesWithoutText,
   kindOfType,
@@ -324,6 +325,51 @@ describe("the request that leaves", () => {
     const capabilities = announced("upscaler", { inputs: { image: true, video: true } });
     expect(buildMediaRequest(capabilities, "images", "", { input_video: [film] }).fields).toEqual({
       input_video: film.dataUrl,
+    });
+  });
+});
+
+describe("a reply said aloud", () => {
+  const speaks = announced("multimodal", {
+    modes: ["text", "image", "audio"],
+    controls: {
+      voices: { supported: true, items: [{ id: "Ethan" }], default: "Ethan", cloning: true },
+    },
+  });
+
+  test("is offered by a family that answers in text and in sound, and by no other", () => {
+    expect(keys(speaks)).toEqual(["reply_aloud", "voice", "reference_audio", "language", "task"]);
+    expect(mediaOptions(speaks)[1]).toMatchObject({ choices: ["Ethan"], placeholder: "Ethan" });
+    expect(keys(announced("multimodal", { modes: ["text", "audio"] }))).toEqual([
+      "reply_aloud",
+      "language",
+      "task",
+    ]);
+    expect(keys(announced("multimodal", { modes: ["image", "audio"] }))).toEqual([]);
+    expect(keys(announced("llm", { modes: ["text"] }))).toEqual([]);
+  });
+
+  test("is asked for under the engine's names, and only when the user wants it", () => {
+    expect(buildSpokenReply(null, { reply_aloud: "true" })).toEqual({});
+    expect(buildSpokenReply(speaks, { voice: "Ethan" })).toEqual({});
+    expect(buildSpokenReply(speaks, { reply_aloud: "false", voice: "Ethan" })).toEqual({});
+    expect(buildSpokenReply(speaks, { reply_aloud: "true" })).toEqual({
+      modalities: ["text", "audio"],
+    });
+    expect(
+      buildSpokenReply(speaks, {
+        reply_aloud: "true",
+        voice: " Ethan ",
+        reference_audio: [sound],
+        language: "fr",
+        task: "podcast",
+      }),
+    ).toEqual({
+      modalities: ["text", "audio"],
+      audio: { voice: "Ethan" },
+      reference_audio: sound.dataUrl,
+      language: "fr",
+      task: "podcast",
     });
   });
 });

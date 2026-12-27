@@ -158,3 +158,26 @@ test("a sound plays, a video plays, a picture shows, each saved under its own na
     [...container.querySelectorAll("a[download]")].map((a) => a.getAttribute("download")),
   ).toEqual(["said.wav", "film.mp4", "drawn.png"]);
 });
+
+test("a reply said aloud shows its text and its player, and the choice is offered", async () => {
+  serve("VLM", announced("multimodal", { modes: ["text", "audio"] }));
+  studio.messages = [
+    {
+      id: "said",
+      role: "assistant",
+      content: "It is a cat.",
+      createdAt: 0,
+      mediaDataUrl: "data:audio/wav;base64,AA",
+      mediaMime: "audio/wav",
+      mediaPath: "/out/speech_1.wav",
+      spokenReply: true,
+    },
+  ];
+  const screen = await render(Workspace);
+  await expect.element(screen.getByText("It is a cat.")).toBeVisible();
+  const player = screen.container.querySelector("audio[controls]");
+  expect(player?.getAttribute("aria-label")).toBe("Spoken reply");
+  await expect
+    .element(screen.getByLabelText("Spoken reply", { exact: true }).first())
+    .toBeVisible();
+});

@@ -70,7 +70,7 @@ describe("65-model catalog families and capability strings across all 4 locales"
 
   it("has a label for every option shown first", () => {
     const everything = {
-      modes: ["i2v", "v2v", "inpainting"],
+      modes: ["i2v", "v2v", "inpainting", "text", "audio"],
       inputs: { image: true, video: true, audio: true, referenceAudio: true },
       controls: {
         strength: { supported: true },
@@ -79,7 +79,7 @@ describe("65-model catalog families and capability strings across all 4 locales"
         stt: { tasks: ["translate"] },
       },
     };
-    const shown = ["image", "video", "upscaler", "tts", "stt"].flatMap((family) =>
+    const shown = ["image", "video", "upscaler", "tts", "stt", "multimodal"].flatMap((family) =>
       mediaOptions(announced(family, everything)).filter((option) => option.main),
     );
     // the text is written in the prompt: its label only names it when it is missing

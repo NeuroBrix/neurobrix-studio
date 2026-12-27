@@ -105,6 +105,37 @@ describe("what each family of model is sent, and what its answer shows", () => {
     expect(state.messages[2]).not.toHaveProperty("attachments");
   });
 
+  test("a reply said aloud is asked for, heard beside its text, and resent as text", async () => {
+    const speaks = announced("multimodal", {
+      modes: ["text", "audio"],
+      controls: { voices: { supported: true, items: [{ id: "Ethan" }], cloning: false } },
+    });
+    const state = serving("VLM", speaks);
+    mockStreamChat.mockImplementation(async (_request, onEvent) => {
+      onEvent({ event: "delta", content: "A cat." });
+      onEvent({ event: "audio", ...made("audio/wav", "/out/speech_1.wav") });
+      onEvent({ event: "done" });
+    });
+    state.mediaDraft = { reply_aloud: "true", voice: "Ethan" };
+    await state.sendPrompt("What is this?");
+    expect(mockStreamChat.mock.calls[0][0]).toMatchObject({
+      fields: { modalities: ["text", "audio"], audio: { voice: "Ethan" } },
+    });
+    const answer = {
+      content: "A cat.",
+      spokenReply: true,
+      mediaPath: "/out/speech_1.wav",
+      mediaMime: "audio/wav",
+    };
+    expect(state.messages[1]).toMatchObject(answer);
+    expect(mockSaveHistoryItem.mock.calls[0][0].messages[1]).toMatchObject(answer);
+    state.mediaDraft = {};
+    await state.sendPrompt("And now?");
+    const second = mockStreamChat.mock.calls[1][0] as { messages: unknown[] };
+    expect(second).not.toHaveProperty("fields");
+    expect(second.messages[1]).toEqual({ role: "assistant", content: "A cat." });
+  });
+
   test("a file alone is a message for a model that reads it, never in the code tab", async () => {
     const state = serving("VLM", announced("vlm", { inputs: { image: true } }));
     expect(state.sendsWithoutText).toBe(false);

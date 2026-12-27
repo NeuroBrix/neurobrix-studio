@@ -137,6 +137,10 @@ pub struct ChatStreamRequest {
     pub seed: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_thinking: Option<bool>,
+    /// The options of a spoken reply (`modalities`, `audio`, `reference_audio`...), named and
+    /// sent as the engine reads them.
+    #[serde(default)]
+    pub fields: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     pub accept_slow: bool,
 }
@@ -164,6 +168,8 @@ pub struct ChatCompletionBody<'a> {
     pub seed: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_thinking: Option<bool>,
+    #[serde(flatten)]
+    pub fields: &'a serde_json::Map<String, serde_json::Value>,
 }
 
 /// Build the serialized `/v1/chat/completions` body for a chat stream request.
@@ -189,6 +195,7 @@ pub fn build_chat_completion_body(
         repetition_penalty: req.repetition_penalty,
         seed: req.seed,
         enable_thinking: req.enable_thinking,
+        fields: &req.fields,
     })
 }
 
@@ -211,6 +218,8 @@ pub enum StreamEvent {
     Finish {
         reason: String,
     },
+    /// The answer said aloud, saved like any other file the engine makes.
+    Audio(GeneratedMedia),
     Done,
     Cancelled,
     Error {
@@ -251,6 +260,8 @@ pub struct SseChunk {
     pub compaction_error: Option<String>,
     /// Why the answer ended, on the chunk that ends it.
     pub finish_reason: Option<String>,
+    /// The answer said aloud: one whole sound file, in base64.
+    pub audio: Option<String>,
 }
 
 /// The engine's note on a reply, when its headers carry one.
@@ -358,6 +369,7 @@ impl InferenceManager {
         &self,
         req: ChatStreamRequest,
         access: &EngineAccess,
+        output_dir: &Path,
         on_event: Channel<StreamEvent>,
     ) -> Result<(), String> {
         // Cancel any previous stream cleanly before starting a new one.
@@ -411,7 +423,10 @@ impl InferenceManager {
             let _ = on_event.send(StreamEvent::Note { text });
         }
         let mut stream = resp.bytes_stream();
-        let mut buffer = String::new();
+        // Bytes, not text: a chunk may end inside a character. A spoken reply is one line of
+        // several megabytes, so what was already searched for its end is not searched again.
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut searched = 0;
 
         loop {
             tokio::select! {
@@ -431,10 +446,13 @@ impl InferenceManager {
                             return Err(msg);
                         }
                         Some(Ok(bytes)) => {
-                            buffer.push_str(&String::from_utf8_lossy(&bytes));
-                            while let Some(pos) = buffer.find('\n') {
-                                let line = buffer[..pos].trim().to_owned();
-                                buffer.drain(..=pos);
+                            buffer.extend_from_slice(&bytes);
+                            while let Some(found) = buffer[searched..].iter().position(|&b| b == b'\n') {
+                                let rest = buffer.split_off(searched + found + 1);
+                                let whole = std::mem::replace(&mut buffer, rest);
+                                searched = 0;
+                                let text = String::from_utf8_lossy(&whole);
+                                let line = text.trim();
                                 if line.is_empty() || line.starts_with(':') {
                                     continue;
                                 }
@@ -448,6 +466,9 @@ impl InferenceManager {
                                     if let Some((content, reasoning)) = chunk.delta {
                                         let _ = on_event.send(StreamEvent::Delta { content, reasoning });
                                     }
+                                    if let Some(audio) = chunk.audio {
+                                        let _ = on_event.send(spoken_reply(&audio, output_dir));
+                                    }
                                     if let Some(reason) = chunk.finish_reason {
                                         let _ = on_event.send(StreamEvent::Finish { reason });
                                     }
@@ -459,6 +480,7 @@ impl InferenceManager {
                                     }
                                 }
                             }
+                            searched = buffer.len();
                         }
                     }
                 }
@@ -484,6 +506,17 @@ impl InferenceManager {
             _ = rx => Err("Generation cancelled.".to_owned()),
             reply = request_media(req, access, output_dir) => reply,
         }
+    }
+}
+
+/// Saves the sound of a spoken reply; the text of the answer stands even when it cannot be.
+fn spoken_reply(audio: &str, output_dir: &Path) -> StreamEvent {
+    let saved = decode_base64(audio)
+        .and_then(|bytes| save_media(MediaRoute::Speech, &[bytes], output_dir))
+        .map(|mut files| files.remove(0));
+    match saved {
+        Ok(media) => StreamEvent::Audio(media),
+        Err(message) => StreamEvent::Error { message },
     }
 }
 
@@ -528,11 +561,16 @@ pub fn parse_sse_chunk(payload: &str) -> SseChunk {
         .and_then(|c| c.get("finish_reason"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
+    let audio = val
+        .pointer("/choices/0/delta/audio/data")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     SseChunk {
         delta,
         compaction,
         compaction_error,
         finish_reason,
+        audio,
     }
 }
 
@@ -871,6 +909,7 @@ mod tests {
             repetition_penalty: None,
             seed: None,
             enable_thinking: None,
+            fields: serde_json::Map::new(),
             accept_slow: false,
         }
     }
@@ -1123,6 +1162,124 @@ mod tests {
             format!("data:image/png;base64,{}", b64(PNG))
         );
         assert_eq!(reply.text, None);
+    }
+
+    /// The body Studio sent, and every event of the answer, for a chat served by `chunks`.
+    async fn chat(
+        fields: serde_json::Value,
+        chunks: &[serde_json::Value],
+        dir: &Path,
+    ) -> (serde_json::Value, Vec<serde_json::Value>) {
+        let mut body: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+        body.push_str("data: [DONE]\n\n");
+        let (url, served) = fake_engine("200 OK", "text/event-stream", body.into()).await;
+        let mut req = sample_chat_request(None);
+        req.base_url = url;
+        req.fields = fields.as_object().expect("fields").clone();
+        let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let channel = Channel::new(move |event| {
+            let tauri::ipc::InvokeResponseBody::Json(text) = event else {
+                panic!("an event is JSON");
+            };
+            let event = serde_json::from_str(&text).expect("event");
+            seen.lock().expect("events").push(event);
+            Ok(())
+        });
+        InferenceManager::new()
+            .chat_stream(req, &EngineAccess::default(), dir, channel)
+            .await
+            .expect("answered");
+        let sent = sent_json(&served.await.expect("served"));
+        let events = events.lock().expect("events").clone();
+        (sent, events)
+    }
+
+    #[tokio::test]
+    async fn a_spoken_reply_is_asked_for_and_saved_beside_its_text() {
+        let dir = OutputDir::new();
+        // longer than one read of the socket, so its line comes in several pieces
+        let mut sound = WAV.to_vec();
+        sound.resize(600_000, 7);
+        let fields = json!({ "modalities": ["text", "audio"], "audio": { "voice": "Ethan" } });
+        let chunks = [
+            json!({ "choices": [{ "delta": { "content": "\u{c9}t\u{e9}." } }] }),
+            json!({ "choices": [{ "delta": { "audio": { "id": "a", "data": b64(&sound) } } }] }),
+            json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }),
+        ];
+        let (sent, events) = chat(fields, &chunks, &dir.0).await;
+        assert_eq!(sent["modalities"], json!(["text", "audio"]));
+        assert_eq!(sent["audio"], json!({ "voice": "Ethan" }));
+        assert!(sent.get("fields").is_none());
+        let kinds: Vec<_> = events.iter().map(|e| e["event"].clone()).collect();
+        assert_eq!(kinds, ["delta", "audio", "finish", "done"]);
+        assert_eq!(events[0]["content"], "\u{c9}t\u{e9}.");
+        assert_eq!(events[1]["mimeType"], "audio/wav");
+        let path = events[1]["savedPath"].as_str().expect("path");
+        assert_eq!(std::fs::read(path).expect("saved"), sound);
+        assert_eq!(
+            events[1]["dataUrl"],
+            format!("data:audio/wav;base64,{}", b64(&sound))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sound_that_cannot_be_read_is_said_and_the_text_stands() {
+        let dir = OutputDir::new();
+        let chunks = [
+            json!({ "choices": [{ "delta": { "content": "Hi" } }] }),
+            json!({ "choices": [{ "delta": { "audio": { "data": "%%%" } } }] }),
+        ];
+        let (sent, events) = chat(json!({}), &chunks, &dir.0).await;
+        assert!(sent.get("modalities").is_none());
+        let kinds: Vec<_> = events.iter().map(|e| e["event"].clone()).collect();
+        assert_eq!(kinds, ["delta", "error", "done"]);
+        let said = events[1]["message"].as_str().expect("message");
+        assert!(said.starts_with("Invalid base64"), "{said}");
+    }
+
+    /// The engine's bytes reach Studio cut anywhere, a character included.
+    #[tokio::test]
+    async fn a_character_cut_between_two_reads_stays_whole() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let mut req = sample_chat_request(None);
+        req.base_url = format!("http://{}/v1", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut received = [0u8; 65536];
+            let _ = socket.read(&mut received).await.expect("read");
+            let line = "data: {\"choices\":[{\"delta\":{\"content\":\"\u{e9}\"}}]}\n\n";
+            let cut = line.find('\u{e9}').expect("the letter") + 1;
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+            socket.write_all(head.as_bytes()).await.expect("head");
+            for part in [&line.as_bytes()[..cut], &line.as_bytes()[cut..]] {
+                socket.write_all(part).await.expect("part");
+                socket.flush().await.expect("flush");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let events = std::sync::Arc::new(Mutex::new(String::new()));
+        let seen = events.clone();
+        let channel = Channel::new(move |event| {
+            if let tauri::ipc::InvokeResponseBody::Json(text) = event {
+                seen.lock().expect("events").push_str(&text);
+            }
+            Ok(())
+        });
+        InferenceManager::new()
+            .chat_stream(
+                req,
+                &EngineAccess::default(),
+                &std::env::temp_dir(),
+                channel,
+            )
+            .await
+            .expect("answered");
+        let said = events.lock().expect("events").clone();
+        assert!(said.contains("\"content\":\"\u{e9}\""), "{said}");
     }
 
     #[test]

@@ -133,6 +133,7 @@ export const es: Messages = {
       task: "Tarea",
       response_format: "Formato de la respuesta",
       outscale: "Factor de ampliación",
+      reply_aloud: "Respuesta hablada",
     },
   },
   hubModal: {
