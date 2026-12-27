@@ -172,38 +172,6 @@ export interface RuntimeQuantSummary {
   loadS?: number | null;
 }
 
-export interface CapabilityInputs {
-  text: boolean;
-  image: boolean;
-  video: boolean;
-  audio: boolean;
-  referenceAudio: boolean;
-}
-
-export interface ThinkingCapability {
-  supported: boolean;
-  default?: boolean | null;
-}
-
-export interface VoicesCapability {
-  supported: boolean;
-  default?: string | null;
-  items: string[];
-  cloning: boolean;
-}
-
-export interface CapabilityControls {
-  negativePrompt: boolean;
-  thinking: ThinkingCapability;
-  voices: VoicesCapability;
-}
-
-export interface ModelCapabilities {
-  family: string;
-  inputs: CapabilityInputs;
-  controls: CapabilityControls;
-}
-
 export type ServeStatus =
   | { state: "stopped"; port: number }
   | { state: "loading"; model: string; port: number; lastLogLine?: string | null }
@@ -295,14 +263,25 @@ export interface Compaction {
   messages: { role: "user" | "assistant" | "system"; content: string }[];
 }
 
+/** A file sent with a message, whole, as a data URL. */
+export interface Attachment {
+  kind: "image" | "audio" | "video";
+  name: string;
+  dataUrl: string;
+}
+
 export interface StoredMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  /** On a user message: the files sent with it. */
+  attachments?: Attachment[];
   reasoning?: string;
   mediaDataUrl?: string;
   mediaPath?: string;
   mediaMime?: string;
+  /** On an answer: its media is the answer said aloud, shown beside its text. */
+  spokenReply?: boolean;
   createdAt: number;
   /** On the first message the engine kept when it compacted: see `chat-history.ts`. */
   compaction?: Compaction;
@@ -381,6 +360,12 @@ export const streamEventSchema = v.variant("event", [
   v.object({
     event: v.literal("finish"),
     reason: v.string(),
+  }),
+  v.object({
+    event: v.literal("audio"),
+    dataUrl: v.string(),
+    savedPath: v.string(),
+    mimeType: v.string(),
   }),
   v.object({
     event: v.literal("done"),
@@ -495,6 +480,25 @@ export interface GeneratedMedia {
   dataUrl: string;
   savedPath: string;
   mimeType: string;
+}
+
+/** The engine's routes that answer with a file, or with the text of one. */
+export type MediaRoute = "images" | "videos" | "speech" | "transcriptions";
+
+export interface MediaRequest {
+  baseUrl: string;
+  model: string;
+  route: MediaRoute;
+  /** The body of the request, under the engine's own names. */
+  fields: Record<string, unknown>;
+  /** The sound file of a transcription. */
+  file?: { name: string; dataUrl: string };
+  acceptSlow?: boolean;
+}
+
+export interface MediaReply {
+  media: GeneratedMedia[];
+  text?: string | null;
 }
 
 export function isNativeRuntime(): boolean {
@@ -648,29 +652,84 @@ export const runtimeQuantSummarySchema = v.object({
   loadS: v.optional(v.nullable(v.number())),
 });
 
+const optionalFact = <T extends v.GenericSchema>(schema: T) => v.optional(v.nullable(schema));
+const names = v.optional(v.array(v.string()), []);
+const flag = v.optional(v.boolean(), false);
+
+/** What `/v1/capabilities` announces; a part an older engine does not announce reads as "not supported". */
 export const modelCapabilitiesSchema = v.object({
   family: v.string(),
+  modes: v.optional(v.object({ supported: names, default: optionalFact(v.string()) }), {}),
   inputs: v.object({
     text: v.boolean(),
     image: v.boolean(),
     video: v.boolean(),
     audio: v.boolean(),
     referenceAudio: v.boolean(),
+    required: names,
   }),
   controls: v.object({
     negativePrompt: v.boolean(),
     thinking: v.object({
       supported: v.boolean(),
-      default: v.optional(v.nullable(v.boolean())),
+      default: optionalFact(v.boolean()),
     }),
     voices: v.object({
       supported: v.boolean(),
-      default: v.optional(v.nullable(v.string())),
-      items: v.array(v.string()),
+      default: optionalFact(v.string()),
+      items: v.array(
+        v.object({
+          id: v.string(),
+          language: optionalFact(v.string()),
+          gender: optionalFact(v.string()),
+        }),
+      ),
       cloning: v.boolean(),
     }),
+    strength: v.optional(v.object({ supported: flag, default: optionalFact(v.number()) }), {}),
+    speech: v.optional(
+      v.object({
+        options: names,
+        languages: names,
+        speechModels: names,
+        textReadings: names,
+        taggers: names,
+        wordTimestamps: names,
+        maxPhonemes: optionalFact(v.number()),
+        stream: flag,
+      }),
+      {},
+    ),
+    stt: v.optional(
+      v.object({
+        supported: flag,
+        languages: names,
+        supportsAutoLanguage: flag,
+        tasks: names,
+      }),
+      {},
+    ),
+    resolution: v.optional(
+      v.object({
+        supported: flag,
+        defaultWidth: optionalFact(v.number()),
+        defaultHeight: optionalFact(v.number()),
+      }),
+      {},
+    ),
+    video: v.optional(
+      v.object({
+        supported: flag,
+        defaultNumFrames: optionalFact(v.number()),
+        defaultFps: optionalFact(v.number()),
+      }),
+      {},
+    ),
   }),
+  defaults: v.optional(v.record(v.string(), v.unknown()), {}),
 });
+
+export type ModelCapabilities = v.InferOutput<typeof modelCapabilitiesSchema>;
 
 export const serveStatusSchema = v.variant("state", [
   v.object({ state: v.literal("stopped"), port: v.number() }),
@@ -796,7 +855,7 @@ export async function streamChat(
   request: {
     baseUrl: string;
     model: string;
-    messages: { role: string; content: string }[];
+    messages: { role: string; content: string; attachments?: Attachment[] }[];
     temperature?: number;
     maxTokens?: number | null;
     topP?: number;
@@ -804,6 +863,8 @@ export async function streamChat(
     repetitionPenalty?: number | null;
     seed?: number | null;
     enableThinking?: boolean | null;
+    /** The options of a spoken reply, named as the engine reads them. */
+    fields?: Record<string, unknown>;
     acceptSlow?: boolean;
   },
   onEvent: (ev: StreamEvent) => void,
@@ -875,20 +936,10 @@ export async function cancelInference(): Promise<boolean> {
   return invoke<boolean>("inference_cancel");
 }
 
-export async function generateImage(request: {
-  baseUrl: string;
-  model: string;
-  prompt: string;
-  negativePrompt?: string | null;
-  size?: string;
-  steps?: number;
-  guidanceScale?: number | null;
-  seed?: number | null;
-  acceptSlow?: boolean;
-}): Promise<GeneratedMedia> {
-  if (!isTauri()) throw new Error("Native Tauri runtime required for image generation.");
+export async function generateMedia(request: MediaRequest): Promise<MediaReply> {
+  if (!isTauri()) throw new Error("Native Tauri runtime required for generation.");
   try {
-    return await invoke<GeneratedMedia>("inference_generate_image", { request });
+    return await invoke<MediaReply>("inference_generate_media", { request });
   } catch (err: unknown) {
     const parsed = parseSlowPlanConsentFromError(err);
     if (parsed) {

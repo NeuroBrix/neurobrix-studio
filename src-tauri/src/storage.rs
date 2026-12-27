@@ -192,6 +192,12 @@ pub struct StoredMessage {
     pub media_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_mime: Option<String>,
+    /// On an answer: its media is the answer said aloud, shown beside its text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoken_reply: bool,
+    /// On a user message: the pictures, sounds and videos sent with its text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::engine::inference::Attachment>,
     pub created_at: u64,
     /// On the first message the engine kept when it compacted the history: its summary of
     /// everything before, which Studio resends in place of those messages.
@@ -586,6 +592,8 @@ mod tests {
                 media_data_url: None,
                 media_path: None,
                 media_mime: None,
+                spoken_reply: true,
+                attachments: Vec::new(),
                 created_at: 12345,
                 compaction: Some(crate::engine::inference::Compaction {
                     compacted_messages: 4,
@@ -610,6 +618,7 @@ mod tests {
             reloaded.messages[0].compaction, conv.messages[0].compaction,
             "a conversation keeps where the engine compacted it"
         );
+        assert!(reloaded.messages[0].spoken_reply);
         assert_eq!(
             reloaded.messages[0].engine_note,
             conv.messages[0].engine_note
@@ -711,11 +720,13 @@ mod tests {
         assert_eq!(loaded.speculative, "none");
 
         let req = crate::engine::inference::ChatStreamRequest {
+            fields: Default::default(),
             base_url: "http://127.0.0.1:8765/v1".into(),
             model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
             messages: vec![crate::engine::inference::ChatMessagePayload {
                 role: "user".into(),
                 content: "Hello".into(),
+                attachments: Vec::new(),
             }],
             temperature: Some(loaded.temperature),
             max_tokens: loaded.max_tokens,
@@ -726,7 +737,7 @@ mod tests {
             enable_thinking: None,
             accept_slow: false,
         };
-        let body = crate::engine::inference::build_chat_completion_body(&req);
+        let body = crate::engine::inference::build_chat_completion_body(&req).expect("wire body");
         let wire = serde_json::to_value(&body).expect("serialize wire body");
         assert!(
             !wire.as_object().expect("object").contains_key("max_tokens"),
@@ -752,11 +763,13 @@ mod tests {
         assert_eq!(loaded.max_tokens, Some(2048));
 
         let req = crate::engine::inference::ChatStreamRequest {
+            fields: Default::default(),
             base_url: "http://127.0.0.1:8765/v1".into(),
             model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
             messages: vec![crate::engine::inference::ChatMessagePayload {
                 role: "user".into(),
                 content: "Hello".into(),
+                attachments: Vec::new(),
             }],
             temperature: Some(loaded.temperature),
             max_tokens: loaded.max_tokens,
@@ -767,7 +780,7 @@ mod tests {
             enable_thinking: None,
             accept_slow: false,
         };
-        let body = crate::engine::inference::build_chat_completion_body(&req);
+        let body = crate::engine::inference::build_chat_completion_body(&req).expect("wire body");
         let wire = serde_json::to_value(&body).expect("serialize wire body");
         assert_eq!(wire.get("max_tokens"), Some(&serde_json::json!(2048)));
 

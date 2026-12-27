@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/core", () => {
 });
 
 import {
-  generateImage,
+  generateMedia,
   SlowPlanConsentContractError,
   SlowPlanConsentRequiredError,
   StreamEventContractError,
@@ -90,20 +90,25 @@ describe("studio inference service slow-plan consent boundary", () => {
     );
   });
 
-  test("generateImage throws SlowPlanConsentRequiredError on HTTP 409 and forwards acceptSlow: true on retry", async () => {
+  test("generateMedia throws SlowPlanConsentRequiredError on HTTP 409 and forwards acceptSlow: true on retry", async () => {
     const http409Err = `Engine returned HTTP 409 Conflict: ${JSON.stringify(CONSENT_PAYLOAD)}`;
     mockInvoke.mockRejectedValueOnce(http409Err).mockResolvedValueOnce({
-      dataUrl: "data:image/png;base64,AAAA",
-      savedPath: "/tmp/out.png",
-      mimeType: "image/png",
+      media: [
+        {
+          dataUrl: "data:image/png;base64,AAAA",
+          savedPath: "/tmp/out.png",
+          mimeType: "image/png",
+        },
+      ],
     });
 
     let caught: unknown;
     try {
-      await generateImage({
+      await generateMedia({
         baseUrl: "http://127.0.0.1:8765/v1",
         model: CONSENT_PAYLOAD.model,
-        prompt: "Draw a mountain",
+        route: "images",
+        fields: { prompt: "Draw a mountain" },
       });
     } catch (err) {
       caught = err;
@@ -112,15 +117,16 @@ describe("studio inference service slow-plan consent boundary", () => {
     expect(caught).toBeInstanceOf(SlowPlanConsentRequiredError);
     expect((caught as SlowPlanConsentRequiredError).payload).toEqual(CONSENT_PAYLOAD);
 
-    const media = await generateImage({
+    const reply = await generateMedia({
       baseUrl: "http://127.0.0.1:8765/v1",
       model: CONSENT_PAYLOAD.model,
-      prompt: "Draw a mountain",
+      route: "images",
+      fields: { prompt: "Draw a mountain" },
       acceptSlow: true,
     });
-    expect(media.savedPath).toBe("/tmp/out.png");
+    expect(reply.media[0].savedPath).toBe("/tmp/out.png");
     expect(mockInvoke).toHaveBeenLastCalledWith(
-      "inference_generate_image",
+      "inference_generate_media",
       expect.objectContaining({
         request: expect.objectContaining({ acceptSlow: true }),
       }),

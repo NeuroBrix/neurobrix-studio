@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { CatalogModel, SlowPlanConsentPayload, StreamEvent } from "#lib/services/studio.js";
+import type {
+  CatalogModel,
+  MediaReply,
+  MediaRequest,
+  SlowPlanConsentPayload,
+  StreamEvent,
+} from "#lib/services/studio.js";
 import { SlowPlanConsentRequiredError } from "#lib/services/studio.js";
 
 const mockStreamChat =
@@ -9,14 +15,7 @@ const mockStreamChat =
       onEvent: (ev: StreamEvent) => void,
     ) => Promise<void>
   >();
-const mockGenerateImage =
-  vi.fn<
-    (request: {
-      model: string;
-      prompt: string;
-      acceptSlow?: boolean;
-    }) => Promise<{ dataUrl: string; savedPath: string; mimeType: string }>
-  >();
+const mockGenerateMedia = vi.fn<(request: MediaRequest) => Promise<MediaReply>>();
 const mockSaveHistoryItem = vi.fn().mockResolvedValue(undefined);
 const mockListHistory = vi.fn().mockResolvedValue([]);
 
@@ -28,8 +27,7 @@ vi.mock("#lib/services/studio.js", async (importOriginal) => {
       request: Parameters<typeof actual.streamChat>[0],
       onEvent: Parameters<typeof actual.streamChat>[1],
     ) => mockStreamChat(request, onEvent),
-    generateImage: (request: Parameters<typeof actual.generateImage>[0]) =>
-      mockGenerateImage(request),
+    generateMedia: (request: MediaRequest) => mockGenerateMedia(request),
     saveHistoryItem: (...args: unknown[]) => mockSaveHistoryItem(...args),
     listHistory: () => mockListHistory(),
   };
@@ -90,7 +88,7 @@ function makeRunningState(model: CatalogModel): StudioState {
 describe("StudioState slow-plan consent flow", () => {
   beforeEach(() => {
     mockStreamChat.mockReset();
-    mockGenerateImage.mockReset();
+    mockGenerateMedia.mockReset();
     mockSaveHistoryItem.mockClear();
     mockListHistory.mockClear();
   });
@@ -143,7 +141,7 @@ describe("StudioState slow-plan consent flow", () => {
     });
   });
 
-  test("Image generation HTTP 409 opens consent modal and Accept retries generateImage with acceptSlow: true", async () => {
+  test("Image generation HTTP 409 opens consent modal and Accept retries generateMedia with acceptSlow: true", async () => {
     const state = makeRunningState(IMAGE_MODEL);
     const imageConsent: SlowPlanConsentPayload = {
       ...CONSENT_PAYLOAD,
@@ -155,12 +153,16 @@ describe("StudioState slow-plan consent flow", () => {
       estimate_rate: null,
     };
 
-    mockGenerateImage
+    mockGenerateMedia
       .mockRejectedValueOnce(new SlowPlanConsentRequiredError(imageConsent))
       .mockResolvedValueOnce({
-        dataUrl: "data:image/png;base64,AAAA",
-        savedPath: "/tmp/image_1.png",
-        mimeType: "image/png",
+        media: [
+          {
+            dataUrl: "data:image/png;base64,AAAA",
+            savedPath: "/tmp/image_1.png",
+            mimeType: "image/png",
+          },
+        ],
       });
 
     await state.sendPrompt("A red fox in snow");
@@ -170,9 +172,9 @@ describe("StudioState slow-plan consent flow", () => {
     await state.confirmSlowPlanConsent();
 
     expect(state.pendingSlowPlanConsent).toBeNull();
-    expect(mockGenerateImage).toHaveBeenCalledTimes(2);
-    expect(mockGenerateImage.mock.calls[0][0].acceptSlow).toBeUndefined();
-    expect(mockGenerateImage.mock.calls[1][0].acceptSlow).toBe(true);
+    expect(mockGenerateMedia).toHaveBeenCalledTimes(2);
+    expect(mockGenerateMedia.mock.calls[0][0].acceptSlow).toBeUndefined();
+    expect(mockGenerateMedia.mock.calls[1][0].acceptSlow).toBe(true);
     expect(state.messages).toHaveLength(2);
     expect(state.messages[1]).toMatchObject({
       role: "assistant",

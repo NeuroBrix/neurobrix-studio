@@ -28,6 +28,18 @@ const five = () => [
 ];
 
 describe("the history Studio sends, and the engine's compaction adopted", () => {
+  test("the files of a message are resent with it, and an empty list is not said", () => {
+    const file = { kind: "image" as const, name: "a.png", dataUrl: "data:image/png;base64,AA" };
+    const history = [
+      { ...msg("a", "user", "See"), attachments: [file] },
+      { ...msg("b", "user", "And"), attachments: [] },
+    ];
+    expect(chatPayload(undefined, history).messages).toEqual([
+      { role: "user", content: "See", attachments: [file] },
+      { role: "user", content: "And" },
+    ]);
+  });
+
   test("without a compaction every message is sent, after the instructions", () => {
     const history = five().slice(0, 3);
     expect(chatPayload("Be brief.", history).messages).toEqual([

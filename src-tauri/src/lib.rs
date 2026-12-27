@@ -10,7 +10,7 @@ use engine::catalog::{
 };
 use engine::daemon::{DaemonManager, DaemonStatus, MutationFailure};
 use engine::inference::{
-    ChatStreamRequest, GeneratedMedia, ImageGenRequest, InferenceManager, StreamEvent,
+    ChatStreamRequest, InferenceManager, MediaReply, MediaRequest, StreamEvent,
 };
 use engine::installer::InstallOutcome;
 use engine::nibux::{NibuxAvailability, NibuxManager, NibuxRunRequest, NibuxStreamEvent};
@@ -405,6 +405,14 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Where the files the engine makes are saved.
+fn outputs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("outputs"))
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))
+}
+
 #[tauri::command]
 async fn inference_chat_stream(
     request: ChatStreamRequest,
@@ -414,7 +422,8 @@ async fn inference_chat_stream(
     serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
     let access = serve_manager.access(&current_settings(&app))?;
-    manager.chat_stream(request, &access, on_event).await
+    let dir = outputs_dir(&app)?;
+    manager.chat_stream(request, &access, &dir, on_event).await
 }
 
 #[tauri::command]
@@ -423,19 +432,15 @@ fn inference_cancel(manager: State<'_, InferenceManager>) -> bool {
 }
 
 #[tauri::command]
-async fn inference_generate_image(
-    request: ImageGenRequest,
+async fn inference_generate_media(
+    request: MediaRequest,
     app: AppHandle,
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
-) -> Result<GeneratedMedia, String> {
+) -> Result<MediaReply, String> {
     let access = serve_manager.access(&current_settings(&app))?;
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Could not resolve app data dir: {e}"))?
-        .join("outputs");
-    manager.generate_image(request, &access, &dir).await
+    let dir = outputs_dir(&app)?;
+    manager.generate_media(request, &access, &dir).await
 }
 
 #[tauri::command]
@@ -757,7 +762,7 @@ pub fn run() {
             engine_upgrade,
             inference_chat_stream,
             inference_cancel,
-            inference_generate_image,
+            inference_generate_media,
             settings_load,
             settings_save,
             history_list,

@@ -1936,6 +1936,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_daemon_that_dies_during_an_unanswered_read_is_said_dead_not_busy() {
+        let (endpoint, config) = mute_config().await;
+        let (spawner, alive) = ScriptedSpawner::alive_exiting_with(lifecycle::ExitSummary {
+            code: Some(137),
+            stdout_excerpt: String::new(),
+            stderr_excerpt: "Killed".to_owned(),
+        });
+        let manager = manager_configured(&temp_dir(), &endpoint, managed(&spawner), config);
+        let _ = manager.start(MODEL.to_owned()).await;
+        manager.lock_core().phase = Phase::Ready;
+        // The read finds it alive and asks; it dies while the answer is awaited.
+        let (status, ()) = tokio::join!(manager.read_status(), async {
+            alive.store(false, Ordering::Relaxed);
+        });
+        match status {
+            DaemonStatus::Died {
+                exit_code,
+                diagnostics,
+                ..
+            } => {
+                assert_eq!(exit_code, Some(137));
+                assert_eq!(diagnostics.as_deref(), Some("Killed"));
+            }
+            other => panic!("a dead daemon is not {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn an_external_daemon_not_answering_in_time_breaks_no_contract() {
         let (endpoint, config) = mute_config().await;
         let manager = manager_configured(&temp_dir(), &endpoint, always_alive_spawner(), config);
