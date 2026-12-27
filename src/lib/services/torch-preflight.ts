@@ -1,3 +1,4 @@
+import { backendBranch, executionBackend } from "./backends.js";
 import type { EngineAvailability, EngineBranches } from "./engine-discovery.js";
 
 export type TorchPreflightIssueKind = "version_mismatch" | "missing";
@@ -11,19 +12,7 @@ export interface TorchPreflightIssue {
 
 /** Return true when launching with `backend` requires the PyTorch (`--compiled`) branch. */
 export function backendRequiresTorch(backend: string, branches?: EngineBranches | null): boolean {
-  const normalized = backend.trim().toLowerCase();
-  if (normalized === "compiled" || normalized === "pytorch" || normalized === "sequential") {
-    return true;
-  }
-  if (
-    normalized === "triton" ||
-    normalized === "triton_sequential" ||
-    normalized === "triton-sequential"
-  ) {
-    return false;
-  }
-  if (!branches) return false;
-  return !branches.triton && Boolean(branches.torch);
+  return backendBranch(backend, branches) === "torch";
 }
 
 /**
@@ -83,12 +72,5 @@ export function parseTorchMismatchFromDiagnostics(
 
 /** Format a Studio backend setting into a user-facing label without inventing `--auto`. */
 export function formatTorchBackendLabel(backend: string): string {
-  const normalized = backend.trim().toLowerCase();
-  if (normalized === "compiled" || normalized === "pytorch") return "--compiled";
-  if (normalized === "sequential") return "--sequential";
-  if (normalized === "triton") return "--triton";
-  if (normalized === "triton_sequential" || normalized === "triton-sequential") {
-    return "--triton-sequential";
-  }
-  return "auto";
+  return executionBackend(backend)?.flag ?? "auto";
 }

@@ -13,20 +13,23 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::access::EngineAccess;
+use super::backend::Backend;
 use super::discovery::EXECUTABLE_NAME;
 use super::process::{hidden_command, locate_executable};
 use super::terminal::normalize_terminal_output;
+use crate::storage::StudioSettings;
 
 pub const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_SERVE_PORT: u16 = 8765;
-const READINESS_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
-const MAX_STDERR_BYTES: usize = 8192;
+/// How much of the end of the engine's log Studio keeps in memory.
+const LOG_TAIL_BYTES: usize = 8192;
 
 const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &["--max-context", "--timeout", "--keep-alive"];
 const ALLOWED_EXTRA_BOOL_FLAGS: &[&str] = &["--verbose", "-v"];
 
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim();
     if trimmed.eq_ignore_ascii_case("localhost") {
         return true;
@@ -197,6 +200,14 @@ pub enum ServeStatus {
     Stopped {
         port: u16,
     },
+    /// The Studio-owned engine is alive and has not answered yet: it is loading the model.
+    Loading {
+        model: String,
+        port: u16,
+        /// The last line the engine wrote, so the wait can be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_log_line: Option<String>,
+    },
     RunningOwned {
         model: String,
         base_url: String,
@@ -224,12 +235,92 @@ struct OwnedDaemon {
     child: Child,
     model: String,
     port: u16,
-    stderr_buf: Option<Arc<Mutex<String>>>,
+    /// Whether the engine has answered once. Before that, silence means loading.
+    ready: bool,
+    access: EngineAccess,
+    log: SharedLog,
+}
+
+/// The end of the engine's log. The start is dropped as it grows, except the
+/// `[RuntimeQuant]` lines, which Studio reads long after they were written.
+#[derive(Default)]
+struct ServeLog {
+    quant_lines: String,
+    tail: String,
+}
+
+type SharedLog = Arc<Mutex<ServeLog>>;
+
+impl ServeLog {
+    fn push(&mut self, text: &str) {
+        self.tail.push_str(text);
+        if self.tail.len() <= LOG_TAIL_BYTES {
+            return;
+        }
+        let mut cut = self.tail.len() - LOG_TAIL_BYTES;
+        while !self.tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        // Drop whole lines when there is a line end to cut at.
+        if let Some(end) = self.tail[cut..].find(['\n', '\r']) {
+            cut += end + 1;
+        }
+        for line in self.tail[..cut].lines() {
+            if line.contains("[RuntimeQuant]") {
+                self.quant_lines.push_str(line);
+                self.quant_lines.push('\n');
+            }
+        }
+        self.tail.drain(..cut);
+    }
+
+    fn runtime_quant(&self) -> Option<RuntimeQuantSummary> {
+        parse_runtime_quant_from_log(&format!("{}{}", self.quant_lines, self.tail))
+    }
+
+    fn diagnostics(&self) -> Option<String> {
+        Some(normalize_terminal_output(&self.tail).trim().to_owned()).filter(|s| !s.is_empty())
+    }
+
+    fn last_line(&self) -> Option<String> {
+        self.diagnostics()?
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+fn read_log<T>(log: &SharedLog, read: impl FnOnce(&ServeLog) -> Option<T>) -> Option<T> {
+    log.lock().ok().and_then(|log| read(&log))
+}
+
+/// Copy one of the engine's output pipes into its log until the pipe closes.
+fn collect_output(mut pipe: impl Read + Send + 'static, log: &SharedLog) {
+    let log = Arc::clone(log);
+    thread::spawn(move || {
+        let mut chunk = [0u8; 2048];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut log) = log.lock() {
+                log.push(&String::from_utf8_lossy(&chunk[..n]));
+            }
+        }
+    });
+}
+
+fn exit_code_text(code: Option<i32>) -> String {
+    code.map_or_else(|| "signal".into(), |c| c.to_string())
 }
 
 #[derive(Default)]
 struct ServeState {
     shutting_down: bool,
+    /// How many times a stop was asked: a start sees one that came before its process existed.
+    stop_requests: u64,
     owned: Option<OwnedDaemon>,
 }
 
@@ -294,22 +385,6 @@ pub(crate) fn validate_hardware_profile(raw: Option<&str>) -> Result<Option<Stri
         return Err(format!("Rejected unsafe hardware profile ID: '{hw}'."));
     }
     Ok(Some(hw.to_owned()))
-}
-
-pub(crate) fn backend_cli_flag(raw: Option<&str>) -> Result<Option<&'static str>, String> {
-    let Some(backend) = raw.map(str::trim) else {
-        return Ok(None);
-    };
-    match backend {
-        "" | "auto" => Ok(None),
-        "triton" => Ok(Some("--triton")),
-        "triton_sequential" | "triton-sequential" => Ok(Some("--triton-sequential")),
-        "pytorch" | "compiled" => Ok(Some("--compiled")),
-        "sequential" => Ok(Some("--sequential")),
-        other => Err(format!(
-            "Unsupported execution mode '{other}'. Expected 'auto', 'triton', 'triton_sequential', 'compiled', or 'sequential'."
-        )),
-    }
 }
 
 /// Parse and sum `[RuntimeQuant]` log lines emitted by `neurobrix serve` across components.
@@ -390,10 +465,6 @@ pub struct ServeHelpCapabilities {
 type ServeHelpCache = Mutex<HashMap<(PathBuf, Option<SystemTime>), ServeHelpCapabilities>>;
 static SERVE_HELP_CACHE: OnceLock<ServeHelpCache> = OnceLock::new();
 const SERVE_HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-pub fn is_triton_backend(backend: Option<&str>) -> bool {
-    matches!(backend.map(str::trim), Some("triton" | "triton-sequential"))
-}
 
 /// Parse `--flag` tokens and accepted `--quantize-weights` choices from `neurobrix serve --help`.
 pub fn parse_serve_help_capabilities(text: &str) -> ServeHelpCapabilities {
@@ -688,7 +759,8 @@ impl ServeManager {
             args.push(hw);
         }
 
-        if let Some(flag) = backend_cli_flag(config.backend.as_deref())? {
+        let backend = Backend::parse(config.backend.as_deref())?;
+        if let Some(flag) = backend.cli_flag() {
             args.push(flag.to_owned());
         }
 
@@ -738,8 +810,7 @@ impl ServeManager {
                 "int8" | "int4" => {
                     let mode_allowed_by_engine =
                         caps.is_some_and(|c| c.weight_quant_modes.iter().any(|m| m == mode));
-                    let mode_allowed_by_backend =
-                        mode != "int4" || is_triton_backend(config.backend.as_deref());
+                    let mode_allowed_by_backend = mode != "int4" || backend.is_triton();
                     if supports("--quantize-weights")
                         && mode_allowed_by_engine
                         && mode_allowed_by_backend
@@ -925,31 +996,48 @@ impl ServeManager {
         }
     }
 
+    /// How to call the engine Studio talks to: the owned process with the key it was started
+    /// with, else whatever Settings say now.
+    pub fn access(&self, settings: &StudioSettings) -> Result<EngineAccess, String> {
+        let owned = self
+            .state
+            .lock()
+            .expect("serve manager lock")
+            .owned
+            .as_ref()
+            .map(|daemon| daemon.access.clone());
+        owned.map_or_else(|| EngineAccess::from_settings(settings), Ok)
+    }
+
     /// Query current status: checks owned child health first, then probes loopback `/v1/models`.
-    pub async fn status(&self, port: u16) -> ServeStatus {
+    pub async fn status(&self, port: u16, settings: &StudioSettings) -> ServeStatus {
         let owned_info = {
             let mut guard = self.state.lock().expect("serve manager lock");
             if let Some(daemon) = guard.owned.as_mut() {
                 match daemon.child.try_wait() {
                     Ok(Some(exit)) => {
-                        let code = exit.code();
+                        let reason = if daemon.ready {
+                            format!(
+                                "The engine daemon exited unexpectedly (exit code: {}).",
+                                exit_code_text(exit.code())
+                            )
+                        } else {
+                            exited_while_loading(exit.code())
+                        };
+                        let diagnostics = read_log(&daemon.log, ServeLog::diagnostics);
                         guard.owned = None;
                         return ServeStatus::Failed {
-                            reason: format!(
-                                "The engine daemon exited unexpectedly (exit code: {}).",
-                                code.map_or_else(|| "signal".into(), |c| c.to_string())
-                            ),
-                            diagnostics: None,
+                            reason,
+                            diagnostics,
                         };
                     }
-                    Ok(None) => {
-                        let runtime_quant = daemon
-                            .stderr_buf
-                            .as_ref()
-                            .and_then(|buf| buf.lock().ok())
-                            .and_then(|s| parse_runtime_quant_from_log(&s));
-                        Some((daemon.model.clone(), daemon.port, runtime_quant))
-                    }
+                    Ok(None) => Some((
+                        daemon.child.id(),
+                        daemon.model.clone(),
+                        daemon.port,
+                        daemon.ready,
+                        Arc::clone(&daemon.log),
+                    )),
                     Err(err) => {
                         return ServeStatus::Failed {
                             reason: "Unable to inspect the owned daemon process.".into(),
@@ -961,42 +1049,58 @@ impl ServeManager {
                 None
             }
         };
+        let access = match self.access(settings) {
+            Ok(access) => access,
+            Err(reason) => {
+                return ServeStatus::Failed {
+                    reason,
+                    diagnostics: None,
+                }
+            }
+        };
 
-        let probe_port = owned_info.as_ref().map_or(port, |(_, p, _)| *p);
+        let probe_port = owned_info.as_ref().map_or(port, |(_, _, p, _, _)| *p);
         let base_url = Self::base_url(probe_port);
 
-        match probe_models(&base_url).await {
-            Ok(models) => {
-                let capabilities = probe_capabilities(&base_url).await;
-                if let Some((model, owned_port, runtime_quant)) = owned_info {
-                    ServeStatus::RunningOwned {
-                        model,
-                        base_url: Self::base_url(owned_port),
-                        port: owned_port,
-                        runtime_quant,
-                        capabilities,
-                    }
-                } else {
-                    ServeStatus::RunningExternal {
-                        models,
-                        base_url,
-                        port: probe_port,
-                        capabilities,
-                    }
+        match (probe_models(&base_url, &access).await, owned_info) {
+            (Ok(_), Some((pid, model, port, _, log))) => {
+                self.mark_ready(pid);
+                ServeStatus::RunningOwned {
+                    model,
+                    port,
+                    runtime_quant: read_log(&log, ServeLog::runtime_quant),
+                    capabilities: probe_capabilities(&base_url, &access).await,
+                    base_url,
                 }
             }
-            Err(_) => {
-                if owned_info.is_some() {
-                    ServeStatus::Failed {
-                        reason:
-                            "The owned daemon is running but not responding on its HTTP endpoint."
-                                .into(),
-                        diagnostics: None,
-                    }
-                } else {
-                    ServeStatus::Stopped { port: probe_port }
+            (Ok(models), None) => ServeStatus::RunningExternal {
+                models,
+                capabilities: probe_capabilities(&base_url, &access).await,
+                base_url,
+                port: probe_port,
+            },
+            (Err(ProbeError::KeyRefused), _) => key_refused(probe_port, &access),
+            (Err(ProbeError::NoAnswer), Some((_, model, port, false, log))) => {
+                ServeStatus::Loading {
+                    model,
+                    port,
+                    last_log_line: read_log(&log, ServeLog::last_line),
                 }
             }
+            (Err(ProbeError::NoAnswer), Some((_, _, _, true, log))) => ServeStatus::Failed {
+                reason: "The owned daemon is running but not responding on its HTTP endpoint."
+                    .into(),
+                diagnostics: read_log(&log, ServeLog::diagnostics),
+            },
+            (Err(ProbeError::NoAnswer), None) => ServeStatus::Stopped { port: probe_port },
+        }
+    }
+
+    /// Record that the owned process `pid` has answered. A process started since is left alone.
+    fn mark_ready(&self, pid: u32) {
+        let mut guard = self.state.lock().expect("serve manager lock");
+        if let Some(daemon) = guard.owned.as_mut().filter(|d| d.child.id() == pid) {
+            daemon.ready = true;
         }
     }
 
@@ -1012,7 +1116,13 @@ impl ServeManager {
 
     #[cfg(all(test, unix))]
     fn register_owned_child(&self, child: Child, model: String, port: u16) -> Result<(), String> {
-        self.register_owned_child_with_logs(child, model, port, None)
+        self.register_owned_child_with_logs(
+            child,
+            model,
+            port,
+            EngineAccess::default(),
+            SharedLog::default(),
+        )
     }
 
     fn register_owned_child_with_logs(
@@ -1020,7 +1130,8 @@ impl ServeManager {
         mut child: Child,
         model: String,
         port: u16,
-        stderr_buf: Option<Arc<Mutex<String>>>,
+        access: EngineAccess,
+        log: SharedLog,
     ) -> Result<(), String> {
         let previous = {
             let mut guard = self.state.lock().expect("serve manager lock");
@@ -1033,7 +1144,9 @@ impl ServeManager {
                 child,
                 model,
                 port,
-                stderr_buf,
+                ready: false,
+                access,
+                log,
             })
         };
         if let Some(mut prev) = previous {
@@ -1050,12 +1163,16 @@ impl ServeManager {
     ) -> ServeStatus {
         let _start_guard = self.start_lock.lock().await;
 
-        if self.state.lock().expect("serve manager lock").shutting_down {
-            return ServeStatus::Failed {
-                reason: "Studio is shutting down.".into(),
-                diagnostics: None,
-            };
-        }
+        let stops_before = {
+            let guard = self.state.lock().expect("serve manager lock");
+            if guard.shutting_down {
+                return ServeStatus::Failed {
+                    reason: "Studio is shutting down.".into(),
+                    diagnostics: None,
+                };
+            }
+            guard.stop_requests
+        };
 
         if let Err(reason) = Self::build_args_with_supported(&config, None) {
             return ServeStatus::Failed {
@@ -1073,20 +1190,34 @@ impl ServeManager {
             }
         };
 
+        let access = match EngineAccess::from_start_config(&config) {
+            Ok(access) => access,
+            Err(reason) => {
+                return ServeStatus::Failed {
+                    reason,
+                    diagnostics: None,
+                };
+            }
+        };
+
         // Stop any previously owned daemon before starting the new model.
         self.kill_owned_only();
 
         let base_url = Self::base_url_for_host(config.host.as_deref(), config.port);
 
         // If an external daemon is already listening on this port, do not collide or kill it.
-        if let Ok(models) = probe_models(&base_url).await {
-            let capabilities = probe_capabilities(&base_url).await;
-            return ServeStatus::RunningExternal {
-                models,
-                base_url,
-                port: config.port,
-                capabilities,
-            };
+        match probe_models(&base_url, &access).await {
+            Ok(models) => {
+                let capabilities = probe_capabilities(&base_url, &access).await;
+                return ServeStatus::RunningExternal {
+                    models,
+                    base_url,
+                    port: config.port,
+                    capabilities,
+                };
+            }
+            Err(ProbeError::KeyRefused) => return key_refused(config.port, &access),
+            Err(ProbeError::NoAnswer) => {}
         }
 
         if self.state.lock().expect("serve manager lock").shutting_down {
@@ -1130,6 +1261,10 @@ impl ServeManager {
             }
         };
 
+        if self.state.lock().expect("serve manager lock").stop_requests != stops_before {
+            return ServeStatus::Stopped { port: config.port };
+        }
+
         let mut cmd = hidden_command(&executable);
         cmd.args(&args)
             .envs(envs)
@@ -1147,51 +1282,21 @@ impl ServeManager {
             }
         };
 
-        let stderr_buf = Arc::new(Mutex::new(String::new()));
-        if let Some(mut pipe) = child.stdout.take() {
-            let sink = Arc::clone(&stderr_buf);
-            thread::spawn(move || {
-                let mut chunk = [0u8; 2048];
-                loop {
-                    match pipe.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let text = String::from_utf8_lossy(&chunk[..n]);
-                            if let Ok(mut buf) = sink.lock() {
-                                if buf.len() < MAX_STDERR_BYTES {
-                                    buf.push_str(&text);
-                                }
-                            }
-                        }
-                    }
-                }
-            });
+        let log = SharedLog::default();
+        if let Some(pipe) = child.stdout.take() {
+            collect_output(pipe, &log);
         }
-        if let Some(mut pipe) = child.stderr.take() {
-            let sink = Arc::clone(&stderr_buf);
-            thread::spawn(move || {
-                let mut chunk = [0u8; 2048];
-                loop {
-                    match pipe.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let text = String::from_utf8_lossy(&chunk[..n]);
-                            if let Ok(mut buf) = sink.lock() {
-                                if buf.len() < MAX_STDERR_BYTES {
-                                    buf.push_str(&text);
-                                }
-                            }
-                        }
-                    }
-                }
-            });
+        if let Some(pipe) = child.stderr.take() {
+            collect_output(pipe, &log);
         }
+        let pid = child.id();
 
         if let Err(reason) = self.register_owned_child_with_logs(
             child,
             config.model.clone(),
             config.port,
-            Some(Arc::clone(&stderr_buf)),
+            access.clone(),
+            Arc::clone(&log),
         ) {
             return ServeStatus::Failed {
                 reason,
@@ -1199,9 +1304,9 @@ impl ServeManager {
             };
         }
 
-        let deadline = Instant::now() + READINESS_TIMEOUT;
-        while Instant::now() < deadline {
-            // Check whether the child died while loading weights or Studio is shutting down.
+        // A large model takes as long as its disk and its cards need. The wait ends when the
+        // engine answers, when it dies, or when the user stops it, never on a clock.
+        loop {
             let exited: Option<Option<i32>> = {
                 let mut guard = self.state.lock().expect("serve manager lock");
                 if guard.shutting_down {
@@ -1210,66 +1315,62 @@ impl ServeManager {
                         diagnostics: None,
                     };
                 }
-                if let Some(daemon) = guard.owned.as_mut() {
-                    if let Ok(Some(status)) = daemon.child.try_wait() {
-                        let code = status.code();
-                        guard.owned = None;
-                        Some(code)
-                    } else {
-                        None
-                    }
+                let Some(daemon) = guard.owned.as_mut() else {
+                    drop(guard);
+                    return self.gone_while_loading(config.port, stops_before, &log);
+                };
+                if let Ok(Some(status)) = daemon.child.try_wait() {
+                    let code = status.code();
+                    guard.owned = None;
+                    Some(code)
                 } else {
-                    return ServeStatus::Stopped { port: config.port };
+                    None
                 }
             };
 
             if let Some(code) = exited {
-                // Give the stderr reader thread a brief moment to flush final lines.
+                // Give the output reader threads a brief moment to flush final lines.
                 tokio::time::sleep(Duration::from_millis(80)).await;
-                let diag = stderr_buf
-                    .lock()
-                    .ok()
-                    .map(|s| normalize_terminal_output(&s).trim().to_owned())
-                    .filter(|s| !s.is_empty());
                 return ServeStatus::Failed {
-                    reason: format!(
-                        "neurobrix serve exited before becoming ready (exit code: {}).",
-                        code.map_or_else(|| "signal".into(), |c| c.to_string())
-                    ),
-                    diagnostics: diag,
+                    reason: exited_while_loading(code),
+                    diagnostics: read_log(&log, ServeLog::diagnostics),
                 };
             }
 
-            if probe_models(&base_url).await.is_ok() {
-                let runtime_quant = stderr_buf
-                    .lock()
-                    .ok()
-                    .and_then(|s| parse_runtime_quant_from_log(&s));
-                let capabilities = probe_capabilities(&base_url).await;
-                return ServeStatus::RunningOwned {
-                    model: config.model,
-                    base_url,
-                    port: config.port,
-                    runtime_quant,
-                    capabilities,
-                };
+            match probe_models(&base_url, &access).await {
+                Ok(_) => {
+                    self.mark_ready(pid);
+                    let capabilities = probe_capabilities(&base_url, &access).await;
+                    return ServeStatus::RunningOwned {
+                        model: config.model,
+                        base_url,
+                        port: config.port,
+                        runtime_quant: read_log(&log, ServeLog::runtime_quant),
+                        capabilities,
+                    };
+                }
+                Err(ProbeError::KeyRefused) => {
+                    self.kill_owned_only();
+                    return key_refused(config.port, &access);
+                }
+                Err(ProbeError::NoAnswer) => {}
             }
 
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
 
-        self.kill_owned_only();
-        let diag = stderr_buf
-            .lock()
-            .ok()
-            .map(|s| normalize_terminal_output(&s).trim().to_owned())
-            .filter(|s| !s.is_empty());
-        ServeStatus::Failed {
-            reason: format!(
-                "Timed out waiting {}s for neurobrix serve --http to become ready.",
-                READINESS_TIMEOUT.as_secs()
-            ),
-            diagnostics: diag,
+    /// The process a start was waiting for is no longer owned: the user stopped it, or a
+    /// status check saw it dead first.
+    fn gone_while_loading(&self, port: u16, stops_before: u64, log: &SharedLog) -> ServeStatus {
+        let stopped = self.state.lock().expect("serve manager lock").stop_requests != stops_before;
+        if stopped {
+            ServeStatus::Stopped { port }
+        } else {
+            ServeStatus::Failed {
+                reason: "neurobrix serve exited before becoming ready.".into(),
+                diagnostics: read_log(log, ServeLog::diagnostics),
+            }
         }
     }
 
@@ -1277,6 +1378,7 @@ impl ServeManager {
     pub async fn stop(&self, port: u16) -> ServeStatus {
         let daemon = {
             let mut guard = self.state.lock().expect("serve manager lock");
+            guard.stop_requests += 1;
             guard.owned.take()
         };
         if let Some(mut daemon) = daemon {
@@ -1312,13 +1414,13 @@ struct CapabilitiesEnvelope {
     capabilities: ModelCapabilities,
 }
 
-async fn probe_capabilities(base_url: &str) -> Option<ModelCapabilities> {
+async fn probe_capabilities(base_url: &str, access: &EngineAccess) -> Option<ModelCapabilities> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
         .ok()?;
-    let resp = client
-        .get(format!("{base_url}/capabilities"))
+    let resp = access
+        .get(&client, &format!("{base_url}/capabilities"))
         .send()
         .await
         .ok()?;
@@ -1339,25 +1441,57 @@ struct ModelIdEntry {
     id: String,
 }
 
-async fn probe_models(base_url: &str) -> Result<Vec<String>, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeError {
+    /// Nothing that speaks the engine's protocol answers there.
+    NoAnswer,
+    /// An engine answers and wants a key Studio does not have.
+    KeyRefused,
+}
+
+fn exited_while_loading(code: Option<i32>) -> String {
+    format!(
+        "neurobrix serve exited before becoming ready (exit code: {}).",
+        exit_code_text(code)
+    )
+}
+
+fn key_refused(port: u16, access: &EngineAccess) -> ServeStatus {
+    let reason = if access.has_key() {
+        format!("The engine on port {port} refuses the key in the API key file set in Settings.")
+    } else {
+        format!("The engine on port {port} asks for a key. Set its API key file in Settings.")
+    };
+    ServeStatus::Failed {
+        reason,
+        diagnostics: None,
+    }
+}
+
+async fn probe_models(base_url: &str, access: &EngineAccess) -> Result<Vec<String>, ProbeError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(format!("{base_url}/models"))
+        .map_err(|_| ProbeError::NoAnswer)?;
+    let resp = access
+        .get(&client, &format!("{base_url}/models"))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
+        .map_err(|_| ProbeError::NoAnswer)?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(ProbeError::KeyRefused);
     }
-    let parsed: ModelsResponse = resp.json().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(ProbeError::NoAnswer);
+    }
+    let parsed: ModelsResponse = resp.json().await.map_err(|_| ProbeError::NoAnswer)?;
     Ok(parsed.data.into_iter().map(|m| m.id).collect())
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::super::testing::silent_port;
     use super::*;
     #[cfg(unix)]
     use std::process::Command;
@@ -2207,5 +2341,194 @@ INFO neurobrix: ready\n";
             ServeManager::build_args_with_capabilities(&opaque_int8_cfg, Some(&opaque_caps))
                 .expect("omits int8 when choices are unknown");
         assert!(!opaque_args.contains(&"--quantize-weights".to_owned()));
+    }
+
+    #[test]
+    fn log_keeps_its_end_and_the_quantization_lines() {
+        let mut log = ServeLog::default();
+        log.push("[RuntimeQuant] mode=int8 saved_mb=10.0 quant_time_s=1.0\n");
+        let before = log.runtime_quant();
+        for i in 0..2000 {
+            log.push(&format!("loading \u{e9} shard {i}\n"));
+        }
+        log.push("RuntimeError: out of memory\n");
+        assert!(log.tail.len() <= LOG_TAIL_BYTES);
+        let diagnostics = log.diagnostics().expect("log end");
+        assert!(diagnostics.ends_with("RuntimeError: out of memory"));
+        assert!(diagnostics.starts_with("loading"));
+        assert_eq!(log.runtime_quant(), before);
+        assert_eq!(
+            log.last_line().as_deref(),
+            Some("RuntimeError: out of memory")
+        );
+    }
+
+    /// Answer every request on a free port with `respond(request text)`.
+    async fn engine_double(
+        respond: impl Fn(&str) -> (&'static str, &'static str) + Send + 'static,
+    ) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let (status, body) = respond(&String::from_utf8_lossy(&buf[..n]));
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn status_sends_the_configured_key_and_names_a_refusal() {
+        let port = engine_double(|request| {
+            if request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-key-3")
+            {
+                ("200 OK", r#"{"data":[{"id":"org/model"}]}"#)
+            } else {
+                ("401 Unauthorized", "{}")
+            }
+        })
+        .await;
+        let manager = ServeManager::new();
+        let refused = manager.status(port, &StudioSettings::default()).await;
+        assert!(
+            matches!(&refused, ServeStatus::Failed { reason, .. } if reason.contains("API key file")),
+            "{refused:?}"
+        );
+
+        let path =
+            std::env::temp_dir().join(format!("nbx-studio-status-{}.key", std::process::id()));
+        std::fs::write(&path, "test-key-3\n").expect("write key");
+        let settings = StudioSettings {
+            api_key_file: path.to_string_lossy().into_owned(),
+            ..StudioSettings::default()
+        };
+        let running = manager.status(port, &settings).await;
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            matches!(&running, ServeStatus::RunningExternal { models, .. } if models == &["org/model"]),
+            "{running:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn shell_child(script: &str) -> (Child, SharedLog) {
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn child");
+        let log = SharedLog::default();
+        collect_output(child.stderr.take().expect("stderr"), &log);
+        (child, log)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_silent_live_engine_is_loading_and_a_dead_one_gives_the_end_of_its_log() {
+        let settings = StudioSettings::default();
+        let manager = ServeManager::new();
+        let port = silent_port();
+        let (child, log) = shell_child("echo 'loading weights' >&2; exec sleep 60");
+        manager
+            .register_owned_child_with_logs(
+                child,
+                "org/model".into(),
+                port,
+                EngineAccess::default(),
+                log,
+            )
+            .expect("register child");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            manager.status(port, &settings).await,
+            ServeStatus::Loading {
+                model: "org/model".into(),
+                port,
+                last_log_line: Some("loading weights".into()),
+            }
+        );
+
+        let (child, log) = shell_child("echo 'no such container' >&2; exit 3");
+        manager
+            .register_owned_child_with_logs(
+                child,
+                "org/model".into(),
+                port,
+                EngineAccess::default(),
+                log,
+            )
+            .expect("register child");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            manager.status(port, &settings).await,
+            ServeStatus::Failed {
+                reason: "neurobrix serve exited before becoming ready (exit code: 3).".into(),
+                diagnostics: Some("no such container".into()),
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_waits_for_a_loading_engine_until_it_is_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("nbx-studio-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("engine folder");
+        let exe = folder.join(EXECUTABLE_NAME);
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\ncase \"$*\" in *--help*) exit 0;; esac\nexec sleep 60\n",
+        )
+        .expect("write engine double");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let port = silent_port();
+        let manager = Arc::new(ServeManager::new());
+        let starting = {
+            let (manager, exe) = (Arc::clone(&manager), exe.clone());
+            tokio::spawn(async move {
+                let config = ServeStartConfig {
+                    model: "org/model".into(),
+                    port,
+                    ..Default::default()
+                };
+                manager.start(config, Some(exe)).await
+            })
+        };
+        // The end of the start, or this clock, stops the wait: a busy machine is slow to spawn.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut seen = manager.status(port, &StudioSettings::default()).await;
+        while !matches!(seen, ServeStatus::Loading { .. })
+            && !starting.is_finished()
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            seen = manager.status(port, &StudioSettings::default()).await;
+        }
+        if starting.is_finished() {
+            panic!("the start ended early: {:?}", starting.await);
+        }
+        assert!(matches!(seen, ServeStatus::Loading { .. }), "{seen:?}");
+        manager.stop(port).await;
+        let ended = starting.await.expect("start task");
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(ended, ServeStatus::Stopped { port });
     }
 }

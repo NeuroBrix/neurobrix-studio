@@ -62,6 +62,8 @@ export const ar: Messages = {
     nibuxInstalling: "جارٍ تثبيت NBX Code…",
     nibuxRunning: "الوكيل قيد التشغيل…",
     nibuxIdle: "جاهز",
+    codeNeedsProject: "اختر مجلد مشروع قبل تشغيل مهمة برمجية.",
+    codeNotDone: "لم تكتمل المهمة: راجع الأسطر أعلاه.",
     projectLabel: "المشروع",
     noProject: "بدون مشروع",
     editMemory: "ذاكرة المشروع (nibux.md)",
@@ -145,6 +147,23 @@ export const ar: Messages = {
       "تم إيقاف التنزيل. ما تم تنزيله محفوظ: عند تنزيل هذا النموذج مجددًا يستأنف التنزيل من حيث توقف.",
     resumeDownload: "استئناف التنزيل",
   },
+  codeAccessModal: {
+    title: "ما المسموح لهذه المهمة؟",
+    question: "يعمل NBX Code وحده بعد بدئه. اختر ما تسمح به لهذه المهمة، في هذا المجلد فقط.",
+    taskLabel: "المهمة",
+    folderLabel: "المجلد",
+    accept: "تشغيل المهمة",
+    cancel: "إلغاء",
+    read: { label: "القراءة فقط", detail: "يقرأ المشروع ويجيب، ولا يغيّر شيئاً." },
+    edits: {
+      label: "كتابة الملفات",
+      detail: "يمكنه إنشاء ملفات المجلد وتعديلها، ولا يشغّل أي أمر.",
+    },
+    commands: {
+      label: "كتابة الملفات وتشغيل الأوامر",
+      detail: "يمكنه أيضاً تشغيل أوامر، مثل الاختبارات، دون سؤال جديد.",
+    },
+  },
   slowPlanModal: {
     title: "خطة تنفيذ بطيئة",
     warning: "قد يستغرق هذا وقتاً طويلاً جداً.",
@@ -171,7 +190,8 @@ export const ar: Messages = {
     MUSIC: "توليد الموسيقى",
     UPSCALER: "تحسين دقة الصور",
     LOCAL: "التخزين المحلي",
-    OTHER: "أخرى",
+    AUDIO: "الصوت",
+    EMBEDDING: "التضمينات",
   },
   specialties: {
     general: "عام",

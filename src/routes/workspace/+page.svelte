@@ -9,6 +9,7 @@
     Square,
     Terminal,
   } from "@lucide/svelte";
+  import CodeAccessModal from "#lib/components/code-access-modal.svelte";
   import EngineNote from "#lib/components/engine-note.svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
@@ -36,6 +37,13 @@
 
   function handleCancelSlowPlan(): void {
     const restored = studio.cancelSlowPlanConsent();
+    if (restored && !promptDraft.trim()) {
+      promptDraft = restored;
+    }
+  }
+
+  function handleCancelCodeAccess(): void {
+    const restored = studio.cancelCodeAccess();
     if (restored && !promptDraft.trim()) {
       promptDraft = restored;
     }
@@ -169,7 +177,7 @@
             .replace("{quantTimeS}", rq.quantTimeS.toFixed(2))}
         </span>
       {/if}
-      {#if model.state === "ready" && studio.serveStatus.state === "running_owned"}
+      {#if model.state === "loading" || (model.state === "ready" && studio.serveStatus.state === "running_owned")}
         <button
           type="button"
           data-testid="model-stop-btn"
@@ -184,7 +192,7 @@
           type="button"
           data-testid="model-start-btn"
           onclick={() => studio.startModel()}
-          disabled={model.state === "loading" || studio.serveStopping || !studio.selectedModel?.installed}
+          disabled={studio.serveStopping || !studio.selectedModel?.installed}
           class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
         >
           {model.state === "unloaded" && model.loaded
@@ -528,6 +536,12 @@
     {/if}
   </div>
 
+  {#if model.state === "loading" && studio.modelLoadDetail}
+    <p class="px-1 font-mono text-xs break-all text-muted-foreground" dir="ltr">
+      {studio.modelLoadDetail}
+    </p>
+  {/if}
+
   {#if studio.modelLoadLine}
     {@const line = studio.modelLoadLine}
     <p
@@ -644,6 +658,12 @@
       </button>
     {/if}
   </form>
+
+  <CodeAccessModal
+    request={studio.pendingCodeAccess}
+    oncancel={handleCancelCodeAccess}
+    onaccept={(access) => void studio.confirmCodeAccess(access)}
+  />
 
   <SlowPlanConsentModal
     payload={studio.pendingSlowPlanConsent?.payload ?? null}

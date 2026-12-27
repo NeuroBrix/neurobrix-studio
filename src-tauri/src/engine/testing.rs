@@ -118,17 +118,24 @@ pub(crate) fn dialable(record: &EndpointRecord) -> ConnectAddress {
     record.resolve().expect("the fixture's endpoint resolves")
 }
 
-/// An endpoint where nothing listens: a port bound then released. Reads
+/// A port nobody answers on: bound and never listening, for as long as the tests run, so that
+/// no other test is given it meanwhile.
+pub(crate) fn silent_port() -> u16 {
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket
+        .bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
+        .expect("bind");
+    let port = socket.local_addr().expect("address").port();
+    std::mem::forget(socket);
+    port
+}
+
+/// An endpoint where nothing listens (see [`silent_port`]). Reads
 /// against it fail as "not listening" - the normal stopped state.
 pub(crate) async fn dead_endpoint() -> EndpointRecord {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind");
-    let bound = listener.local_addr().expect("address");
-    drop(listener);
     EndpointRecord::Tcp {
-        address: bound.ip(),
-        port: Some(bound.port()),
+        address: std::net::Ipv4Addr::LOCALHOST.into(),
+        port: Some(silent_port()),
         port_file: None,
     }
 }

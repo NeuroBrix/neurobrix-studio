@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
 import type { Messages } from "#lib/i18n/types.js";
+import type { ExecutionBackend } from "./backends.js";
 import {
   parseSlowPlanConsentFromError,
   SlowPlanConsentContractError,
@@ -26,7 +27,7 @@ export {
 } from "./slow-plan-consent.js";
 
 export type StudioTheme = "system" | "light" | "dark";
-export type ExecutionBackend = "auto" | "triton" | "triton_sequential" | "compiled" | "sequential";
+export type { ExecutionBackend };
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
 export type WeightQuantMode = "none" | "int8" | "int4";
@@ -205,6 +206,7 @@ export interface ModelCapabilities {
 
 export type ServeStatus =
   | { state: "stopped"; port: number }
+  | { state: "loading"; model: string; port: number; lastLogLine?: string | null }
   | {
       state: "running_owned";
       model: string;
@@ -673,6 +675,12 @@ export const modelCapabilitiesSchema = v.object({
 export const serveStatusSchema = v.variant("state", [
   v.object({ state: v.literal("stopped"), port: v.number() }),
   v.object({
+    state: v.literal("loading"),
+    model: v.string(),
+    port: v.number(),
+    lastLogLine: v.optional(v.nullable(v.string())),
+  }),
+  v.object({
     state: v.literal("running_owned"),
     model: v.string(),
     baseUrl: v.optional(v.string(), ""),
@@ -733,7 +741,8 @@ export async function startServe(config: {
 
 export async function stopServe(port: number): Promise<ServeStatus> {
   if (!isTauri()) return { state: "stopped", port };
-  return invoke<ServeStatus>("serve_stop", { port });
+  const raw = await invoke<unknown>("serve_stop", { port });
+  return parseReply(serveStatusSchema, "serve status", raw);
 }
 
 export const serveFlagsOutcomeSchema = v.object({
@@ -946,9 +955,9 @@ export async function runNibuxTask(
     prompt: string;
     baseUrl: string;
     model: string;
-    workingDir?: string;
-    sandbox?: string;
-    approve?: string;
+    workingDir: string;
+    sandbox: string;
+    approve: string;
   },
   onEvent: (ev: NibuxStreamEvent) => void,
 ): Promise<void> {

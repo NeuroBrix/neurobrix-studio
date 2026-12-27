@@ -87,12 +87,16 @@
     </span>
   </div>
 
-  {#if !studio.catalog.hubReachable && studio.catalog.warning}
+  {#if studio.catalog.warning}
     <p
       class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200"
     >
-      {i18n.t.models.hubOffline}
-      ({studio.catalog.warning})
+      {#if studio.catalog.hubReachable}
+        {studio.catalog.warning}
+      {:else}
+        {i18n.t.models.hubOffline}
+        ({studio.catalog.warning})
+      {/if}
     </p>
   {/if}
 

@@ -11,6 +11,7 @@ use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 
+use super::access::EngineAccess;
 use super::interpreters::Platform;
 use super::process::hidden_command;
 use super::terminal::{stream_terminal_chunks, TerminalLogBuffer};
@@ -129,7 +130,7 @@ impl NibuxManager {
         })
     }
 
-    pub fn build_args(req: &NibuxRunRequest) -> Result<Vec<String>, String> {
+    pub fn build_args(req: &NibuxRunRequest, access: &EngineAccess) -> Result<Vec<String>, String> {
         if req.prompt.trim().is_empty() {
             return Err("Task prompt must not be empty.".into());
         }
@@ -143,6 +144,10 @@ impl NibuxManager {
             "--model".to_owned(),
             req.model.clone(),
         ];
+        if let Some(key_file) = access.key_file_for(&req.base_url) {
+            args.push("--api-key-file".to_owned());
+            args.push(key_file.to_owned());
+        }
         if let Some(sandbox) = req
             .sandbox
             .as_deref()
@@ -187,10 +192,11 @@ impl NibuxManager {
     pub fn run_task(
         &self,
         req: NibuxRunRequest,
+        access: &EngineAccess,
         on_event: Channel<NibuxStreamEvent>,
         tool_bin: Option<&std::path::Path>,
     ) -> Result<(), String> {
-        let args = Self::build_args(&req)?;
+        let args = Self::build_args(&req, access)?;
         let executable = Self::program(tool_bin).ok_or_else(|| {
             "NBX Code (nibux) is not installed. Install it from the Code panel.".to_owned()
         })?;
@@ -372,7 +378,7 @@ mod tests {
             sandbox: Some("project".into()),
             approve: Some("default".into()),
         };
-        let args = NibuxManager::build_args(&req).expect("valid args");
+        let args = NibuxManager::build_args(&req, &EngineAccess::default()).expect("valid args");
         assert_eq!(
             args,
             vec![
@@ -402,7 +408,8 @@ mod tests {
             sandbox: Some("read-only".into()),
             approve: Some("free".into()),
         };
-        let args = NibuxManager::build_args(&req).expect("valid args with dash prompt");
+        let args = NibuxManager::build_args(&req, &EngineAccess::default())
+            .expect("valid args with dash prompt");
         let sep_idx = args
             .iter()
             .position(|a| a == "--")
@@ -425,7 +432,7 @@ mod tests {
                     approve: Some(approve.into()),
                 };
                 assert!(
-                    NibuxManager::build_args(&req).is_ok(),
+                    NibuxManager::build_args(&req, &EngineAccess::default()).is_ok(),
                     "expected sandbox='{sandbox}' approve='{approve}' to be accepted"
                 );
             }
@@ -449,7 +456,7 @@ mod tests {
                 approve: None,
             };
             assert!(
-                NibuxManager::build_args(&req).is_err(),
+                NibuxManager::build_args(&req, &EngineAccess::default()).is_err(),
                 "expected sandbox='{bad_sandbox}' to be rejected"
             );
         }
@@ -473,7 +480,7 @@ mod tests {
                 approve: Some(bad_approve.into()),
             };
             assert!(
-                NibuxManager::build_args(&req).is_err(),
+                NibuxManager::build_args(&req, &EngineAccess::default()).is_err(),
                 "expected approve='{bad_approve}' to be rejected"
             );
         }

@@ -18,6 +18,7 @@
   import SettingsQuantCache from "#lib/components/settings-quant-cache.svelte";
   import SettingsStorage from "#lib/components/settings-storage.svelte";
   import { i18n, LOCALE_LABELS, SUPPORTED_LOCALES } from "#lib/i18n/index.svelte.js";
+  import { backendBranch, EXECUTION_BACKENDS } from "#lib/services/backends.js";
   import {
     type DetectedGpu,
     type EngineAvailability,
@@ -49,7 +50,7 @@
       return [];
     }
     const base = supportedWeightQuantModes;
-    if (draft.backend !== "triton" && draft.backend !== "triton_sequential") {
+    if (backendBranch(draft.backend) !== "triton") {
       return base.filter((m) => m !== "int4" && m !== "int4_hadamard");
     }
     return base;
@@ -547,11 +548,9 @@
           bind:value={draft.backend}
           class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
         >
-          <option value="auto">{i18n.t.settings.backendAuto}</option>
-          <option value="triton">{i18n.t.settings.backendTriton}</option>
-          <option value="triton_sequential">{i18n.t.settings.backendTritonSeq}</option>
-          <option value="compiled">{i18n.t.settings.backendCompiled}</option>
-          <option value="sequential">{i18n.t.settings.backendSequential}</option>
+          {#each EXECUTION_BACKENDS as backend (backend.id)}
+            <option value={backend.id}>{i18n.t.settings[backend.label]}</option>
+          {/each}
         </select>
       </label>
 
