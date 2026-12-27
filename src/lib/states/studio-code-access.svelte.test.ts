@@ -147,6 +147,8 @@ describe("What a Code task may do", () => {
   test("a call allowed, or one that failed, is not a refusal", async () => {
     nativeCode(0, [
       { line: decision("shell", "allow") },
+      // Another event may carry a verdict and the word: only a decision is one.
+      { line: '{"event":"result","tool":"shell","verdict":"deny","output":"decision"}' },
       {
         line: '{"event":"result","tool":"shell","is_error":true,"output":"\\"decision\\" \\"ask\\""}',
       },

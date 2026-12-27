@@ -105,9 +105,9 @@
       {#if daemon.status.diagnostics}
         <pre>{daemon.status.diagnostics}</pre>
       {/if}
-      {#if daemon.status.state === "contract_failure" && daemon.status.owned}
+      {#if daemon.status.owned}
         <!-- Keep Stop available whenever Studio still owns the child so a
-             refused handshake never strands a running daemon. -->
+             refused handshake, or no answer in time, never strands a running daemon. -->
         <button type="button" onclick={() => daemon.stop()} disabled={daemon.isMutating}>
           Stop daemon
         </button>

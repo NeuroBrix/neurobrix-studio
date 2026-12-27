@@ -132,6 +132,9 @@ pub enum DaemonStatus {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         diagnostics: Option<String>,
+        /// True when this session still owns a child that can be stopped
+        /// (e.g. a running child that did not answer in time).
+        owned: bool,
     },
     ContractFailure {
         reason: String,
@@ -222,10 +225,12 @@ enum ResolutionError {
 /// The outcome of one status probe, with "nothing to dial or nothing
 /// answering" kept apart from real failures: a named Windows instance
 /// that exited cleanly removes its port file, and that is the normal
-/// stopped state - never a contract failure.
+/// stopped state - never a contract failure. Neither is an answer that did
+/// not come in time: the daemon or the computer is busy, nothing was refused.
 #[derive(Debug, PartialEq)]
 enum ProbeError {
     NotListening,
+    NoAnswerInTime,
     Failed(DaemonCallError),
 }
 
@@ -425,11 +430,14 @@ impl DaemonManager {
                             self.current_status_without_probe()
                         }
                     }
-                    // Nothing listening is still loading; a probe that
+                    // Nothing listening, or no answer in time, is still
+                    // loading; a probe that
                     // FAILED is the daemon answering something Studio must
                     // refuse - reported, not hidden behind "starting", so
                     // the panel never shows progress for a refused start.
-                    Err(ProbeError::NotListening) => starting_status(&snapshot),
+                    Err(ProbeError::NotListening | ProbeError::NoAnswerInTime) => {
+                        starting_status(&snapshot)
+                    }
                     Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
                         reason: error.to_string(),
                         diagnostics: None,
@@ -453,9 +461,14 @@ impl DaemonManager {
                             reason: "The owned daemon is no longer accepting connections."
                                 .to_owned(),
                             diagnostics: None,
+                            owned: self.owns_stoppable_child(),
                         },
                     }
                 }
+                Err(ProbeError::NoAnswerInTime) => match self.reap_death() {
+                    Some(death) => died_status(&death),
+                    None => no_answer_status(self.owns_stoppable_child()),
+                },
                 Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
                     reason: error.to_string(),
                     diagnostics: None,
@@ -498,6 +511,7 @@ impl DaemonManager {
                         None => DaemonStatus::Stopped { stale_files },
                     }
                 }
+                Err(ProbeError::NoAnswerInTime) => no_answer_status(false),
                 Err(ProbeError::Failed(error)) => DaemonStatus::ContractFailure {
                     reason: error.to_string(),
                     diagnostics: None,
@@ -591,6 +605,9 @@ impl DaemonManager {
             .map_err(|error| match error {
                 DaemonCallError::Transport(TransportError::NotListening) => {
                     ProbeError::NotListening
+                }
+                DaemonCallError::Transport(TransportError::Timeout { .. }) => {
+                    ProbeError::NoAnswerInTime
                 }
                 other => ProbeError::Failed(other),
             })
@@ -1130,11 +1147,23 @@ fn died_status(death: &DeathRecord) -> DaemonStatus {
     }
 }
 
+/// A daemon that took too long to answer: said as such, and read again at the
+/// next poll.
+fn no_answer_status(owned: bool) -> DaemonStatus {
+    DaemonStatus::Unavailable {
+        reason: "The engine daemon did not answer in time. It or this computer may be busy."
+            .to_owned(),
+        diagnostics: None,
+        owned,
+    }
+}
+
 fn resolution_to_status(error: &ResolutionError) -> DaemonStatus {
     match error {
         ResolutionError::EngineMissing => DaemonStatus::Unavailable {
             reason: "No NeuroBrix engine was found on this computer.".to_owned(),
             diagnostics: None,
+            owned: false,
         },
         ResolutionError::Unavailable {
             reason,
@@ -1142,6 +1171,7 @@ fn resolution_to_status(error: &ResolutionError) -> DaemonStatus {
         } => DaemonStatus::Unavailable {
             reason: reason.clone(),
             diagnostics: diagnostics.clone(),
+            owned: false,
         },
         ResolutionError::ContractFailure {
             reason,
@@ -1156,12 +1186,14 @@ fn resolution_to_status(error: &ResolutionError) -> DaemonStatus {
                 "Engine {engine} is outside the tested range {SUPPORTED_ENGINE_RANGE}."
             ),
             diagnostics: None,
+            owned: false,
         },
         ResolutionError::NoServingModule => DaemonStatus::Unavailable {
             reason: "The engine installation cannot serve daemons; its serving module \
                      is unavailable."
                 .to_owned(),
             diagnostics: None,
+            owned: false,
         },
     }
 }
@@ -1207,7 +1239,8 @@ mod tests {
     use super::*;
     use crate::engine::process::ProcessOutcome;
     use crate::engine::testing::{
-        dead_endpoint, envelope_with, persistent_fake_daemon, status_body, test_timeouts,
+        dead_endpoint, envelope_with, mute_daemon, persistent_fake_daemon, status_body,
+        test_timeouts,
     };
     use serde_json::json;
     use std::path::PathBuf;
@@ -1418,10 +1451,27 @@ mod tests {
         }
     }
 
+    /// For a daemon that is expected to answer: the window only bounds a
+    /// wedged test, so a computer under load never decides the outcome.
+    fn patient_config() -> DaemonConfig {
+        let mut config = fast_config();
+        config.readiness.deadline = Duration::from_secs(30);
+        config
+    }
+
     fn manager_with(
         cache_dir: &Path,
         endpoint: &EndpointRecord,
         spawner: Arc<dyn DaemonSpawner>,
+    ) -> DaemonManager {
+        manager_configured(cache_dir, endpoint, spawner, fast_config())
+    }
+
+    fn manager_configured(
+        cache_dir: &Path,
+        endpoint: &EndpointRecord,
+        spawner: Arc<dyn DaemonSpawner>,
+        config: DaemonConfig,
     ) -> DaemonManager {
         DaemonManager::with_dependencies(
             cache_dir,
@@ -1431,7 +1481,7 @@ mod tests {
                 recorded_env: Mutex::new(Vec::new()),
             }),
             spawner,
-            fast_config(),
+            config,
         )
     }
 
@@ -1478,10 +1528,11 @@ mod tests {
         Result<DaemonStatus, MutationFailure>,
         Arc<Mutex<Vec<serde_json::Value>>>,
     ) {
+        let already = spawner.recorded().len();
         let start = tokio::spawn(async move { manager.start(MODEL.to_owned()).await });
         // The probe has passed once the spawn is recorded.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while spawner.recorded().is_empty() {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while spawner.recorded().len() == already {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the start never spawned a child"
@@ -1676,7 +1727,7 @@ mod tests {
             Arc::new(FixedLocator(Some(PathBuf::from(EXECUTABLE)))),
             Arc::clone(&runner) as Arc<dyn ProcessRunner>,
             managed(&spawner),
-            fast_config(),
+            patient_config(),
         ));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
@@ -1828,7 +1879,8 @@ mod tests {
         body["protocol"] = json!(2);
         let (endpoint, _) = persistent_fake_daemon(envelope_with(body)).await;
         let (spawner, _) = ScriptedSpawner::always_alive();
-        let manager = manager_with(&temp_dir(), &endpoint, managed(&spawner));
+        let manager =
+            manager_configured(&temp_dir(), &endpoint, managed(&spawner), patient_config());
         assert!(matches!(
             manager.start(MODEL.to_owned()).await,
             Err(MutationFailure::ContractFailure { .. })
@@ -1843,6 +1895,59 @@ mod tests {
         }
     }
 
+    /// The instance of a daemon that takes connections and never answers.
+    async fn mute_config() -> (EndpointRecord, DaemonConfig) {
+        let mut config = fast_config();
+        config.transport.read = Duration::from_millis(100);
+        (mute_daemon().await, config)
+    }
+
+    #[tokio::test]
+    async fn a_start_not_answered_in_time_is_still_starting_never_refused() {
+        let (endpoint, config) = mute_config().await;
+        let (spawner, _) = ScriptedSpawner::always_alive();
+        let manager = manager_configured(&temp_dir(), &endpoint, managed(&spawner), config);
+        assert!(matches!(
+            manager.start(MODEL.to_owned()).await,
+            Err(MutationFailure::ReadinessTimeout { .. })
+        ));
+        assert!(matches!(
+            manager.read_status().await,
+            DaemonStatus::Starting { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_ready_daemon_not_answering_in_time_is_busy_and_can_still_be_stopped() {
+        let (endpoint, config) = mute_config().await;
+        let (spawner, alive) = ScriptedSpawner::always_alive();
+        let manager = manager_configured(&temp_dir(), &endpoint, managed(&spawner), config);
+        let _ = manager.start(MODEL.to_owned()).await;
+        // It answered once, and is busy since.
+        manager.lock_core().phase = Phase::Ready;
+        match manager.read_status().await {
+            DaemonStatus::Unavailable { reason, owned, .. } => {
+                assert!(reason.contains("did not answer in time"), "{reason}");
+                assert!(owned, "its Stop stays offered");
+            }
+            other => panic!("no answer in time is not a refusal, got {other:?}"),
+        }
+        assert!(alive.load(Ordering::Relaxed), "a slow daemon is left alone");
+    }
+
+    #[tokio::test]
+    async fn an_external_daemon_not_answering_in_time_breaks_no_contract() {
+        let (endpoint, config) = mute_config().await;
+        let manager = manager_configured(&temp_dir(), &endpoint, always_alive_spawner(), config);
+        match manager.read_status().await {
+            DaemonStatus::Unavailable { reason, owned, .. } => {
+                assert!(reason.contains("did not answer in time"), "{reason}");
+                assert!(!owned, "Studio stops only what it started");
+            }
+            other => panic!("no answer in time is not a refusal, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn an_unexpected_death_is_an_explicit_state_until_the_next_start() {
         let (spawner, alive) = ScriptedSpawner::alive_exiting_with(lifecycle::ExitSummary {
@@ -1852,7 +1957,12 @@ mod tests {
         });
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
-        let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
+        let manager = Arc::new(manager_configured(
+            &dir,
+            &endpoint,
+            managed(&spawner),
+            patient_config(),
+        ));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
         let status = status.expect("the daemon came up and answered the handshake");
@@ -1874,14 +1984,11 @@ mod tests {
             other => panic!("expected the death to be reported, got {other:?}"),
         }
         // A start after the confirmed death proceeds - the record does not
-        // block it. (This fixture has no daemon to answer, so the next
-        // start's own window passes; the scripted child is made alive
-        // again first.)
+        // block it. (The scripted child is made alive again first.)
         alive.store(true, Ordering::Relaxed);
-        assert!(matches!(
-            manager.start(MODEL.to_owned()).await,
-            Err(MutationFailure::ReadinessTimeout { .. })
-        ));
+        let (status, _) =
+            start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
+        assert!(matches!(status, Ok(DaemonStatus::Ready { .. })));
         assert_eq!(spawner.recorded().len(), 2, "a fresh start was spawned");
     }
 
@@ -1894,7 +2001,12 @@ mod tests {
             stdout_excerpt: "[Daemon] Idle timeout (1800s) - shutting down".to_owned(),
             stderr_excerpt: String::new(),
         });
-        let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
+        let manager = Arc::new(manager_configured(
+            &dir,
+            &endpoint,
+            managed(&spawner),
+            patient_config(),
+        ));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
         let status = status.expect("the daemon came up and answered the handshake");
@@ -1927,7 +2039,16 @@ mod tests {
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
         let (spawner, alive) = ScriptedSpawner::always_alive();
-        let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
+        let mut config = patient_config();
+        // The watcher below ends the child: a computer under load may be
+        // slow to run it, and the fallback kill must not come first.
+        config.stop.exit_deadline = Duration::from_secs(30);
+        let manager = Arc::new(manager_configured(
+            &dir,
+            &endpoint,
+            managed(&spawner),
+            config,
+        ));
         let (status, received) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
         let status = status.expect("the daemon came up and answered the handshake");
@@ -1979,7 +2100,12 @@ mod tests {
         let dir = temp_dir();
         let (endpoint, port_file) = port_file_endpoint(&dir);
         let (spawner, alive) = ScriptedSpawner::always_alive();
-        let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
+        let manager = Arc::new(manager_configured(
+            &dir,
+            &endpoint,
+            managed(&spawner),
+            patient_config(),
+        ));
         let (status, _) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
         let status = status.expect("the daemon came up and answered the handshake");
@@ -2003,7 +2129,12 @@ mod tests {
         let (endpoint, port_file) = port_file_endpoint(&dir);
         // An unkillable child cannot be stopped even after fallback termination.
         let (spawner, alive) = ScriptedSpawner::unkillable();
-        let manager = Arc::new(manager_with(&dir, &endpoint, managed(&spawner)));
+        let manager = Arc::new(manager_configured(
+            &dir,
+            &endpoint,
+            managed(&spawner),
+            patient_config(),
+        ));
         let (status, received) =
             start_with_daemon_coming_up(Arc::clone(&manager), &spawner, &port_file).await;
         let status = status.expect("the daemon came up and answered the handshake");

@@ -118,16 +118,36 @@ pub(crate) fn dialable(record: &EndpointRecord) -> ConnectAddress {
     record.resolve().expect("the fixture's endpoint resolves")
 }
 
-/// A port nobody answers on: bound and never listening, for as long as the tests run, so that
-/// no other test is given it meanwhile.
+/// A port where a connect is refused at once, for as long as the tests run: the near end of an
+/// open connection. It does not listen, and no other test can be given it meanwhile. A port that
+/// is only bound would not do: macOS leaves a connect to it unanswered until the deadline.
 pub(crate) fn silent_port() -> u16 {
-    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
-    socket
-        .bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
-        .expect("bind");
-    let port = socket.local_addr().expect("address").port();
-    std::mem::forget(socket);
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let near = std::net::TcpStream::connect(listener.local_addr().expect("address"))
+        .expect("connect to the listener");
+    let far = listener.accept().expect("accept");
+    let port = near.local_addr().expect("address").port();
+    std::mem::forget((near, far));
     port
+}
+
+/// A daemon too slow to answer: it takes every connection, reads nothing and says nothing.
+pub(crate) async fn mute_daemon() -> EndpointRecord {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind a loopback listener");
+    let bound = listener.local_addr().expect("the bound address");
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    EndpointRecord::Tcp {
+        address: bound.ip(),
+        port: Some(bound.port()),
+        port_file: None,
+    }
 }
 
 /// An endpoint where nothing listens (see [`silent_port`]). Reads
