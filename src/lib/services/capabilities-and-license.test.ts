@@ -3,6 +3,8 @@ import { ar } from "#lib/i18n/locales/ar.js";
 import { en } from "#lib/i18n/locales/en.js";
 import { es } from "#lib/i18n/locales/es.js";
 import { fr } from "#lib/i18n/locales/fr.js";
+import { announced } from "./capabilities.fixture.js";
+import { mediaOptions } from "./media-options.js";
 import {
   hasAcceptedFormGatedLicense,
   isFormGatedLicense,
@@ -54,6 +56,36 @@ describe("65-model catalog families and capability strings across all 4 locales"
     ["ar", ar],
     ["es", es],
   ] as const;
+
+  it.each(locales)("says every word of the media options in %s", (_code, dict) => {
+    const said = [...Object.values(dict.media).filter((word) => typeof word === "string")];
+    for (const word of [...said, ...Object.values(dict.media.labels)]) {
+      expect(word.trim()).not.toBe("");
+    }
+    expect(Object.keys(dict.media.labels)).toEqual(Object.keys(en.media.labels));
+    expect(dict.media.missingInput).toContain("{option}");
+    expect(dict.media.invalidValue).toContain("{option}");
+    expect(dict.media.wrongFile).toContain("{name}");
+  });
+
+  it("has a label for every option shown first", () => {
+    const everything = {
+      modes: ["i2v", "v2v", "inpainting"],
+      inputs: { image: true, video: true, audio: true, referenceAudio: true },
+      controls: {
+        strength: { supported: true },
+        voices: { supported: true, items: [], cloning: true },
+        speech: { options: ["speed"] },
+        stt: { tasks: ["translate"] },
+      },
+    };
+    const shown = ["image", "video", "upscaler", "tts", "stt"].flatMap((family) =>
+      mediaOptions(announced(family, everything)).filter((option) => option.main),
+    );
+    expect(new Set(shown.map((option) => option.key))).toEqual(
+      new Set(Object.keys(en.media.labels)),
+    );
+  });
 
   for (const [code, dict] of locales) {
     it(`defines REASONING, MEDICAL, SCIENTIFIC, MUSIC and new capability keys in ${code}`, () => {

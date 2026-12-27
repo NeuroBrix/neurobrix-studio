@@ -9,6 +9,16 @@ import {
 } from "#lib/services/code-access.js";
 import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
+  buildMediaRequest,
+  goesWithoutText,
+  MediaInputError,
+  mediaLabel,
+  mediaRoute,
+  type OptionDraft,
+  sentFiles,
+} from "#lib/services/media-options.js";
+import {
+  type Attachment,
   type AuthStatus,
   type CatalogModel,
   type ContainerFit,
@@ -22,7 +32,7 @@ import {
   DEFAULT_SETTINGS,
   deleteHistoryItem,
   fetchCatalog,
-  generateImage,
+  generateMedia,
   getAuthStatus,
   getNibuxStatus,
   getServeStatus,
@@ -33,6 +43,7 @@ import {
   listProjects,
   loadHistoryItem,
   loadSettings,
+  type MediaRoute,
   type ModelCapabilities,
   type ModelCatalog,
   type ModelPlanPreview,
@@ -88,14 +99,7 @@ export interface PendingSlowPlanConsent {
   retry: () => Promise<void>;
 }
 
-const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set([
-  "TTS",
-  "STT",
-  "VIDEO",
-  "UPSCALER",
-  "AUDIO",
-  "EMBEDDING",
-]);
+const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["EMBEDDING"]);
 /** How often a loading engine is asked where it is. */
 const LOADING_POLL_MS = 2000;
 const MAX_DOWNLOAD_LOGS = 80;
@@ -238,6 +242,10 @@ export class StudioState {
   // Capability-driven per-session inference controls (/v1/capabilities)
   enableThinking = $state<boolean | null>(null);
   negativePrompt = $state("");
+  /** The files the next chat message carries. */
+  attachments = $state.raw<Attachment[]>([]);
+  /** The options the user set for the served model's route, by the engine's names. */
+  mediaDraft = $state.raw<OptionDraft>({});
 
   activeCapabilities = $derived.by((): ModelCapabilities | null => {
     if (
@@ -442,6 +450,8 @@ export class StudioState {
     if (this.selectedModel?.slug !== model.slug) {
       this.enableThinking = null;
       this.negativePrompt = "";
+      this.attachments = [];
+      this.mediaDraft = {};
     }
     this.selectedModel = model;
   }
@@ -813,6 +823,7 @@ export class StudioState {
   newConversation(): void {
     this.activeConversationId = makeId("conv");
     this.messages = [];
+    this.attachments = [];
     this.inferenceError = null;
   }
 
@@ -1008,32 +1019,95 @@ export class StudioState {
     });
   }
 
+  /** Whether a send may leave with no text: the served model works from a file the user gave. */
+  sendsWithoutText = $derived.by(
+    (): boolean =>
+      this.workspaceMode === "chat" &&
+      goesWithoutText(this.activeCapabilities, this.attachments, this.mediaDraft),
+  );
+
+  setMediaOption(key: string, value: OptionDraft[string]): void {
+    this.mediaDraft = { ...this.mediaDraft, [key]: value };
+  }
+
+  /** What the workspace's settings say of a generation the user set no option for. */
+  private mediaSettings(route: MediaRoute): Record<string, unknown> {
+    const { imageSize, imageSteps, imageGuidanceScale, seed } = this.settings;
+    const family = this.activeCapabilities?.family.toLowerCase() ?? "image";
+    const said: Record<string, unknown> = route === "transcriptions" ? {} : { seed };
+    if (route === "images" && family === "image") {
+      // an image the user gives has its own size
+      if (!this.mediaDraft.input_image?.length) said.size = imageSize;
+      said.steps = imageSteps;
+      said.guidance_scale = imageGuidanceScale;
+    }
+    if (
+      (route === "images" || route === "videos") &&
+      this.activeCapabilities?.controls.negativePrompt
+    ) {
+      said.negative_prompt = this.negativePrompt.trim() || null;
+    }
+    return Object.fromEntries(Object.entries(said).filter(([, value]) => value != null));
+  }
+
+  /** The answer of a media route, one message for each file it made and one for its text. */
+  private async askForMedia(
+    route: MediaRoute,
+    model: CatalogModel,
+    prompt: string,
+    request: ReturnType<typeof buildMediaRequest>,
+    acceptSlow: boolean | undefined,
+  ): Promise<StoredMessage[]> {
+    const reply = await generateMedia({
+      baseUrl: this.activeBaseUrl,
+      model: model.slug,
+      route,
+      fields: { ...this.mediaSettings(route), ...request.fields },
+      ...(request.file ? { file: request.file } : {}),
+      acceptSlow,
+    });
+    const answer = (content: string): StoredMessage => ({
+      id: makeId("msg"),
+      role: "assistant",
+      content,
+      createdAt: Date.now(),
+    });
+    const made = reply.media.map((media) => ({
+      ...answer(prompt),
+      mediaDataUrl: media.dataUrl,
+      mediaPath: media.savedPath,
+      mediaMime: media.mimeType,
+    }));
+    return typeof reply.text === "string" ? [...made, answer(reply.text)] : made;
+  }
+
+  /** Sends what the user wrote; false when nothing left because an input is missing or wrong (the text is theirs to keep). */
   async sendPrompt(
     prompt: string,
     options?: { acceptSlow?: boolean; codeAccess?: CodeAccessGrant },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const trimmed = prompt.trim();
-    if (!trimmed || this.generating || this.nibuxRunning) return;
+    if ((!trimmed && !this.sendsWithoutText) || this.generating || this.nibuxRunning) return true;
     if (!this.selectedModel) {
       this.inferenceError = i18n.t.workspace.noModelSelected;
-      return;
+      return true;
     }
     if (!isWorkspaceSupportedCategory(this.selectedModel.category)) {
       this.inferenceError = `Model family "${this.selectedModel.category}" is not yet supported in the workspace.`;
-      return;
+      return true;
     }
     if (!this.selectedModel.installed) {
       this.openDownloadModal(this.selectedModel);
-      return;
+      return true;
     }
     if (this.workspaceMode === "code" && !options?.codeAccess) {
       const workingDir = this.activeProjectMemory?.rootPath?.trim();
       if (!workingDir) {
         this.inferenceError = i18n.t.workspace.codeNeedsProject;
-        return;
+        return true;
       }
       this.pendingCodeAccess = { prompt: trimmed, workingDir };
-      return;
+      return true;
     }
     // One send, one stream: from here a second send is refused, through the model's load too.
     this.inferenceError = null;
@@ -1045,14 +1119,14 @@ export class StudioState {
       });
       if (!ready) {
         this.generating = false;
-        return;
+        return true;
       }
     }
 
     if (options?.codeAccess) {
       this.generating = false;
       await this.launchNibux(trimmed, options.codeAccess);
-      return;
+      return true;
     }
 
     const capturedModel = this.selectedModel;
@@ -1061,47 +1135,40 @@ export class StudioState {
     const capturedProjectId = this.activeProjectId;
     const capturedInstructions = this.activeProjectMemory?.instructionsMarkdown.trim() ?? "";
     const messagesBeforeSend = this.messages;
+    const { attachments, mediaDraft } = this;
 
     try {
       const ready = await this.ensureModelReady(capturedModel);
       if (!ready) {
-        return;
+        return true;
       }
 
+      const route = mediaRoute(this.activeCapabilities, capturedModel.category);
+      if (!route && !trimmed && attachments.length === 0) return true;
+      const request = route
+        ? buildMediaRequest(this.activeCapabilities, route, trimmed, mediaDraft)
+        : null;
+      const files = route ? sentFiles(this.activeCapabilities, mediaDraft) : attachments;
       const userMsg: StoredMessage = {
         id: makeId("msg"),
         role: "user",
         content: trimmed,
+        ...(files.length > 0 ? { attachments: files } : {}),
         createdAt: Date.now(),
       };
       this.messages = [...this.messages, userMsg];
 
-      if (capturedModel.category === "IMAGE") {
-        const trimmedNegative = this.activeCapabilities?.controls?.negativePrompt
-          ? this.negativePrompt.trim() || undefined
-          : undefined;
-        const media = await generateImage({
-          baseUrl: this.activeBaseUrl,
-          model: capturedModel.slug,
-          prompt: trimmed,
-          negativePrompt: trimmedNegative,
-          size: this.settings.imageSize,
-          steps: this.settings.imageSteps,
-          guidanceScale: this.settings.imageGuidanceScale,
-          seed: this.settings.seed,
-          acceptSlow: options?.acceptSlow,
-        });
-        const assistantMsg: StoredMessage = {
-          id: makeId("msg"),
-          role: "assistant",
-          content: trimmed,
-          mediaDataUrl: media.dataUrl,
-          mediaPath: media.savedPath,
-          mediaMime: media.mimeType,
-          createdAt: Date.now(),
-        };
-        this.messages = [...this.messages, assistantMsg];
+      if (route && request) {
+        const answers = await this.askForMedia(
+          route,
+          capturedModel,
+          trimmed,
+          request,
+          options?.acceptSlow,
+        );
+        this.messages = [...this.messages, ...answers];
       } else {
+        this.attachments = [];
         const assistantId = makeId("msg");
         const assistantMsg: StoredMessage = {
           id: assistantId,
@@ -1179,6 +1246,7 @@ export class StudioState {
       if (err instanceof SlowPlanConsentRequiredError) {
         if (this.activeConversationId === capturedConversationId) {
           this.messages = messagesBeforeSend;
+          this.attachments = attachments;
         }
         this.inferenceError = null;
         this.pendingSlowPlanConsent = {
@@ -1186,15 +1254,23 @@ export class StudioState {
           prompt: trimmed,
           retry: async () => {
             this.selectedModel = capturedModel;
+            this.attachments = attachments;
+            this.mediaDraft = mediaDraft;
             await this.sendPrompt(trimmed, { acceptSlow: true });
           },
         };
+      } else if (err instanceof MediaInputError) {
+        const said =
+          err.reason === "missing" ? i18n.t.media.missingInput : i18n.t.media.invalidValue;
+        this.inferenceError = said.replace("{option}", mediaLabel(i18n.t.media.labels, err.key));
+        return false;
       } else {
         this.inferenceError = err instanceof Error ? err.message : String(err);
       }
     } finally {
       this.generating = false;
     }
+    return true;
   }
 
   async stopGeneration(): Promise<void> {

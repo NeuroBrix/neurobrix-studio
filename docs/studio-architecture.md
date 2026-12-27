@@ -39,13 +39,15 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
   - **Hub-only (not yet downloaded)**: displays a **cloud download icon**. Clicking it opens a **confirmation & guidance modal** explaining that the `.nbx` container will be downloaded from the NeuroBrix Model Hub (size, licence, storage location) before triggering `neurobrix import` with real progress and cancellation.
 
 ### 3.2 Hybrid Multi-Family Canvas & Unified Bottom Composer
-- **Unified bottom prompt bar** across all families (with context-aware attachments: image drop for VLM/Upscaler/I2V, audio upload/mic for STT).
-- **Automatic canvas adaptation** based on the active model's family:
-  - **LLM / Code / VLM / Multimodal**: streamed Markdown + code blocks + optional `reasoning_content` collapsible block.
-  - **Image**: generated image cards, full-screen preview, download button, seed/steps/resolution drawer.
-  - **Video**: video player, cancellable long-job queue with live elapsed/progress status.
-  - **TTS / STT**: audio player / recorder, downloadable audio or exportable transcript.
-  - **Upscaler**: drag-and-drop input + before/after comparison view + download.
+- **One bottom prompt bar** for every family. What is offered beside it follows what the engine announces for the served model (`/health`, `capabilities`), never a model name:
+  - **Chat models**: an attach button for the kinds of file the model reads (image, sound, video). The files leave in the message, as `image_url`, `input_audio`, and `video_url` parts, and stay in the conversation.
+  - **Media models**: an options panel with the input files and the options of the model's route. An empty field is not sent, so the model keeps its own value. A missing input, or a number that is not one, is said before anything leaves. The model must be started first: until then Studio does not know what it takes, and says so.
+- **One route per family** (`src/lib/services/media-options.ts`, `mediaRoute`), all through the native command `inference_generate_media`:
+  - **Image** and **Upscaler**: `/v1/images/generations`. The image size, steps, and guidance of the settings apply to image models only.
+  - **Video**: `/v1/videos/generations`, with a start image or a source video when the model reads one.
+  - **Speech**: `/v1/audio/speech`, with the model's voices, or a reference recording when it clones one.
+  - **Transcription**: `/v1/audio/transcriptions`, with the sound file; the answer is text.
+- **Answers in the conversation**: streamed Markdown with a collapsible reasoning block for chat models; an image, a sound player, or a video player for the others, each with a download button.
 
 ### 3.3 Top-Right `Chat` | `Code` Switcher (`nibux` Integration)
 - Two top-right mode tabs: **`Chat`** (direct inference via `neurobrix serve --http`) and **`Code`** (coding agent powered by `nibux`).

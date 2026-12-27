@@ -53,8 +53,8 @@ describe("daemonStatusSchema", () => {
     ["owned unavailable", { state: "unavailable", reason: "no answer in time", owned: true }],
     ["contract failure", { state: "contract_failure", reason: "bad stamps", owned: false }],
     ["owned contract failure", { state: "contract_failure", reason: "bad stamps", owned: true }],
-  ])("accepts the documented %s response", (_name, input) => {
-    expect(v.parse(daemonStatusSchema, input)).toBeTruthy();
+  ])("reads every field of the documented %s response", (_name, input) => {
+    expect(v.parse(daemonStatusSchema, input)).toEqual(input);
   });
 
   test.each([

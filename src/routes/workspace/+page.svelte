@@ -4,17 +4,29 @@
     FileText,
     FolderOpen,
     MessageSquare,
+    Paperclip,
     Plus,
     Send,
     Square,
     Terminal,
+    X,
   } from "@lucide/svelte";
   import CodeAccessModal from "#lib/components/code-access-modal.svelte";
   import EngineNote from "#lib/components/engine-note.svelte";
+  import MediaOptionsPanel from "#lib/components/media-options-panel.svelte";
+  import MediaView from "#lib/components/media-view.svelte";
   import ModelPicker from "#lib/components/model-picker.svelte";
   import SlowPlanConsentModal from "#lib/components/slow-plan-consent-modal.svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { engineLines } from "#lib/services/engine-notes.js";
+  import {
+    chatInputs,
+    kindOfType,
+    mediaFileName,
+    mediaOptions,
+    mediaRoute,
+    readAttachment,
+  } from "#lib/services/media-options.js";
   import { formatTorchBackendLabel } from "#lib/services/torch-preflight.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
@@ -61,13 +73,59 @@
     ),
   );
 
+  // what the served model takes, as the engine announces it
+  const inChat = $derived(studio.workspaceMode === "chat");
+  const route = $derived(mediaRoute(studio.activeCapabilities, studio.selectedModel?.category));
+  const options = $derived(inChat ? mediaOptions(studio.activeCapabilities) : []);
+  const attachable = $derived(inChat ? chatInputs(studio.activeCapabilities) : []);
+  const canSend = $derived(Boolean(promptDraft.trim()) || studio.sendsWithoutText);
+
+  async function handleAttach(input: HTMLInputElement): Promise<void> {
+    const picked = [...(input.files ?? [])];
+    input.value = "";
+    const slug = studio.selectedModel?.slug;
+    for (const file of picked) {
+      const kind = kindOfType(file.type);
+      if (!kind || !attachable.includes(kind)) {
+        studio.inferenceError = i18n.t.media.wrongFile.replace("{name}", file.name);
+        continue;
+      }
+      try {
+        const read = await readAttachment(file, kind);
+        // the model changed while the file was read: it was picked for the other one
+        if (studio.selectedModel?.slug !== slug) return;
+        studio.attachments = [...studio.attachments, read];
+      } catch (err) {
+        studio.inferenceError = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  async function send(): Promise<void> {
+    if (!canSend || studio.generating || studio.nibuxRunning) return;
+    const text = promptDraft.trim();
+    promptDraft = "";
+    const left = await studio.sendPrompt(text);
+    if (!left && !promptDraft.trim()) promptDraft = text;
+  }
+
   const placeholder = $derived.by(() => {
     if (studio.workspaceMode === "code") return i18n.t.workspace.promptPlaceholderCode;
-    const cat = studio.selectedModel?.category ?? "LLM";
-    if (cat === "IMAGE") {
-      return i18n.t.workspace.promptPlaceholderImage;
+    const { media, workspace } = i18n.t;
+    const family = studio.activeCapabilities?.family || studio.selectedModel?.category;
+    if (family?.toUpperCase() === "UPSCALER") return media.placeholderUpscaler;
+    switch (route) {
+      case "images":
+        return workspace.promptPlaceholderImage;
+      case "videos":
+        return media.placeholderVideo;
+      case "speech":
+        return media.placeholderSpeech;
+      case "transcriptions":
+        return media.placeholderTranscription;
+      default:
+        return workspace.promptPlaceholderChat;
     }
-    return i18n.t.workspace.promptPlaceholderChat;
   });
 
   const isStatelessFamily = $derived(
@@ -76,19 +134,13 @@
 
   function handleSubmit(event: SubmitEvent): void {
     event.preventDefault();
-    const text = promptDraft.trim();
-    if (!text) return;
-    promptDraft = "";
-    void studio.sendPrompt(text);
+    void send();
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      const text = promptDraft.trim();
-      if (!text) return;
-      promptDraft = "";
-      void studio.sendPrompt(text);
+      void send();
     }
   }
 
@@ -500,20 +552,29 @@
                 </details>
               {/if}
 
+              {#each msg.attachments ?? [] as file, index (index)}
+                <figure class="mb-2 space-y-1">
+                  <MediaView kind={file.kind} src={file.dataUrl} label={file.name} />
+                  <figcaption class="truncate text-xs text-muted-foreground" dir="ltr">
+                    {file.name}
+                  </figcaption>
+                </figure>
+              {/each}
+
               {#if msg.mediaDataUrl}
                 <div class="space-y-2">
-                  <img
+                  <MediaView
+                    kind={kindOfType(msg.mediaMime) ?? "image"}
                     src={msg.mediaDataUrl}
-                    alt={msg.content}
-                    class="max-h-[28rem] rounded-lg border object-contain"
-                  >
+                    label={msg.content}
+                  />
                   <div
                     class="flex items-center justify-between gap-2 text-xs text-muted-foreground"
                   >
                     <span class="truncate font-mono">{msg.mediaPath ?? ""}</span>
                     <a
                       href={msg.mediaDataUrl}
-                      download={`neurobrix-${msg.id}.png`}
+                      download={mediaFileName(msg.id, msg.mediaPath, msg.mediaMime)}
                       class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
                     >
                       <Download class="size-3.5" />
@@ -612,10 +673,62 @@
       >
     </div>
   {/if}
+  {#if inChat && options.length > 0}
+    <MediaOptionsPanel
+      {options}
+      draft={studio.mediaDraft}
+      onchange={(key, value) => studio.setMediaOption(key, value)}
+      onerror={(message) => {
+        studio.inferenceError = message;
+      }}
+    />
+  {:else if inChat && route && !studio.activeCapabilities}
+    <p class="px-1 text-xs text-muted-foreground" data-testid="media-start-hint">
+      {i18n.t.media.startHint}
+    </p>
+  {/if}
+  {#if inChat && studio.attachments.length > 0}
+    <ul class="flex flex-wrap gap-2" data-testid="attachments">
+      {#each studio.attachments as file, index (index)}
+        <li class="flex max-w-60 items-center gap-1.5 rounded-md border bg-muted/40 p-1.5 text-xs">
+          {#if file.kind === "image"}
+            <img src={file.dataUrl} alt="" class="size-8 rounded object-cover">
+          {/if}
+          <span class="truncate" dir="ltr">{file.name}</span>
+          <button
+            type="button"
+            aria-label={`${i18n.t.media.remove} ${file.name}`}
+            onclick={() => {
+              studio.attachments = studio.attachments.filter((_, at) => at !== index);
+            }}
+          >
+            <X class="size-3.5" />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   <form
     onsubmit={handleSubmit}
     class="flex items-end gap-2 rounded-xl border bg-background p-2.5 shadow-2xs"
   >
+    {#if attachable.length > 0}
+      <label
+        class="cursor-pointer rounded-lg border p-2 text-muted-foreground focus-within:ring-2 hover:bg-muted"
+        title={i18n.t.media.attach}
+      >
+        <Paperclip class="size-4" />
+        <span class="sr-only">{i18n.t.media.attach}</span>
+        <input
+          type="file"
+          multiple
+          class="sr-only"
+          data-testid="attach-input"
+          accept={attachable.map((kind) => `${kind}/*`).join(",")}
+          onchange={(event) => void handleAttach(event.currentTarget)}
+        >
+      </label>
+    {/if}
     <label for="workspace-prompt" class="sr-only">{i18n.t.workspace.promptLabel}</label>
     <textarea
       id="workspace-prompt"
@@ -650,7 +763,7 @@
     {:else}
       <button
         type="submit"
-        disabled={!promptDraft.trim() || studio.sendLoading}
+        disabled={!canSend || studio.sendLoading}
         class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
       >
         <Send class="size-4" />

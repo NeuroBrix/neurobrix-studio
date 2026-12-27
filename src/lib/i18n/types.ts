@@ -103,6 +103,52 @@ export interface Messages {
     negativePromptLabel: string;
     negativePromptPlaceholder: string;
   };
+  media: {
+    attach: string;
+    remove: string;
+    options: string;
+    advanced: string;
+    note: string;
+    voiceHint: string;
+    yes: string;
+    no: string;
+    startHint: string;
+    missingInput: string;
+    invalidValue: string;
+    wrongFile: string;
+    placeholderVideo: string;
+    placeholderSpeech: string;
+    placeholderTranscription: string;
+    placeholderUpscaler: string;
+    /** The labels of the options shown first, by the engine's name of each. */
+    labels: Record<
+      | "input_image"
+      | "last_image"
+      | "input_video"
+      | "mask_image"
+      | "reference_image"
+      | "reference_images"
+      | "input_audio"
+      | "reference_audio"
+      | "reference_text"
+      | "file"
+      | "voice"
+      | "language"
+      | "size"
+      | "steps"
+      | "guidance_scale"
+      | "seed"
+      | "strength"
+      | "num_frames"
+      | "fps"
+      | "n"
+      | "speed"
+      | "task"
+      | "response_format"
+      | "outscale",
+      string
+    >;
+  };
   hubModal: {
     title: string;
     description: string;

@@ -9,10 +9,10 @@
  * verbatim in place of everything up to that mark, so the engine does not fold the same messages
  * again. The whole conversation stays on screen and on disk.
  */
-import type { Compaction, StoredMessage } from "./studio.js";
+import type { Attachment, Compaction, StoredMessage } from "./studio.js";
 
 export interface ChatPayload {
-  messages: { role: string; content: string }[];
+  messages: { role: string; content: string; attachments?: Attachment[] }[];
   /** For each non-system message sent, the index in the history it stands for (a head's messages: its mark). */
   origins: number[];
 }
@@ -39,7 +39,8 @@ export function chatPayload(
     origins.push(mark);
   }
   for (let i = mark + 1; i < history.length; i++) {
-    messages.push({ role: history[i].role, content: history[i].content });
+    const { role, content, attachments } = history[i];
+    messages.push({ role, content, ...(attachments?.length ? { attachments } : {}) });
     origins.push(i);
   }
   return { messages, origins };

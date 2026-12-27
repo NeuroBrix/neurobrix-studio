@@ -137,9 +137,14 @@ pub struct ModelCapabilities {
     #[serde(default)]
     pub family: String,
     #[serde(default)]
+    pub modes: CapabilityModes,
+    #[serde(default)]
     pub inputs: CapabilityInputs,
     #[serde(default)]
     pub controls: CapabilityControls,
+    /// The model's own value of each option its container states, under the engine's names.
+    #[serde(default)]
+    pub defaults: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -155,6 +160,9 @@ pub struct CapabilityInputs {
     pub audio: bool,
     #[serde(default, alias = "reference_audio")]
     pub reference_audio: bool,
+    /// The inputs a request cannot do without (`image` for a video model that only starts from one).
+    #[serde(default)]
+    pub required: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -166,6 +174,124 @@ pub struct CapabilityControls {
     pub thinking: ThinkingCapability,
     #[serde(default)]
     pub voices: VoicesCapability,
+    #[serde(default)]
+    pub strength: StrengthCapability,
+    #[serde(default)]
+    pub speech: SpeechCapability,
+    #[serde(default)]
+    pub stt: SttCapability,
+    #[serde(default)]
+    pub resolution: ResolutionCapability,
+    #[serde(default)]
+    pub video: VideoCapability,
+}
+
+/// What a model makes its picture or video from: `t2v`, `i2v`, `v2v`, `img2img`, `inpainting`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityModes {
+    #[serde(default)]
+    pub supported: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StrengthCapability {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<f64>,
+}
+
+/// What a request may say of its speech; each list is empty for a model that has no such choice.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechCapability {
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default, alias = "speech_models")]
+    pub speech_models: Vec<String>,
+    #[serde(default, alias = "text_readings")]
+    pub text_readings: Vec<String>,
+    #[serde(default)]
+    pub taggers: Vec<String>,
+    #[serde(default, alias = "word_timestamps")]
+    pub word_timestamps: Vec<String>,
+    #[serde(
+        default,
+        alias = "max_phonemes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_phonemes: Option<u32>,
+    #[serde(default)]
+    pub stream: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SttCapability {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default, alias = "supports_auto_language")]
+    pub supports_auto_language: bool,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolutionCapability {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(
+        default,
+        alias = "default_width",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_width: Option<u32>,
+    #[serde(
+        default,
+        alias = "default_height",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCapability {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(
+        default,
+        alias = "default_num_frames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_num_frames: Option<u32>,
+    #[serde(
+        default,
+        alias = "default_fps",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_fps: Option<u32>,
+}
+
+/// One voice of a model, as the engine lists it: its name, and what the container says of it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -185,7 +311,7 @@ pub struct VoicesCapability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     #[serde(default)]
-    pub items: Vec<String>,
+    pub items: Vec<VoiceItem>,
     #[serde(default)]
     pub cloning: bool,
 }
@@ -1846,6 +1972,77 @@ mod tests {
         assert!(!parsed.capabilities.controls.negative_prompt);
         assert!(parsed.capabilities.controls.thinking.supported);
         assert_eq!(parsed.capabilities.controls.thinking.default, Some(true));
+    }
+
+    #[test]
+    fn capabilities_of_a_model_with_voices_are_read_whole() {
+        let raw = r#"{
+            "capabilities": {
+                "family": "tts",
+                "modes": { "supported": [], "default": null },
+                "inputs": { "text": true, "image": false, "video": false, "audio": false,
+                            "reference_audio": true, "required": ["text"] },
+                "controls": {
+                    "negative_prompt": false,
+                    "strength": { "supported": false, "default": null },
+                    "voices": { "supported": true, "default": "af_heart", "cloning": true, "items": [
+                        { "id": "af_heart", "language": "en-us", "espeak": "en-us", "gender": "female" },
+                        { "id": "plain" }
+                    ] },
+                    "speech": { "options": ["speed", "tagger"], "languages": ["en-us"], "speech_models": ["v3"],
+                                "text_readings": ["capitals_kept"], "taggers": ["default"],
+                                "word_timestamps": ["en-us"], "max_phonemes": 510, "stream": true },
+                    "stt": { "supported": false, "languages": [], "supports_auto_language": false, "tasks": [] },
+                    "resolution": { "supported": false, "default_width": null, "default_height": null },
+                    "video": { "supported": false, "default_num_frames": null, "default_fps": null }
+                },
+                "defaults": { "voice": "af_heart", "max_tokens": 200 }
+            }
+        }"#;
+        let caps = serde_json::from_str::<CapabilitiesEnvelope>(raw)
+            .expect("parse the capabilities of a model with voices")
+            .capabilities;
+        let voices = &caps.controls.voices;
+        assert_eq!(voices.items[0].id, "af_heart");
+        assert_eq!(voices.items[0].gender.as_deref(), Some("female"));
+        assert_eq!(voices.items[1].id, "plain");
+        assert_eq!(voices.items[1].language, None);
+        assert_eq!(caps.inputs.required, ["text"]);
+        assert_eq!(caps.controls.speech.speech_models, ["v3"]);
+        assert_eq!(caps.controls.speech.text_readings, ["capitals_kept"]);
+        assert_eq!(caps.controls.speech.word_timestamps, ["en-us"]);
+        assert_eq!(caps.controls.speech.max_phonemes, Some(510));
+        assert_eq!(caps.defaults["max_tokens"], 200);
+    }
+
+    #[test]
+    fn capabilities_of_video_and_transcription_models_are_read_whole() {
+        let raw = r#"{ "capabilities": {
+            "family": "video",
+            "modes": { "supported": ["i2v"], "default": "i2v" },
+            "inputs": { "text": true, "image": true, "required": ["text", "image"] },
+            "controls": {
+                "strength": { "supported": true, "default": 0.8 },
+                "stt": { "supported": true, "languages": ["en", "fr"], "supports_auto_language": true,
+                         "tasks": ["transcribe", "translate"] },
+                "resolution": { "supported": true, "default_width": 832, "default_height": 480 },
+                "video": { "supported": true, "default_num_frames": 81, "default_fps": 16 }
+            }
+        } }"#;
+        let caps = serde_json::from_str::<CapabilitiesEnvelope>(raw)
+            .expect("parse the capabilities of a video model")
+            .capabilities;
+        assert_eq!(caps.modes.supported, ["i2v"]);
+        assert_eq!(caps.inputs.required, ["text", "image"]);
+        assert_eq!(caps.controls.strength.default, Some(0.8));
+        assert!(caps.controls.stt.supports_auto_language);
+        assert_eq!(caps.controls.stt.tasks, ["transcribe", "translate"]);
+        assert_eq!(caps.controls.resolution.default_width, Some(832));
+        assert_eq!(caps.controls.video.default_num_frames, Some(81));
+        // what the page reads is camelCase
+        let sent = serde_json::to_value(&caps).expect("serialize");
+        assert_eq!(sent["controls"]["video"]["defaultNumFrames"], 81);
+        assert_eq!(sent["controls"]["stt"]["supportsAutoLanguage"], true);
     }
 
     #[test]

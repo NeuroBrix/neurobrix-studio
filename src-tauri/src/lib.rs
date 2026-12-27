@@ -10,7 +10,7 @@ use engine::catalog::{
 };
 use engine::daemon::{DaemonManager, DaemonStatus, MutationFailure};
 use engine::inference::{
-    ChatStreamRequest, GeneratedMedia, ImageGenRequest, InferenceManager, StreamEvent,
+    ChatStreamRequest, InferenceManager, MediaReply, MediaRequest, StreamEvent,
 };
 use engine::installer::InstallOutcome;
 use engine::nibux::{NibuxAvailability, NibuxManager, NibuxRunRequest, NibuxStreamEvent};
@@ -423,19 +423,19 @@ fn inference_cancel(manager: State<'_, InferenceManager>) -> bool {
 }
 
 #[tauri::command]
-async fn inference_generate_image(
-    request: ImageGenRequest,
+async fn inference_generate_media(
+    request: MediaRequest,
     app: AppHandle,
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
-) -> Result<GeneratedMedia, String> {
+) -> Result<MediaReply, String> {
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("Could not resolve app data dir: {e}"))?
         .join("outputs");
-    manager.generate_image(request, &access, &dir).await
+    manager.generate_media(request, &access, &dir).await
 }
 
 #[tauri::command]
@@ -757,7 +757,7 @@ pub fn run() {
             engine_upgrade,
             inference_chat_stream,
             inference_cancel,
-            inference_generate_image,
+            inference_generate_media,
             settings_load,
             settings_save,
             history_list,
