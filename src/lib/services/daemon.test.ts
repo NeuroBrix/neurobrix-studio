@@ -50,6 +50,7 @@ describe("daemonStatusSchema", () => {
     ],
     ["died unexpected with only the required fields", { state: "died", expected: false }],
     ["unavailable", { state: "unavailable", reason: "no engine" }],
+    ["owned unavailable", { state: "unavailable", reason: "no answer in time", owned: true }],
     ["contract failure", { state: "contract_failure", reason: "bad stamps", owned: false }],
     ["owned contract failure", { state: "contract_failure", reason: "bad stamps", owned: true }],
   ])("accepts the documented %s response", (_name, input) => {

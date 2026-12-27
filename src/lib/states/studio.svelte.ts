@@ -1,5 +1,12 @@
 import { i18n } from "#lib/i18n/index.svelte.js";
 import { adoptCompaction, chatPayload } from "#lib/services/chat-history.js";
+import {
+  CODE_ACCESS_SETTINGS,
+  type CodeAccess,
+  type CodeAccessGrant,
+  type CodeAccessRequest,
+  refusedTool,
+} from "#lib/services/code-access.js";
 import { type EngineAvailability, getEngineAvailability } from "#lib/services/engine-discovery.js";
 import {
   type AuthStatus,
@@ -81,7 +88,16 @@ export interface PendingSlowPlanConsent {
   retry: () => Promise<void>;
 }
 
-const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["TTS", "STT", "VIDEO", "UPSCALER"]);
+const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set([
+  "TTS",
+  "STT",
+  "VIDEO",
+  "UPSCALER",
+  "AUDIO",
+  "EMBEDDING",
+]);
+/** How often a loading engine is asked where it is. */
+const LOADING_POLL_MS = 2000;
 const MAX_DOWNLOAD_LOGS = 80;
 const MAX_NIBUX_LOGS = 500;
 
@@ -164,6 +180,10 @@ export class StudioState {
 
   // Slow-plan consent modal state (HTTP 409 slow_plan_consent_required)
   pendingSlowPlanConsent = $state.raw<PendingSlowPlanConsent | null>(null);
+  /** The Code task waiting for the person's answer on what it may do. */
+  pendingCodeAccess = $state.raw<CodeAccessRequest | null>(null);
+  /** The last line a loading engine wrote. */
+  modelLoadDetail = $state<string | null>(null);
 
   // Hub download confirmation modal state
   pendingDownloadModel = $state.raw<CatalogModel | null>(null);
@@ -360,7 +380,22 @@ export class StudioState {
       this.serveStatus = status;
       if (status.state === "running_owned" || status.state === "running_external") {
         this.clearStaleMaintenanceFailure();
+      } else if (status.state === "loading" && this.servePromise === null) {
+        // An engine this window did not start itself (it was reloaded): follow it to the end.
+        setTimeout(() => void this.refreshServeStatus(), LOADING_POLL_MS);
       }
+    }
+  }
+
+  /** Reads what the loading engine says, without touching the status its start will give. */
+  private async refreshLoadDetail(): Promise<void> {
+    try {
+      const status = await getServeStatus(this.settings.servePort);
+      if (this.modelLoadStartedAt !== null && status.state === "loading") {
+        this.modelLoadDetail = status.lastLogLine ?? null;
+      }
+    } catch {
+      // The start itself reports a failure; a missed reading only leaves the last line shown.
     }
   }
 
@@ -874,6 +909,7 @@ export class StudioState {
   get modelState(): ModelState {
     if (this.serveStarting || this.servePromise !== null) return { state: "loading" };
     const status = this.serveStatus;
+    if (status.state === "loading") return { state: "loading" };
     if (status.state === "failed") return { state: "error", reason: status.reason };
     if (status.state === "running_external") return { state: "ready" };
     if (status.state === "running_owned") {
@@ -909,9 +945,12 @@ export class StudioState {
 
   private async loadModel(model: CatalogModel): Promise<boolean> {
     this.modelLoadStartedAt = Date.now();
+    const poll = setInterval(() => void this.refreshLoadDetail(), LOADING_POLL_MS);
     try {
       await this.ensureServing(model);
     } finally {
+      clearInterval(poll);
+      this.modelLoadDetail = null;
       this.modelLoadStartedAt = null;
     }
     return this.isModelCurrentlyServing(model);
@@ -953,7 +992,26 @@ export class StudioState {
     await pending.retry();
   }
 
-  async sendPrompt(prompt: string, options?: { acceptSlow?: boolean }): Promise<void> {
+  /** Closes the question without an answer: nothing runs, and the task text is given back. */
+  cancelCodeAccess(): string | null {
+    const prompt = this.pendingCodeAccess?.prompt ?? null;
+    this.pendingCodeAccess = null;
+    return prompt;
+  }
+
+  async confirmCodeAccess(access: CodeAccess): Promise<void> {
+    const pending = this.pendingCodeAccess;
+    if (!pending) return;
+    this.pendingCodeAccess = null;
+    await this.sendPrompt(pending.prompt, {
+      codeAccess: { access, workingDir: pending.workingDir },
+    });
+  }
+
+  async sendPrompt(
+    prompt: string,
+    options?: { acceptSlow?: boolean; codeAccess?: CodeAccessGrant },
+  ): Promise<void> {
     const trimmed = prompt.trim();
     if (!trimmed || this.generating || this.nibuxRunning) return;
     if (!this.selectedModel) {
@@ -966,6 +1024,15 @@ export class StudioState {
     }
     if (!this.selectedModel.installed) {
       this.openDownloadModal(this.selectedModel);
+      return;
+    }
+    if (this.workspaceMode === "code" && !options?.codeAccess) {
+      const workingDir = this.activeProjectMemory?.rootPath?.trim();
+      if (!workingDir) {
+        this.inferenceError = i18n.t.workspace.codeNeedsProject;
+        return;
+      }
+      this.pendingCodeAccess = { prompt: trimmed, workingDir };
       return;
     }
     // One send, one stream: from here a second send is refused, through the model's load too.
@@ -982,9 +1049,9 @@ export class StudioState {
       }
     }
 
-    if (this.workspaceMode === "code") {
+    if (options?.codeAccess) {
       this.generating = false;
-      await this.launchNibux(trimmed);
+      await this.launchNibux(trimmed, options.codeAccess);
       return;
     }
 
@@ -1318,21 +1385,9 @@ export class StudioState {
     this.nibuxStreamLastId[stream] = id;
   }
 
-  async launchNibux(prompt: string): Promise<void> {
+  async launchNibux(prompt: string, grant: CodeAccessGrant): Promise<void> {
     const capturedModel = this.selectedModel;
     if (!capturedModel) return;
-    const workingDir = this.activeProjectMemory?.rootPath?.trim();
-    if (!workingDir) {
-      this.nibuxLogs = [
-        ...this.nibuxLogs,
-        {
-          id: makeId("log"),
-          stream: "stderr",
-          text: "Select a project folder before running a Code task.",
-        },
-      ];
-      return;
-    }
     this.inferenceError = null;
     this.nibuxRunning = true;
     try {
@@ -1344,6 +1399,8 @@ export class StudioState {
       const taskId = makeId("nibux");
       this.nibuxTaskId = taskId;
       this.nibuxStreamLastId = {};
+      // Kept apart from the shown lines, which are bounded: a refusal is never lost with them.
+      const refused: string[] = [];
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -1358,23 +1415,31 @@ export class StudioState {
           prompt,
           baseUrl: this.activeBaseUrl,
           model: capturedModel.slug,
-          workingDir,
-          sandbox: "project",
-          approve: "default",
+          workingDir: grant.workingDir,
+          ...CODE_ACCESS_SETTINGS[grant.access],
         },
         (ev) => {
           if (ev.event === "stdout") {
+            const tool = refusedTool(ev.line);
+            if (tool !== null && !refused.includes(tool)) refused.push(tool);
             this.applyNibuxOutput("stdout", ev.line, ev.replace === true);
           } else if (ev.event === "stderr") {
             this.applyNibuxOutput("stderr", ev.line, ev.replace === true);
           } else if (ev.event === "exited") {
             this.nibuxStreamLastId = {};
+            const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
+            const notDone =
+              refused.length > 0
+                ? `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`
+                : ev.exit_code === 0
+                  ? null
+                  : i18n.t.workspace.codeNotDone;
             this.nibuxLogs = [
               ...this.nibuxLogs,
               {
                 id: makeId("log"),
-                stream: "system",
-                text: `[exited: ${ev.exit_code ?? "signal"}]`,
+                stream: notDone === null ? "system" : "stderr",
+                text: notDone === null ? exited : `${exited} ${notDone}`,
               },
             ];
             this.nibuxRunning = false;

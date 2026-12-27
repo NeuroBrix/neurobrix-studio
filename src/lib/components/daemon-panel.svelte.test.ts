@@ -141,6 +141,19 @@ test("an owned contract failure keeps the Stop daemon button beside Check again"
   await expect.element(screen.getByRole("button", { name: "Start daemon" })).toBeVisible();
 });
 
+test("an owned daemon that did not answer in time keeps its Stop daemon button", async () => {
+  const { daemon, stopCall } = scripted({
+    state: "unavailable",
+    reason: "The engine daemon did not answer in time.",
+    owned: true,
+  });
+  stopCall.mockResolvedValue({ state: "stopped", stale_files: false });
+  const screen = await render(DaemonPanel, { daemon });
+  await expect.element(screen.getByText(/did not answer in time/)).toBeVisible();
+  await screen.getByRole("button", { name: "Stop daemon" }).click();
+  expect(stopCall).toHaveBeenCalledTimes(1);
+});
+
 test("an unowned contract failure does not offer a Stop daemon button", async () => {
   const { daemon } = scripted({
     state: "contract_failure",

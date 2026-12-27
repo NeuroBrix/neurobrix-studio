@@ -64,6 +64,9 @@ export const fr: Messages = {
     nibuxInstalling: "Installation de NBX Code…",
     nibuxRunning: "Agent en cours d'exécution…",
     nibuxIdle: "Prêt",
+    codeNeedsProject: "Choisissez un dossier de projet avant de lancer une tâche de code.",
+    codeNotDone: "La tâche n'est pas terminée : voir les lignes ci-dessus.",
+    codeRefused: "La tâche n'est pas faite, ces appels ont été refusés :",
     projectLabel: "Projet",
     noProject: "Aucun projet",
     editMemory: "Mémoire du projet (nibux.md)",
@@ -153,6 +156,24 @@ export const fr: Messages = {
       "Téléchargement arrêté. Ce qui a déjà été téléchargé est conservé : relancer le téléchargement de ce modèle reprend à partir de là.",
     resumeDownload: "Reprendre le téléchargement",
   },
+  codeAccessModal: {
+    title: "Que peut faire cette tâche ?",
+    question:
+      "NBX Code travaille seul une fois lancé. Choisissez ce que vous autorisez pour cette tâche, dans ce dossier seulement.",
+    taskLabel: "Tâche",
+    folderLabel: "Dossier",
+    accept: "Lancer la tâche",
+    cancel: "Annuler",
+    read: { label: "Lire seulement", detail: "Il lit le projet et répond. Il ne change rien." },
+    edits: {
+      label: "Écrire des fichiers",
+      detail: "Il peut créer et modifier des fichiers du dossier. Il ne lance aucune commande.",
+    },
+    commands: {
+      label: "Écrire des fichiers et lancer des commandes",
+      detail: "Il peut aussi lancer des commandes, par exemple des tests, sans redemander.",
+    },
+  },
   slowPlanModal: {
     title: "Plan d'exécution lent",
     warning: "Cette opération peut prendre beaucoup de temps.",
@@ -179,7 +200,8 @@ export const fr: Messages = {
     MUSIC: "Génération musicale",
     UPSCALER: "Upscaler d'images",
     LOCAL: "Cache local",
-    OTHER: "Autres",
+    AUDIO: "Audio",
+    EMBEDDING: "Plongements (embeddings)",
   },
   specialties: {
     general: "Généraliste",

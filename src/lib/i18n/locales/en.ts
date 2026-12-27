@@ -64,6 +64,9 @@ export const en: Messages = {
     nibuxInstalling: "Installing NBX Code…",
     nibuxRunning: "Agent running…",
     nibuxIdle: "Ready",
+    codeNeedsProject: "Select a project folder before running a Code task.",
+    codeNotDone: "The task did not finish: see the lines above.",
+    codeRefused: "The task is not done, these calls were refused:",
     projectLabel: "Project",
     noProject: "No project",
     editMemory: "Project memory (nibux.md)",
@@ -149,6 +152,24 @@ export const en: Messages = {
       "Download stopped. What was already downloaded is kept: downloading this model again continues from there.",
     resumeDownload: "Resume download",
   },
+  codeAccessModal: {
+    title: "What may this task do?",
+    question:
+      "NBX Code works alone once started. Choose what you allow for this task, in this folder only.",
+    taskLabel: "Task",
+    folderLabel: "Folder",
+    accept: "Run the task",
+    cancel: "Cancel",
+    read: { label: "Read only", detail: "It reads the project and answers. It changes nothing." },
+    edits: {
+      label: "Write files",
+      detail: "It may create and change files in the folder. It runs no command.",
+    },
+    commands: {
+      label: "Write files and run commands",
+      detail: "It may also run commands, such as tests, without asking again.",
+    },
+  },
   slowPlanModal: {
     title: "Slow execution plan",
     warning: "This may take a very long time.",
@@ -175,7 +196,8 @@ export const en: Messages = {
     MUSIC: "Music Generation",
     UPSCALER: "Image Upscaler",
     LOCAL: "Local Cache",
-    OTHER: "Other",
+    AUDIO: "Audio",
+    EMBEDDING: "Embeddings",
   },
   specialties: {
     general: "General",

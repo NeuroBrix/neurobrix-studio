@@ -40,6 +40,7 @@ export const daemonStatusSchema = v.union([
     state: v.literal("unavailable"),
     reason: v.string(),
     diagnostics: v.optional(v.string()),
+    owned: v.optional(v.boolean()),
   }),
   v.object({
     state: v.literal("contract_failure"),

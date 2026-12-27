@@ -336,22 +336,12 @@ pub async fn await_readiness(
                     }
                     return ReadinessOutcome::Ready(record);
                 }
-                // Nothing listening yet is the daemon still loading.
-                Err(DaemonCallError::Transport(TransportError::NotListening)) => {}
-                // A clamped probe that timed out right at the readiness
-                // deadline is a readiness timeout, not a contract refusal.
-                Err(DaemonCallError::Transport(TransportError::Timeout { .. }))
-                    if Instant::now() >= deadline =>
-                {
-                    if let Some(exit) = child.try_wait() {
-                        return ReadinessOutcome::ChildExited(exit);
-                    }
-                    let (stdout_excerpt, stderr_excerpt) = child.excerpts();
-                    return ReadinessOutcome::TimedOut {
-                        stdout_excerpt,
-                        stderr_excerpt,
-                    };
-                }
+                // Nothing listening yet, or no answer in time, is the daemon
+                // still loading or a computer under load: it is asked again
+                // until the readiness deadline, and never taken for a refusal.
+                Err(DaemonCallError::Transport(
+                    TransportError::NotListening | TransportError::Timeout { .. },
+                )) => {}
                 Err(other) => {
                     // The daemon answered something Studio must refuse, or
                     // the transport failed in a way polling cannot fix; a
@@ -369,14 +359,8 @@ pub async fn await_readiness(
             Err(ResolveError::NoDaemon | ResolveError::EmptyPortFile(_)) => {}
             Err(error) => return ReadinessOutcome::Refused(error.to_string()),
         }
+        // The next turn reaps the child, then checks the deadline.
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            let (stdout_excerpt, stderr_excerpt) = child.excerpts();
-            return ReadinessOutcome::TimedOut {
-                stdout_excerpt,
-                stderr_excerpt,
-            };
-        }
         tokio::time::sleep(config.pause_between_attempts.min(remaining)).await;
     }
 }
@@ -656,7 +640,8 @@ mod tests {
 
     fn fast_readiness() -> ReadinessConfig {
         ReadinessConfig {
-            deadline: Duration::from_secs(2),
+            // Never awaited by a test that passes: it only bounds a wedged one.
+            deadline: Duration::from_secs(30),
             pause_between_attempts: Duration::from_millis(20),
         }
     }
@@ -811,6 +796,43 @@ mod tests {
                 assert!(stderr_excerpt.contains("downloading"));
             }
             other => panic!("expected a readiness timeout, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_asks_again_when_a_daemon_did_not_answer_in_time() {
+        // The first connection is never answered, as on a computer under
+        // load; the second one is.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let bound = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _unanswered = listener.accept().await;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let io = Duration::from_secs(5);
+                if crate::engine::transport::read_frame(&mut socket, io)
+                    .await
+                    .is_ok()
+                {
+                    let reply = envelope_with(status_body());
+                    let _ = crate::engine::transport::write_frame(&mut socket, &reply, io).await;
+                }
+            }
+        });
+        let endpoint = EndpointRecord::Tcp {
+            address: bound.ip(),
+            port: Some(bound.port()),
+            port_file: None,
+        };
+        let timeouts = TransportTimeouts {
+            read: Duration::from_millis(200),
+            ..test_timeouts()
+        };
+        let mut child = alive_child();
+        match await_readiness(&endpoint, &mut child, &timeouts, &fast_readiness()).await {
+            ReadinessOutcome::Ready(_) => {}
+            other => panic!("a slow first answer is asked again, got {other:?}"),
         }
     }
 

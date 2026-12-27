@@ -225,6 +225,25 @@ pub fn parse_local_entries(stdout: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// `neurobrix list --json`: each installed model's category, which is the family its container
+/// declares. The engine writes `?` when the container declares none: that model has no entry.
+pub fn parse_local_families(stdout: &str) -> HashMap<String, String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout) else {
+        return HashMap::new();
+    };
+    val.get("models")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?;
+            let family = item.get("family")?.as_str()?.trim();
+            (!family.is_empty() && family != "?")
+                .then(|| (name.to_owned(), family.to_ascii_uppercase()))
+        })
+        .collect()
+}
+
 pub fn is_conversational_category(category: &str) -> bool {
     matches!(
         category.to_ascii_uppercase().as_str(),
@@ -248,9 +267,37 @@ pub struct LocalModels {
     pub slugs: HashSet<String>,
     pub fits: HashMap<String, ContainerFit>,
     pub specialties: HashMap<String, Vec<String>>,
+    /// Installed model id -> category, from the engine (see [`parse_local_families`]).
+    pub categories: HashMap<String, String>,
 }
 
+/// The group of an installed container whose own family the engine could not read.
+const UNREAD_FAMILY: &str = "LOCAL";
+
 impl LocalModels {
+    /// The catalogue entry of an installed model the Hub does not list, in the category the
+    /// engine reads from its container.
+    fn entry(&self, slug: &str, description: &str) -> CatalogModel {
+        let category = self
+            .categories
+            .get(slug)
+            .map_or(UNREAD_FAMILY, String::as_str);
+        CatalogModel {
+            slug: slug.to_owned(),
+            name: slug.rsplit('/').next().unwrap_or(slug).to_owned(),
+            org: slug.split_once('/').map_or("local", |(o, _)| o).to_owned(),
+            category: category.to_owned(),
+            family: category.to_ascii_lowercase(),
+            description: description.to_owned(),
+            license: String::new(),
+            file_size_bytes: None,
+            installed: true,
+            conversational: category == UNREAD_FAMILY || is_conversational_category(category),
+            specialties: self.specialties_of(slug).unwrap_or_default(),
+            container_fit: self.fit_of(slug),
+        }
+    }
+
     /// The fit of an installed model, looked up by the exact id the engine reported.
     fn fit_of(&self, id: &str) -> Option<ContainerFit> {
         self.fits.get(id).cloned()
@@ -282,8 +329,8 @@ pub fn read_local(configured_path: Option<&std::path::Path>) -> LocalModels {
     else {
         return LocalModels {
             slugs: parse_local_list_json(&list),
-            fits: HashMap::new(),
-            specialties: HashMap::new(),
+            categories: parse_local_families(&list),
+            ..LocalModels::default()
         };
     };
     let range = container_range::parse_range(record.supported_container_versions.as_ref());
@@ -303,6 +350,7 @@ pub fn read_local(configured_path: Option<&std::path::Path>) -> LocalModels {
     }
     LocalModels {
         slugs: parse_local_list_json(&list),
+        categories: parse_local_families(&list),
         fits,
         specialties,
     }
@@ -384,38 +432,32 @@ pub async fn fetch_catalog(configured_path: Option<std::path::PathBuf>) -> Model
 /// Merge the Hub catalogue with locally installed engine models (`neurobrix list --json`).
 ///
 /// A Hub entry is marked installed ONLY when the engine reports its exact Hub slug; a local
-/// cache directory without `name.json` (whose engine id is the bare folder name) stays under
-/// `LOCAL` with its exact local id so `neurobrix serve --model <id>` finds it.
+/// cache directory without `name.json` (whose engine id is the bare folder name) keeps its
+/// exact local id so `neurobrix serve --model <id>` finds it, in the category of its container.
+/// A Hub entry nobody gives a category is left out and named in the warning, unless it is installed.
 fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCatalog {
     let local_slugs = &local.slugs;
     let mut grouped: BTreeMap<String, Vec<CatalogModel>> = BTreeMap::new();
     let mut seen_slugs = HashSet::new();
-    // Map bare Hub model name -> unambiguous `conversational` classification, so a
-    // local cache entry without `name.json` keeps non-chat UI behaviour when its
-    // bare folder id matches a Hub model (e.g. IMAGE / VIDEO / TTS) while staying
-    // in `LOCAL` under its exact engine local id.
-    let mut hub_conversational_by_name: HashMap<String, Option<bool>> = HashMap::new();
+    let mut without_category = Vec::new();
 
     for raw in raw_models {
         let installed = local_slugs.contains(&raw.slug);
-        let category = if raw.category.trim().is_empty() {
-            "OTHER".to_owned()
-        } else {
-            raw.category.to_ascii_uppercase()
+        let hub_family = raw.metadata.and_then(|m| m.family);
+        let given = |value: &str| Some(value.trim().to_ascii_uppercase()).filter(|c| !c.is_empty());
+        let Some(category) = given(&raw.category)
+            .or_else(|| local.categories.get(&raw.slug).cloned())
+            .or_else(|| hub_family.as_deref().and_then(given))
+        else {
+            // An installed one is not lost: it is listed below, as every local id the Hub did not place.
+            if !installed {
+                without_category.push(raw.slug);
+            }
+            continue;
         };
+        seen_slugs.insert(raw.slug.clone());
         let conversational = is_conversational_category(&category);
-        hub_conversational_by_name
-            .entry(raw.name.clone())
-            .and_modify(|slot| {
-                if *slot != Some(conversational) {
-                    *slot = None;
-                }
-            })
-            .or_insert(Some(conversational));
-        let family = raw
-            .metadata
-            .and_then(|m| m.family)
-            .unwrap_or_else(|| category.to_ascii_lowercase());
+        let family = hub_family.unwrap_or_else(|| category.to_ascii_lowercase());
         let container_fit = installed.then(|| local.fit_of(&raw.slug)).flatten();
         let hub_specs = normalize_specialties(raw.specialties);
         let specialties = if !hub_specs.is_empty() {
@@ -425,7 +467,6 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
         } else {
             Vec::new()
         };
-        seen_slugs.insert(raw.slug.clone());
 
         let model = CatalogModel {
             slug: raw.slug,
@@ -448,31 +489,29 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
     // directory without `name.json`), keeping the engine's exact local id as `slug`.
     for slug in local_slugs {
         if !seen_slugs.contains(slug) {
-            let org = slug.split_once('/').map_or("local", |(o, _)| o).to_owned();
-            let conversational = hub_conversational_by_name
-                .get(slug)
-                .and_then(|v| *v)
-                .unwrap_or(true);
+            let model = local.entry(slug, "Locally cached container.");
             grouped
-                .entry("LOCAL".to_owned())
+                .entry(model.category.clone())
                 .or_default()
-                .push(CatalogModel {
-                    slug: slug.clone(),
-                    name: slug.rsplit('/').next().unwrap_or(slug).to_owned(),
-                    org,
-                    category: "LOCAL".to_owned(),
-                    family: "local".to_owned(),
-                    description: "Locally cached container.".into(),
-                    license: String::new(),
-                    file_size_bytes: None,
-                    installed: true,
-                    conversational,
-                    specialties: local.specialties_of(slug).unwrap_or_default(),
-                    container_fit: local.fit_of(slug),
-                });
+                .push(model);
         }
     }
 
+    let warning = (!without_category.is_empty()).then(|| {
+        without_category.sort();
+        format!(
+            "The Hub gives no category for: {}.",
+            without_category.join(", ")
+        )
+    });
+    group_by_category(grouped, true, warning)
+}
+
+fn group_by_category(
+    grouped: BTreeMap<String, Vec<CatalogModel>>,
+    hub_reachable: bool,
+    warning: Option<String>,
+) -> ModelCatalog {
     let mut total_models = 0usize;
     let families = grouped
         .into_iter()
@@ -486,47 +525,21 @@ fn merge_catalog(raw_models: Vec<HubModelRaw>, local: &LocalModels) -> ModelCata
     ModelCatalog {
         families,
         total_models,
-        hub_reachable: true,
-        warning: None,
+        hub_reachable,
+        warning,
     }
 }
 
 fn offline_catalog(local: &LocalModels, warning: String) -> ModelCatalog {
-    let mut models: Vec<CatalogModel> = local
-        .slugs
-        .iter()
-        .cloned()
-        .map(|slug| CatalogModel {
-            container_fit: local.fit_of(&slug),
-            specialties: local.specialties_of(&slug).unwrap_or_default(),
-            name: slug.rsplit('/').next().unwrap_or(&slug).to_owned(),
-            org: slug.split_once('/').map_or("local", |(o, _)| o).to_owned(),
-            slug,
-            category: "LOCAL".to_owned(),
-            family: "local".to_owned(),
-            description: "Locally cached container (Hub unreachable).".into(),
-            license: String::new(),
-            file_size_bytes: None,
-            installed: true,
-            conversational: true,
-        })
-        .collect();
-    models.sort_by(|a, b| a.name.cmp(&b.name));
-    let count = models.len();
-    let families = if models.is_empty() {
-        vec![]
-    } else {
-        vec![FamilyGroup {
-            id: "LOCAL".to_owned(),
-            models,
-        }]
-    };
-    ModelCatalog {
-        families,
-        total_models: count,
-        hub_reachable: false,
-        warning: Some(warning),
+    let mut grouped: BTreeMap<String, Vec<CatalogModel>> = BTreeMap::new();
+    for slug in &local.slugs {
+        let model = local.entry(slug, "Locally cached container (Hub unreachable).");
+        grouped
+            .entry(model.category.clone())
+            .or_default()
+            .push(model);
     }
+    group_by_category(grouped, false, Some(warning))
 }
 
 #[derive(Default)]
@@ -1145,8 +1158,7 @@ mod tests {
         slugs.insert("granite-3.1-1b-a400m-instruct".to_owned());
         let local = LocalModels {
             slugs,
-            fits: HashMap::new(),
-            specialties: HashMap::new(),
+            ..LocalModels::default()
         };
         let catalog = merge_catalog(vec![hub_granite()], &local);
 
@@ -1192,8 +1204,7 @@ mod tests {
         slugs.insert("ibm-granite/granite-3.1-1b-a400m-instruct".to_owned());
         let local = LocalModels {
             slugs,
-            fits: HashMap::new(),
-            specialties: HashMap::new(),
+            ..LocalModels::default()
         };
         let catalog = merge_catalog(vec![hub_granite()], &local);
 
@@ -1210,108 +1221,88 @@ mod tests {
     }
 
     #[test]
-    fn local_cache_non_chat_model_without_name_json_preserves_non_conversational_flag() {
-        let hub_sana = HubModelRaw {
-            slug: "Efficient-Large-Model/Sana_1600M_1024px_MultiLing".into(),
-            name: "Sana_1600M_1024px_MultiLing".into(),
-            org: "Efficient-Large-Model".into(),
-            category: "IMAGE".into(),
-            description: "Sana image model".into(),
-            license: "Apache-2.0".into(),
-            file_size: None,
-            metadata: None,
-            specialties: Vec::new(),
+    fn an_installed_model_the_hub_lists_without_a_category_stays_in_the_list_once() {
+        let slug = "org/no-category";
+        let local = LocalModels {
+            slugs: HashSet::from([slug.to_owned()]),
+            ..LocalModels::default()
         };
+        let raw: Vec<HubModelRaw> = serde_json::from_value(serde_json::json!([
+            {"slug": slug, "name": "no-category", "org": "org", "category": ""}
+        ]))
+        .expect("hub row");
+        let catalog = merge_catalog(raw, &local);
+        let listed: Vec<(&str, &str, bool)> = catalog
+            .families
+            .iter()
+            .flat_map(|f| {
+                f.models
+                    .iter()
+                    .map(|m| (f.id.as_str(), m.slug.as_str(), m.installed))
+            })
+            .collect();
+        assert_eq!(listed, [("LOCAL", slug, true)]);
+        assert_eq!(catalog.warning, None);
+    }
+
+    #[test]
+    fn an_installed_model_the_hub_does_not_list_takes_the_family_the_engine_reads() {
         let mut slugs = HashSet::new();
         slugs.insert("Sana_1600M_1024px_MultiLing".to_owned());
         slugs.insert("my-custom-local-llm".to_owned());
         let local = LocalModels {
             slugs,
-            fits: HashMap::new(),
-            specialties: HashMap::new(),
+            categories: parse_local_families(
+                r#"{"models":[
+                    {"name":"Sana_1600M_1024px_MultiLing","family":"image"},
+                    {"name":"my-custom-local-llm","family":"?"}
+                ]}"#,
+            ),
+            ..LocalModels::default()
         };
-        let catalog = merge_catalog(vec![hub_sana], &local);
 
-        let image = catalog
+        for catalog in [
+            merge_catalog(vec![hub_granite()], &local),
+            offline_catalog(&local, "offline".into()),
+        ] {
+            let sana = model_of(&catalog, "Sana_1600M_1024px_MultiLing");
+            assert_eq!(sana.category, "IMAGE");
+            assert!(sana.installed && !sana.conversational);
+            // A family the engine cannot read is said unread, never guessed.
+            let custom = model_of(&catalog, "my-custom-local-llm");
+            assert_eq!(custom.category, UNREAD_FAMILY);
+            assert!(custom.conversational);
+        }
+    }
+
+    fn model_of<'a>(catalog: &'a ModelCatalog, slug: &str) -> &'a CatalogModel {
+        catalog
             .families
             .iter()
-            .find(|f| f.id == "IMAGE")
-            .expect("IMAGE family");
-        assert!(!image.models[0].installed);
-
-        let local_group = catalog
-            .families
-            .iter()
-            .find(|f| f.id == "LOCAL")
-            .expect("LOCAL family");
-        let sana_local = local_group
-            .models
-            .iter()
-            .find(|m| m.slug == "Sana_1600M_1024px_MultiLing")
-            .expect("Sana local entry");
-        assert!(sana_local.installed);
-        assert!(
-            !sana_local.conversational,
-            "non-chat Hub model in LOCAL must keep conversational=false"
-        );
-
-        let custom_local = local_group
-            .models
-            .iter()
-            .find(|m| m.slug == "my-custom-local-llm")
-            .expect("custom local entry");
-        assert!(
-            custom_local.conversational,
-            "unknown local-only model defaults to conversational=true"
-        );
+            .flat_map(|f| f.models.iter())
+            .find(|m| m.slug == slug)
+            .expect("model in the catalogue")
     }
 
     #[test]
-    fn ambiguous_bare_hub_name_falls_back_to_conversational_true() {
-        let hub_image = HubModelRaw {
-            slug: "org-a/shared-model".into(),
-            name: "shared-model".into(),
-            org: "org-a".into(),
-            category: "IMAGE".into(),
-            description: "Image variant".into(),
-            license: "Apache-2.0".into(),
-            file_size: None,
-            metadata: None,
-            specialties: Vec::new(),
+    fn a_hub_entry_without_a_category_takes_the_engine_family_or_is_named_in_the_warning() {
+        let uncategorised = |slug: &str| HubModelRaw {
+            slug: slug.into(),
+            category: String::new(),
+            ..hub_granite()
         };
-        let hub_llm = HubModelRaw {
-            slug: "org-b/shared-model".into(),
-            name: "shared-model".into(),
-            org: "org-b".into(),
-            category: "LLM".into(),
-            description: "Chat variant".into(),
-            license: "Apache-2.0".into(),
-            file_size: None,
-            metadata: None,
-            specialties: Vec::new(),
-        };
-        let mut slugs = HashSet::new();
-        slugs.insert("shared-model".to_owned());
         let local = LocalModels {
-            slugs,
-            fits: HashMap::new(),
-            specialties: HashMap::new(),
+            slugs: HashSet::from(["org/known".to_owned()]),
+            categories: HashMap::from([("org/known".to_owned(), "STT".to_owned())]),
+            ..LocalModels::default()
         };
-        let catalog = merge_catalog(vec![hub_image, hub_llm], &local);
-        let local_group = catalog
-            .families
-            .iter()
-            .find(|f| f.id == "LOCAL")
-            .expect("LOCAL family");
-        let entry = local_group
-            .models
-            .iter()
-            .find(|m| m.slug == "shared-model")
-            .expect("shared-model local entry");
-        assert!(
-            entry.conversational,
-            "ambiguous bare Hub name across IMAGE and LLM must fall back to conversational=true"
+        let catalog = merge_catalog(
+            vec![uncategorised("org/known"), uncategorised("org/unknown")],
+            &local,
         );
+        assert_eq!(model_of(&catalog, "org/known").category, "STT");
+        assert!(catalog.families.iter().all(|f| f.id == "STT"));
+        assert!(catalog.warning.expect("warning").contains("org/unknown"));
     }
 
     #[test]
@@ -1383,8 +1374,9 @@ mod tests {
         specialties.insert("chatterbox".to_owned(), vec!["voice-cloning".to_owned()]);
         let local = LocalModels {
             slugs,
-            fits: HashMap::new(),
             specialties,
+            categories: HashMap::from([("chatterbox".to_owned(), "TTS".to_owned())]),
+            ..LocalModels::default()
         };
 
         let catalog = merge_catalog(vec![hub_med, hub_prover], &local);
@@ -1408,15 +1400,16 @@ mod tests {
         let local_group = catalog
             .families
             .iter()
-            .find(|f| f.id == "LOCAL")
-            .expect("LOCAL family");
+            .find(|f| f.id == "TTS")
+            .expect("TTS family");
         assert_eq!(local_group.models[0].slug, "chatterbox");
         assert_eq!(local_group.models[0].specialties, vec!["voice-cloning"]);
 
         let offline = offline_catalog(&local, "offline".into());
-        let offline_chatter = offline.families[0]
-            .models
+        let offline_chatter = offline
+            .families
             .iter()
+            .flat_map(|f| f.models.iter())
             .find(|m| m.slug == "chatterbox")
             .expect("offline chatterbox");
         assert_eq!(offline_chatter.specialties, vec!["voice-cloning"]);

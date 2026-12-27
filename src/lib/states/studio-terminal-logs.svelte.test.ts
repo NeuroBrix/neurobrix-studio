@@ -150,7 +150,10 @@ describe("StudioStore terminal log updates", () => {
       throw new Error(`unexpected command ${command}`);
     });
 
-    await studio.launchNibux("run tests");
+    await studio.launchNibux("run tests", {
+      access: "edits",
+      workingDir: "/tmp/demo-project",
+    });
 
     expect(studio.nibuxLogs.map(({ stream, text }) => ({ stream, text }))).toEqual([
       { stream: "system", text: '$ nibux exec "run tests" --model Qwen/Qwen3-8B' },

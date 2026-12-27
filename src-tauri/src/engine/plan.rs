@@ -11,13 +11,14 @@ use std::time::Duration;
 
 use crate::storage::StudioSettings;
 
+use super::access::EngineAccess;
+use super::backend::Backend;
 use super::discovery::EXECUTABLE_NAME;
 use super::process::{
     locate_executable, ProcessFailure, ProcessOutcome, ProcessRunner, SystemProcessRunner,
 };
 use super::serve::{
-    backend_cli_flag, build_gpu_visibility_env, validate_hardware_profile, ServeManager,
-    ServeStatus,
+    build_gpu_visibility_env, validate_hardware_profile, ServeManager, ServeStatus,
 };
 use super::terminal::normalize_terminal_output;
 
@@ -287,7 +288,7 @@ pub fn plan_args(
         args.push("--hardware".to_owned());
         args.push(hw);
     }
-    if let Some(flag) = backend_cli_flag(backend)? {
+    if let Some(flag) = Backend::parse(backend)?.cli_flag() {
         args.push(flag.to_owned());
     }
     Ok(args)
@@ -380,17 +381,6 @@ pub enum HttpPlanAttempt {
     },
 }
 
-fn read_api_key(path: &str) -> Option<String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    std::fs::read_to_string(trimmed)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
 /// Query the running daemon's `GET /v1/plan?target=<slug>` endpoint on loopback only.
 ///
 /// Returns [`HttpPlanAttempt::Definitive`] when the HTTP server gave an
@@ -398,7 +388,7 @@ fn read_api_key(path: &str) -> Option<String> {
 /// unreachable), and [`HttpPlanAttempt::FallbackToCli`] with the structured
 /// daemon issue so the caller can try `neurobrix plan` and surface both
 /// channels cleanly.
-pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) -> HttpPlanAttempt {
+pub async fn fetch_http_plan(base_url: &str, slug: &str, access: &EngineAccess) -> HttpPlanAttempt {
     let url = match build_http_plan_url(base_url, slug) {
         Ok(u) => u,
         Err(_) => {
@@ -429,11 +419,7 @@ pub async fn fetch_http_plan(base_url: &str, slug: &str, api_key: Option<&str>) 
             };
         }
     };
-    let mut req = client.get(url);
-    if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(key);
-    }
-    let resp = match req.send().await {
+    let resp = match access.get(&client, url.as_ref()).send().await {
         Ok(resp) => resp,
         Err(err) => {
             return HttpPlanAttempt::FallbackToCli {
@@ -555,13 +541,13 @@ pub async fn preview_model_plan(
         };
     }
 
-    let api_key = read_api_key(&settings.api_key_file);
     let (candidate_base_url, mut daemon_issue, mut surface_note_on_success) =
-        match serve_manager.status(settings.serve_port).await {
+        match serve_manager.status(settings.serve_port, settings).await {
             ServeStatus::RunningOwned { base_url, .. }
             | ServeStatus::RunningExternal { base_url, .. } => (Some(base_url), None, true),
+            ServeStatus::Loading { .. } => (None, Some(DaemonChannelIssue::NotRunning), false),
             ServeStatus::Stopped { .. } => {
-                if api_key.is_some() {
+                if !settings.api_key_file.trim().is_empty() {
                     if let Some(loopback_url) =
                         loopback_base_url_for_host(Some(&settings.serve_host), settings.serve_port)
                     {
@@ -581,7 +567,14 @@ pub async fn preview_model_plan(
         };
 
     if let Some(base_url) = candidate_base_url {
-        match fetch_http_plan(&base_url, slug, api_key.as_deref()).await {
+        let attempt = match serve_manager.access(settings) {
+            Ok(access) => fetch_http_plan(&base_url, slug, &access).await,
+            Err(detail) => HttpPlanAttempt::FallbackToCli {
+                issue: DaemonChannelIssue::Failed { detail },
+                answered: true,
+            },
+        };
+        match attempt {
             HttpPlanAttempt::Definitive(outcome) => return outcome,
             HttpPlanAttempt::FallbackToCli { issue, answered } => {
                 if answered {
@@ -947,7 +940,12 @@ mod tests {
         });
 
         let base_url = format!("http://{addr}/v1");
-        let ok = fetch_http_plan(&base_url, "Qwen/Qwen3-8B", Some("secret-key")).await;
+        let key_path =
+            std::env::temp_dir().join(format!("nbx-studio-plan-http-{}.key", std::process::id()));
+        std::fs::write(&key_path, "secret-key").expect("write key");
+        let access = EngineAccess::read(key_path.to_str(), None).expect("read key");
+        let _ = std::fs::remove_file(&key_path);
+        let ok = fetch_http_plan(&base_url, "Qwen/Qwen3-8B", &access).await;
         assert!(matches!(
             ok,
             HttpPlanAttempt::Definitive(ModelPlanOutcome::Available {
@@ -956,7 +954,7 @@ mod tests {
             })
         ));
 
-        let fallback = fetch_http_plan(&base_url, "Qwen/Qwen3-8B", None).await;
+        let fallback = fetch_http_plan(&base_url, "Qwen/Qwen3-8B", &EngineAccess::default()).await;
         let HttpPlanAttempt::FallbackToCli { issue, answered } = fallback else {
             panic!("expected FallbackToCli, got {fallback:?}");
         };

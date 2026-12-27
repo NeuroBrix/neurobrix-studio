@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
+use super::access::EngineAccess;
+
 pub const ACCEPT_SLOW_HEADER: &str = "X-NeuroBrix-Accept-Slow";
 pub const ACCEPT_SLOW_HEADER_VALUE: &str = "1";
 /// The engine's informational note on a reply (a max_tokens trimmed to the context end).
@@ -234,6 +236,7 @@ impl InferenceManager {
     pub async fn chat_stream(
         &self,
         req: ChatStreamRequest,
+        access: &EngineAccess,
         on_event: Channel<StreamEvent>,
     ) -> Result<(), String> {
         // Cancel any previous stream cleanly before starting a new one.
@@ -252,7 +255,7 @@ impl InferenceManager {
         let body = build_chat_completion_body(&req);
 
         let endpoint = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
-        let mut request_builder = client.post(&endpoint).json(&body);
+        let mut request_builder = access.post(&client, &endpoint).json(&body);
         if req.accept_slow {
             request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
         }
@@ -346,6 +349,7 @@ impl InferenceManager {
     pub async fn generate_image(
         &self,
         req: ImageGenRequest,
+        access: &EngineAccess,
         output_dir: &Path,
     ) -> Result<GeneratedMedia, String> {
         let _ = self.cancel();
@@ -354,7 +358,7 @@ impl InferenceManager {
             let mut guard = self.cancel_tx.lock().expect("inference cancel lock");
             *guard = Some(tx);
         }
-        generate_image_with_cancel(req, output_dir, Some(rx)).await
+        generate_image_with_cancel(req, access, output_dir, Some(rx)).await
     }
 }
 
@@ -439,6 +443,7 @@ pub fn build_image_generation_body(req: &ImageGenRequest) -> serde_json::Value {
 
 async fn generate_image_with_cancel(
     req: ImageGenRequest,
+    access: &EngineAccess,
     output_dir: &Path,
     mut cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<GeneratedMedia, String> {
@@ -447,7 +452,7 @@ async fn generate_image_with_cancel(
     let client = build_image_client(req.accept_slow).map_err(|e| e.to_string())?;
 
     let endpoint = format!("{}/images/generations", req.base_url.trim_end_matches('/'));
-    let mut request_builder = client.post(&endpoint).json(&body);
+    let mut request_builder = access.post(&client, &endpoint).json(&body);
     if req.accept_slow {
         request_builder = request_builder.header(ACCEPT_SLOW_HEADER, ACCEPT_SLOW_HEADER_VALUE);
     }

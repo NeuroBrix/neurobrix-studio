@@ -64,6 +64,9 @@ export const es: Messages = {
     nibuxInstalling: "Instalando NBX Code…",
     nibuxRunning: "Agente en ejecución…",
     nibuxIdle: "Listo",
+    codeNeedsProject: "Seleccione una carpeta de proyecto antes de ejecutar una tarea de código.",
+    codeNotDone: "La tarea no ha terminado: vea las líneas anteriores.",
+    codeRefused: "La tarea no está hecha, estas llamadas fueron rechazadas:",
     projectLabel: "Proyecto",
     noProject: "Sin proyecto",
     editMemory: "Memoria del proyecto (nibux.md)",
@@ -150,6 +153,24 @@ export const es: Messages = {
       "Descarga detenida. Lo ya descargado se conserva: al volver a descargar este modelo, la descarga continúa desde ahí.",
     resumeDownload: "Reanudar la descarga",
   },
+  codeAccessModal: {
+    title: "¿Qué puede hacer esta tarea?",
+    question:
+      "NBX Code trabaja solo una vez iniciado. Elija lo que autoriza para esta tarea, solo en esta carpeta.",
+    taskLabel: "Tarea",
+    folderLabel: "Carpeta",
+    accept: "Ejecutar la tarea",
+    cancel: "Cancelar",
+    read: { label: "Solo leer", detail: "Lee el proyecto y responde. No cambia nada." },
+    edits: {
+      label: "Escribir archivos",
+      detail: "Puede crear y modificar archivos de la carpeta. No ejecuta ningún comando.",
+    },
+    commands: {
+      label: "Escribir archivos y ejecutar comandos",
+      detail: "También puede ejecutar comandos, como pruebas, sin volver a preguntar.",
+    },
+  },
   slowPlanModal: {
     title: "Plan de ejecución lento",
     warning: "Esto puede tardar mucho tiempo.",
@@ -176,7 +197,8 @@ export const es: Messages = {
     MUSIC: "Generación musical",
     UPSCALER: "Escalado de imágenes",
     LOCAL: "Caché local",
-    OTHER: "Otros",
+    AUDIO: "Audio",
+    EMBEDDING: "Embeddings",
   },
   specialties: {
     general: "General",

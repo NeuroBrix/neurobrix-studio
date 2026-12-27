@@ -45,6 +45,13 @@ fn configured_engine_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     resolve_configured_engine_path(&dir, &settings)
 }
 
+fn current_settings(app: &AppHandle) -> StudioSettings {
+    app.path()
+        .app_data_dir()
+        .map(|dir| storage::load_settings(&dir))
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 async fn engine_discovery(app: AppHandle) -> EngineAvailability {
     let configured = configured_engine_path(&app);
@@ -108,8 +115,12 @@ async fn engine_serve_flags(app: AppHandle) -> ServeFlagsOutcome {
 }
 
 #[tauri::command]
-async fn serve_status(port: u16, manager: State<'_, ServeManager>) -> Result<ServeStatus, String> {
-    Ok(manager.status(port).await)
+async fn serve_status(
+    port: u16,
+    app: AppHandle,
+    manager: State<'_, ServeManager>,
+) -> Result<ServeStatus, String> {
+    Ok(manager.status(port, &current_settings(&app)).await)
 }
 
 #[tauri::command]
@@ -161,9 +172,9 @@ async fn purge_model_quant_cache(
             "Refusing to purge quantization cache: could not resolve application data directory to check active serve port ({e})."
         )
     })?;
-    let port = storage::load_settings(&app_data_dir).serve_port;
-    match serve_manager.status(port).await {
-        ServeStatus::RunningOwned { model, .. } => {
+    let settings = storage::load_settings(&app_data_dir);
+    match serve_manager.status(settings.serve_port, &settings).await {
+        ServeStatus::RunningOwned { model, .. } | ServeStatus::Loading { model, .. } => {
             engine::quant_cache::ensure_not_actively_served(&model_slug, Some(&model))?;
         }
         ServeStatus::RunningExternal { models, .. } => {
@@ -197,12 +208,7 @@ async fn preview_model_plan(
     serve_manager: State<'_, ServeManager>,
 ) -> Result<engine::plan::ModelPlanOutcome, String> {
     let configured = configured_engine_path(&app);
-    let settings = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| storage::load_settings(&dir))
-        .unwrap_or_default();
+    let settings = current_settings(&app);
     Ok(engine::plan::preview_model_plan(
         &model_slug,
         force_hub.unwrap_or(false),
@@ -402,10 +408,13 @@ fn unix_now() -> u64 {
 #[tauri::command]
 async fn inference_chat_stream(
     request: ChatStreamRequest,
+    app: AppHandle,
     on_event: Channel<StreamEvent>,
     manager: State<'_, InferenceManager>,
+    serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
-    manager.chat_stream(request, on_event).await
+    let access = serve_manager.access(&current_settings(&app))?;
+    manager.chat_stream(request, &access, on_event).await
 }
 
 #[tauri::command]
@@ -418,13 +427,15 @@ async fn inference_generate_image(
     request: ImageGenRequest,
     app: AppHandle,
     manager: State<'_, InferenceManager>,
+    serve_manager: State<'_, ServeManager>,
 ) -> Result<GeneratedMedia, String> {
+    let access = serve_manager.access(&current_settings(&app))?;
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("Could not resolve app data dir: {e}"))?
         .join("outputs");
-    manager.generate_image(request, &dir).await
+    manager.generate_image(request, &access, &dir).await
 }
 
 #[tauri::command]
@@ -597,11 +608,13 @@ async fn nibux_run(
     app: AppHandle,
     on_event: Channel<NibuxStreamEvent>,
     manager: State<'_, Arc<NibuxManager>>,
+    serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
+    let access = serve_manager.access(&current_settings(&app))?;
     let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let tool_bin = nbx_code_tool_bin(&app);
-        mgr.run_task(request, on_event, tool_bin.as_deref())
+        mgr.run_task(request, &access, on_event, tool_bin.as_deref())
     })
     .await
     .map_err(|e| format!("nibux task join error: {e}"))?

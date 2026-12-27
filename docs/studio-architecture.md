@@ -49,6 +49,7 @@ NeuroBrix Studio is the official cross-platform desktop application (**macOS, Li
 
 ### 3.3 Top-Right `Chat` | `Code` Switcher (`nibux` Integration)
 - Two top-right mode tabs: **`Chat`** (direct inference via `neurobrix serve --http`) and **`Code`** (coding agent powered by `nibux`).
+- Before each **`Code`** task, Studio shows the task and its project folder and asks what the task may do: read only, write files, or write files and run commands. The answer goes to `nibux exec` as `--sandbox` and `--approve` and is good for that task only. A run that ends with a non-zero exit code is shown as not done, and so is one in which NBX Code refused a call (a `decision` line of its JSON stream with the verdict `ask` or `deny`), whatever its exit code: the last line names the tools refused.
 - In **`Code`** mode, Studio spawns `nibux exec "<task>" --base-url <serve-http-url> --model <slug>` in the background via Rust, streaming its newline-delimited JSON (NDJSON) events and terminal output into Studio via Tauri channels.
 - Multiple background `nibux` tasks can be monitored and inspected, with history read directly from `.nibux/sessions/*.jsonl`.
 

@@ -81,6 +81,9 @@ export interface Messages {
     nibuxInstalling: string;
     nibuxRunning: string;
     nibuxIdle: string;
+    codeNeedsProject: string;
+    codeNotDone: string;
+    codeRefused: string;
     projectLabel: string;
     noProject: string;
     editMemory: string;
@@ -156,6 +159,17 @@ export interface Messages {
     stopped: string;
     resumeDownload: string;
   };
+  codeAccessModal: {
+    title: string;
+    question: string;
+    taskLabel: string;
+    folderLabel: string;
+    accept: string;
+    cancel: string;
+    read: { label: string; detail: string };
+    edits: { label: string; detail: string };
+    commands: { label: string; detail: string };
+  };
   slowPlanModal: {
     title: string;
     warning: string;
@@ -182,7 +196,8 @@ export interface Messages {
     MUSIC: string;
     UPSCALER: string;
     LOCAL: string;
-    OTHER: string;
+    AUDIO: string;
+    EMBEDDING: string;
   };
   specialties: {
     general: string;
