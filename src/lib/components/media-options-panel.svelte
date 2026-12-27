@@ -13,11 +13,14 @@
 
   let {
     options,
+    owner,
     draft,
     onchange,
     onerror,
   }: {
     options: MediaOption[];
+    /** The model the options are for. */
+    owner: string | undefined;
     draft: OptionDraft;
     onchange: (key: string, value: OptionValue) => void;
     onerror: (message: string) => void;
@@ -45,8 +48,11 @@
     // the same file can be picked again after it was removed
     input.value = "";
     if (picked.length === 0) return;
+    const asked = owner;
     try {
       const read = await Promise.all(picked.map((file) => readAttachment(file, kind)));
+      // the model changed while the file was read: it was picked for the other one
+      if (owner !== asked) return;
       onchange(key, many ? [...filesOf(key), ...read] : read);
     } catch (err) {
       onerror(err instanceof Error ? err.message : String(err));

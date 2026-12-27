@@ -84,6 +84,7 @@
     const picked = [...(input.files ?? [])];
     input.value = "";
     const slug = studio.selectedModel?.slug;
+    const conversation = studio.activeConversationId;
     for (const file of picked) {
       const kind = kindOfType(file.type);
       if (!kind || !attachable.includes(kind)) {
@@ -92,8 +93,10 @@
       }
       try {
         const read = await readAttachment(file, kind);
-        // the model changed while the file was read: it was picked for the other one
-        if (studio.selectedModel?.slug !== slug) return;
+        // the model or the conversation changed while the file was read: it was picked for the other one
+        if (studio.selectedModel?.slug !== slug || studio.activeConversationId !== conversation) {
+          return;
+        }
         studio.attachments = [...studio.attachments, read];
       } catch (err) {
         studio.inferenceError = err instanceof Error ? err.message : String(err);
@@ -676,6 +679,7 @@
   {#if inChat && options.length > 0}
     <MediaOptionsPanel
       {options}
+      owner={studio.selectedModel?.slug}
       draft={studio.mediaDraft}
       onchange={(key, value) => studio.setMediaOption(key, value)}
       onerror={(message) => {

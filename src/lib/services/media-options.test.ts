@@ -309,6 +309,17 @@ describe("the request that leaves", () => {
     },
   );
 
+  test("a model that needs a text is not sent a sound alone", () => {
+    const capabilities = announced("tts", { inputs: { audio: true, required: ["text"] } });
+    const draft = { input_audio: [sound] };
+    expect(() => buildMediaRequest(capabilities, "speech", "", draft)).toThrowError(
+      expect.objectContaining({ reason: "missing", key: "text" }),
+    );
+    expect(buildMediaRequest(capabilities, "speech", "Hello", draft).fields).toMatchObject({
+      input: "Hello",
+    });
+  });
+
   test("an upscaler takes a video in place of the image", () => {
     const capabilities = announced("upscaler", { inputs: { image: true, video: true } });
     expect(buildMediaRequest(capabilities, "images", "", { input_video: [film] }).fields).toEqual({

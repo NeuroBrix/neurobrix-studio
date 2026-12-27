@@ -25,6 +25,14 @@ function serve(category: string, capabilities: ModelCapabilities | null): void {
     : { state: "stopped", port: 8765 };
 }
 
+/** Picks a file as the browser does, without its driver, which reads files the same way. */
+function pick(input: HTMLInputElement, name: string, type: string): void {
+  const files = new DataTransfer();
+  files.items.add(new File(["abc"], name, { type }));
+  input.files = files.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 beforeEach(() => {
   i18n.setLocale("en");
   studio.newConversation();
@@ -52,6 +60,24 @@ test("a chat model that reads images takes one, and the message can leave with i
   await button.click();
   expect(send).toHaveBeenCalledWith("");
   await screen.getByRole("button", { name: "Remove cat.png" }).click();
+  expect(studio.attachments).toEqual([]);
+});
+
+test("a file still being read when a new conversation starts stays out of it", async () => {
+  serve("VLM", announced("vlm", { inputs: { image: true } }));
+  const screen = await render(Workspace);
+  let read: () => void = () => undefined;
+  const reading = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+    this: FileReader,
+  ) {
+    read = () => this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+  });
+  const input = screen.getByTestId("attach-input");
+  pick(input.element() as HTMLInputElement, "cat.png", "image/png");
+  await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
+  studio.newConversation();
+  read();
+  await new Promise((resolve) => setTimeout(resolve, 20));
   expect(studio.attachments).toEqual([]);
 });
 

@@ -13,6 +13,7 @@ import {
   goesWithoutText,
   MediaInputError,
   mediaLabel,
+  mediaOptions,
   mediaRoute,
   type OptionDraft,
   sentFiles,
@@ -830,6 +831,8 @@ export class StudioState {
   async openConversation(id: string): Promise<void> {
     const rec = await loadHistoryItem(id);
     this.activeConversationId = rec.id;
+    this.attachments = [];
+    if (this.selectedModel?.slug !== rec.modelSlug) this.mediaDraft = {};
     this.messages = rec.messages;
     this.workspaceMode = rec.mode === "code" ? "code" : "chat";
     void this.selectProject(rec.projectId ?? null);
@@ -864,9 +867,11 @@ export class StudioState {
     family: string;
     mode: "chat" | "code";
     projectId: string | null;
+    messages: StoredMessage[];
   }): Promise<void> {
-    if (this.messages.length === 0) return;
-    const firstUser = this.messages.find((m) => m.role === "user");
+    const messages = context?.messages ?? this.messages;
+    if (messages.length === 0) return;
+    const firstUser = messages.find((m) => m.role === "user");
     const title = (firstUser?.content ?? "Session").slice(0, 64);
     const record: ConversationRecord = {
       id: context?.conversationId ?? this.activeConversationId,
@@ -876,7 +881,7 @@ export class StudioState {
       mode: context?.mode ?? this.workspaceMode,
       projectId: (context ? context.projectId : this.activeProjectId) ?? undefined,
       updatedAt: Date.now(),
-      messages: $state.snapshot(this.messages),
+      messages: $state.snapshot(messages),
     };
     await saveHistoryItem(record);
     await this.refreshHistory();
@@ -1047,6 +1052,10 @@ export class StudioState {
     ) {
       said.negative_prompt = this.negativePrompt.trim() || null;
     }
+    // an empty field keeps the model's own value: a setting never replaces a default the engine announces
+    for (const { key, placeholder } of mediaOptions(this.activeCapabilities)) {
+      if (placeholder !== undefined && key !== "seed") delete said[key];
+    }
     return Object.fromEntries(Object.entries(said).filter(([, value]) => value != null));
   }
 
@@ -1136,6 +1145,12 @@ export class StudioState {
     const capturedInstructions = this.activeProjectMemory?.instructionsMarkdown.trim() ?? "";
     const messagesBeforeSend = this.messages;
     const { attachments, mediaDraft } = this;
+    // the answer belongs to the conversation it was asked in, whichever one is shown when it comes
+    let thread = messagesBeforeSend;
+    const show = (messages: StoredMessage[]): void => {
+      thread = messages;
+      if (this.activeConversationId === capturedConversationId) this.messages = messages;
+    };
 
     try {
       const ready = await this.ensureModelReady(capturedModel);
@@ -1156,7 +1171,7 @@ export class StudioState {
         ...(files.length > 0 ? { attachments: files } : {}),
         createdAt: Date.now(),
       };
-      this.messages = [...this.messages, userMsg];
+      show([...thread, userMsg]);
 
       if (route && request) {
         const answers = await this.askForMedia(
@@ -1166,7 +1181,7 @@ export class StudioState {
           request,
           options?.acceptSlow,
         );
-        this.messages = [...this.messages, ...answers];
+        show([...thread, ...answers]);
       } else {
         this.attachments = [];
         const assistantId = makeId("msg");
@@ -1176,9 +1191,9 @@ export class StudioState {
           content: "",
           createdAt: Date.now(),
         };
-        this.messages = [...this.messages, assistantMsg];
+        show([...thread, assistantMsg]);
 
-        const historySlice = capturedModel.conversational ? this.messages.slice(0, -1) : [userMsg];
+        const historySlice = capturedModel.conversational ? thread.slice(0, -1) : [userMsg];
         const sent = chatPayload(capturedInstructions || undefined, historySlice);
 
         const explicitMaxTokens =
@@ -1207,25 +1222,25 @@ export class StudioState {
           },
           (ev) => {
             if (ev.event === "delta") {
-              this.messages = this.messages.map((m) =>
-                m.id === assistantId
-                  ? {
-                      ...m,
-                      content: m.content + ev.content,
-                      reasoning: ev.reasoning ? (m.reasoning ?? "") + ev.reasoning : m.reasoning,
-                    }
-                  : m,
+              show(
+                thread.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        content: m.content + ev.content,
+                        reasoning: ev.reasoning ? (m.reasoning ?? "") + ev.reasoning : m.reasoning,
+                      }
+                    : m,
+                ),
               );
             } else if (ev.event === "note" || ev.event === "finish") {
               const fact =
                 ev.event === "note" ? { engineNote: ev.text } : { finishReason: ev.reason };
-              this.messages = this.messages.map((m) =>
-                m.id === assistantId ? { ...m, ...fact } : m,
-              );
+              show(thread.map((m) => (m.id === assistantId ? { ...m, ...fact } : m)));
             } else if (ev.event === "compaction" && capturedModel.conversational) {
               const { event: _event, ...compaction } = ev;
               try {
-                this.messages = adoptCompaction(this.messages, sent, compaction);
+                show(adoptCompaction(thread, sent, compaction));
               } catch (err: unknown) {
                 this.inferenceError = err instanceof Error ? err.message : String(err);
               }
@@ -1241,6 +1256,7 @@ export class StudioState {
         family: capturedModel.category,
         mode: capturedMode,
         projectId: capturedProjectId,
+        messages: thread,
       });
     } catch (err: unknown) {
       if (err instanceof SlowPlanConsentRequiredError) {

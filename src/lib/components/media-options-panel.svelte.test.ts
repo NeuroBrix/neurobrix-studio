@@ -6,6 +6,14 @@ import { announced, sample } from "#lib/services/capabilities.fixture.js";
 import { mediaOptions } from "#lib/services/media-options.js";
 import MediaOptionsPanel from "./media-options-panel.svelte";
 
+/** Picks a file as the browser does, without its driver, which reads files the same way. */
+function pick(input: HTMLInputElement, name: string, type: string): void {
+  const files = new DataTransfer();
+  files.items.add(new File(["abc"], name, { type }));
+  input.files = files.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 beforeEach(() => i18n.setLocale("en"));
 
 const speech = mediaOptions(
@@ -21,6 +29,7 @@ test("a speech model shows its voices, and every other option on demand", async 
   const onchange = vi.fn();
   const screen = await render(MediaOptionsPanel, {
     options: speech,
+    owner: "org/model",
     draft: {},
     onchange,
     onerror: vi.fn(),
@@ -41,6 +50,7 @@ test("a picked file is read whole and added, and can be taken back", async () =>
   const first = sample("audio", "first.wav");
   const screen = await render(MediaOptionsPanel, {
     options: speech,
+    owner: "org/model",
     draft: { reference_audio: [first] },
     onchange,
     onerror: vi.fn(),
@@ -62,6 +72,7 @@ test("an option that takes one file replaces it", async () => {
   const onchange = vi.fn();
   const screen = await render(MediaOptionsPanel, {
     options: mediaOptions(announced("upscaler", { inputs: { image: true } })),
+    owner: "org/model",
     draft: { input_image: [sample("image", "old.png")] },
     onchange,
     onerror: vi.fn(),
@@ -75,4 +86,33 @@ test("an option that takes one file replaces it", async () => {
       { kind: "image", name: "new.png", dataUrl: "data:image/png;base64,YWJj" },
     ]),
   );
+});
+
+test("a file still being read when the model changes is left to the model it was picked for", async () => {
+  const onchange = vi.fn();
+  const screen = await render(MediaOptionsPanel, {
+    options: speech,
+    owner: "org/model",
+    draft: {},
+    onchange,
+    onerror: vi.fn(),
+  });
+  let read: () => void = () => undefined;
+  const reading = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+    this: FileReader,
+  ) {
+    read = () => this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+  });
+  const input = screen.getByLabelText("Reference voice recording");
+  pick(input.element() as HTMLInputElement, "a.wav", "audio/wav");
+  await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
+  await screen.rerender({ owner: "org/other" });
+  read();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(onchange).not.toHaveBeenCalled();
+  pick(input.element() as HTMLInputElement, "b.wav", "audio/wav");
+  await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(2));
+  read();
+  await vi.waitFor(() => expect(onchange).toHaveBeenCalledTimes(1));
+  reading.mockRestore();
 });

@@ -3,6 +3,7 @@ import { i18n } from "#lib/i18n/index.svelte.js";
 import { announced, sample } from "#lib/services/capabilities.fixture.js";
 import type {
   CatalogModel,
+  ConversationRecord,
   MediaReply,
   MediaRequest,
   ModelCapabilities,
@@ -12,6 +13,7 @@ import { SlowPlanConsentRequiredError } from "#lib/services/studio.js";
 
 const mockStreamChat =
   vi.fn<(request: unknown, onEvent: (ev: StreamEvent) => void) => Promise<void>>();
+const mockSaveHistoryItem = vi.fn<(record: ConversationRecord) => Promise<void>>();
 const mockGenerateMedia = vi.fn<(request: MediaRequest) => Promise<MediaReply>>();
 
 vi.mock("#lib/services/studio.js", async (importOriginal) => ({
@@ -19,7 +21,9 @@ vi.mock("#lib/services/studio.js", async (importOriginal) => ({
   streamChat: (request: unknown, onEvent: (ev: StreamEvent) => void) =>
     mockStreamChat(request, onEvent),
   generateMedia: (request: MediaRequest) => mockGenerateMedia(request),
-  saveHistoryItem: async () => undefined,
+  saveHistoryItem: (record: ConversationRecord) => mockSaveHistoryItem(record),
+  // the saved conversation carries its model's name as its id here
+  loadHistoryItem: async (id: string) => ({ id, modelSlug: id, mode: "chat", messages: [] }),
   listHistory: async () => [],
 }));
 
@@ -77,6 +81,7 @@ describe("what each family of model is sent, and what its answer shows", () => {
       onEvent({ event: "delta", content: "A cat." });
       onEvent({ event: "done" });
     });
+    mockSaveHistoryItem.mockReset().mockResolvedValue(undefined);
     mockGenerateMedia.mockReset().mockResolvedValue({ media: [] });
   });
 
@@ -229,6 +234,74 @@ describe("what each family of model is sent, and what its answer shows", () => {
     state.setMediaOption("input_image", []);
     await state.sendPrompt("In rain");
     expect(mockGenerateMedia.mock.calls[2][0].fields).toHaveProperty("size", "1024x1024");
+  });
+
+  test("an empty field keeps the default the engine announces, never the setting", async () => {
+    const state = serving(
+      "IMAGE",
+      announced("image", {
+        controls: { resolution: { defaultWidth: 512, defaultHeight: 768 } },
+        defaults: { steps: 4, guidance_scale: 0, seed: 1 },
+      }),
+    );
+    Object.assign(state.settings, { imageGuidanceScale: 3.5, seed: 7 });
+    await state.sendPrompt("A fox");
+    expect(mockGenerateMedia.mock.calls[0][0].fields).toEqual({ prompt: "A fox", seed: 7 });
+    state.setMediaOption("steps", "8");
+    await state.sendPrompt("A fox");
+    expect(mockGenerateMedia.mock.calls[1][0].fields).toMatchObject({ steps: 8 });
+  });
+
+  test("a late image is kept in the conversation that asked for it, not in the one shown", async () => {
+    const state = serving("IMAGE", null);
+    const asked = state.activeConversationId;
+    let reply: (reply: MediaReply) => void = () => undefined;
+    mockGenerateMedia.mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+    const sent = state.sendPrompt("A fox");
+    await vi.waitFor(() => expect(mockGenerateMedia).toHaveBeenCalled());
+    state.newConversation();
+    reply({ media: [made("image/png", "/1.png")] });
+    await sent;
+    expect(state.messages).toEqual([]);
+    expect(mockSaveHistoryItem).toHaveBeenCalledTimes(1);
+    expect(mockSaveHistoryItem.mock.calls[0][0]).toMatchObject({
+      id: asked,
+      title: "A fox",
+      messages: [{ content: "A fox" }, { mediaPath: "/1.png" }],
+    });
+  });
+
+  test("a late chat answer is kept in the conversation that asked for it", async () => {
+    const state = serving("VLM", announced("vlm"));
+    const asked = state.activeConversationId;
+    let end: () => void = () => undefined;
+    mockStreamChat.mockImplementationOnce(async (_request, onEvent) => {
+      onEvent({ event: "delta", content: "A " });
+      await new Promise<void>((resolve) => (end = resolve));
+      onEvent({ event: "delta", content: "cat." });
+    });
+    const sent = state.sendPrompt("What is this?");
+    await vi.waitFor(() => expect(state.messages[1]?.content).toBe("A "));
+    state.newConversation();
+    end();
+    await sent;
+    expect(state.messages).toEqual([]);
+    expect(mockSaveHistoryItem.mock.calls[0][0]).toMatchObject({
+      id: asked,
+      messages: [{ content: "What is this?" }, { content: "A cat." }],
+    });
+  });
+
+  test("a saved conversation opened on another model leaves the files and options behind", async () => {
+    const state = serving("STT", announced("stt"));
+    state.attachments = [picture];
+    state.setMediaOption("file", [sound]);
+    await state.openConversation("org/model");
+    expect(state.mediaDraft).toEqual({ file: [sound] });
+    expect(state.attachments).toEqual([]);
+    state.selectedModel = serving("STT", null).selectedModel;
+    await state.openConversation("org/other");
+    expect(state.mediaDraft).toEqual({});
   });
 
   test("several results are several answers", async () => {

@@ -82,7 +82,8 @@ describe("65-model catalog families and capability strings across all 4 locales"
     const shown = ["image", "video", "upscaler", "tts", "stt"].flatMap((family) =>
       mediaOptions(announced(family, everything)).filter((option) => option.main),
     );
-    expect(new Set(shown.map((option) => option.key))).toEqual(
+    // the text is written in the prompt: its label only names it when it is missing
+    expect(new Set(["text", ...shown.map((option) => option.key)])).toEqual(
       new Set(Object.keys(en.media.labels)),
     );
   });

@@ -108,6 +108,7 @@ export const es: Messages = {
       "Texto para guiar la transcripción (opcional). Elija arriba el archivo de sonido…",
     placeholderUpscaler: "Elija arriba la imagen que desea ampliar y envíe…",
     labels: {
+      text: "Texto",
       input_image: "Imagen de entrada",
       last_image: "Última imagen",
       input_video: "Vídeo de entrada",

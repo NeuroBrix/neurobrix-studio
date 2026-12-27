@@ -105,6 +105,7 @@ export const ar: Messages = {
     placeholderTranscription: "نص لتوجيه التفريغ (اختياري). اختر الملف الصوتي أعلاه…",
     placeholderUpscaler: "اختر أعلاه الصورة المراد تكبيرها ثم أرسل…",
     labels: {
+      text: "النص",
       input_image: "صورة البداية",
       last_image: "الصورة الأخيرة",
       input_video: "فيديو البداية",

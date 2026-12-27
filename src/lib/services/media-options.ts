@@ -360,6 +360,7 @@ export function buildMediaRequest(
     }
   } else {
     for (const input of capabilities?.inputs.required ?? []) {
+      if (input === "text" && !prompt) throw new MediaInputError("missing", "text");
       const key = REQUIRED_KEYS[route][input];
       if (key && filesOf(draft, key).length === 0) throw new MediaInputError("missing", key);
     }

@@ -108,6 +108,7 @@ export const en: Messages = {
       "Text to guide the transcription (optional). Choose the sound file above…",
     placeholderUpscaler: "Choose the image to enlarge above, then send…",
     labels: {
+      text: "Text",
       input_image: "Input image",
       last_image: "Last image",
       input_video: "Input video",

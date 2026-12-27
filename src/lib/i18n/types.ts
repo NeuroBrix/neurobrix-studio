@@ -122,6 +122,7 @@ export interface Messages {
     placeholderUpscaler: string;
     /** The labels of the options shown first, by the engine's name of each. */
     labels: Record<
+      | "text"
       | "input_image"
       | "last_image"
       | "input_video"
