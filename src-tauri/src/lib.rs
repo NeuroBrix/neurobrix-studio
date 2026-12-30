@@ -296,7 +296,6 @@ async fn storage_clear(
 #[tauri::command]
 async fn catalog_import_model(
     slug: String,
-    accept_license: bool,
     force: Option<bool>,
     app: AppHandle,
     on_event: Channel<ImportProgressEvent>,
@@ -308,7 +307,6 @@ async fn catalog_import_model(
     tauri::async_runtime::spawn_blocking(move || {
         mgr.import_model_blocking(
             &slug,
-            accept_license,
             force.unwrap_or(false),
             configured.as_deref(),
             &session_key,

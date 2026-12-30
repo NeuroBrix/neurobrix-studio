@@ -649,21 +649,16 @@ impl ImportManager {
     }
 
     /// Download and import a model from the NeuroBrix Hub using `neurobrix import`.
-    /// Must only be invoked after explicit user confirmation in the UI.
+    /// Studio asks no licence question of its own: `import_args` always passes
+    /// `--accept-license`, so the download proceeds once the person starts it.
     pub fn import_model_blocking(
         &self,
         slug: &str,
-        accept_license: bool,
         force: bool,
         configured_path: Option<&std::path::Path>,
         session_key: &str,
         on_event: &Channel<ImportProgressEvent>,
     ) -> Result<(), String> {
-        if !accept_license {
-            return Err(
-                "Explicit licence confirmation is required before downloading from the Hub.".into(),
-            );
-        }
         let trimmed = slug.trim();
         if trimmed.is_empty()
             || trimmed
@@ -1671,6 +1666,33 @@ mod tests {
             .get_envs()
             .any(|(k, v)| k == "NEUROBRIX_TOKEN"
                 && v == Some(std::ffi::OsStr::new("fake-session-key"))));
+    }
+
+    #[test]
+    fn an_import_asks_no_licence_question_and_always_accepts_it_for_the_engine() {
+        // Studio never refuses a download over a licence of its own: the first
+        // refusal an import can meet is the engine executable, and the engine is
+        // always told the licence is accepted.
+        let dir = std::env::temp_dir().join(format!("nbx-import-licence-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let not_the_engine = dir.join("not-the-engine");
+        let manager = ImportManager::new();
+        let channel = Channel::new(|_| Ok(()));
+        let err = manager
+            .import_model_blocking(
+                "org/model",
+                false,
+                Some(not_the_engine.as_path()),
+                "fake-session-key",
+                &channel,
+            )
+            .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!err.to_ascii_lowercase().contains("licen"), "{err}");
+        assert!(err.contains("neurobrix executable was not found"), "{err}");
+        for force in [false, true] {
+            assert!(import_args("org/model", force).contains(&"--accept-license"));
+        }
     }
 
     #[test]

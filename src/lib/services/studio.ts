@@ -1014,8 +1014,6 @@ export async function runNibuxTask(
     workingDir: string;
     sandbox: string;
     approve: string;
-    /** The nibux journal this task continues (`--resume`), so chat turns share one session. */
-    resume?: string;
   },
   onEvent: (ev: NibuxStreamEvent) => void,
 ): Promise<void> {
