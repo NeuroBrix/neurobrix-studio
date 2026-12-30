@@ -4,7 +4,12 @@ import { en } from "#lib/i18n/locales/en.js";
 import { es } from "#lib/i18n/locales/es.js";
 import { fr } from "#lib/i18n/locales/fr.js";
 import { announced } from "./capabilities.fixture.js";
-import { formatLanguageOption, mediaOptions } from "./media-options.js";
+import {
+  buildMediaRequest,
+  formatLanguageOption,
+  goesWithoutText,
+  mediaOptions,
+} from "./media-options.js";
 import {
   checkCodeTabSupport,
   cleanNibuxStderrLine,
@@ -17,6 +22,7 @@ import {
   type ModelCapabilities,
   parseExtraServeTuning,
   parseNibuxStreamEvent,
+  resolveWeightQuantCapabilities,
   updateExtraServeTuning,
 } from "./studio.js";
 
@@ -184,22 +190,58 @@ describe("declarative capabilities request_options and serve_options", () => {
     expect(
       parseNibuxStreamEvent(
         JSON.stringify({
-          event: "plan",
-          steps: [
-            { text: "Read villes.txt", status: "done" },
-            { text: "Write total.txt", status: "in_progress" },
-          ],
+          event: "call",
+          tool: "plan",
+          arguments: JSON.stringify({
+            items: [
+              { text: "Read villes.txt", status: "done" },
+              { text: "Write total.txt", status: "doing" },
+              { text: "Verify output", status: "pending" },
+            ],
+          }),
         }),
       ),
     ).toEqual({
       kind: "plan",
-      title: "Plan (1/2)",
+      title: "Plan (1/3)",
+      fromCall: true,
       steps: [
         { text: "Read villes.txt", status: "done" },
         { text: "Write total.txt", status: "in_progress" },
+        { text: "Verify output", status: "pending" },
       ],
-      details: undefined,
     });
+
+    expect(
+      parseNibuxStreamEvent(
+        JSON.stringify({
+          event: "decision",
+          tool: "create",
+          verdict: "ask",
+          rule: null,
+          note: "no human is here to answer (mode default)",
+        }),
+      ),
+    ).toEqual({
+      kind: "decision",
+      tool: "create",
+      verdict: "ask",
+      reason: "no human is here to answer (mode default)",
+    });
+
+    expect(
+      parseNibuxStreamEvent(JSON.stringify({ event: "warning", text: "Plaintext HTTP warning" })),
+    ).toEqual({ kind: "warning", message: "Plaintext HTTP warning" });
+
+    expect(
+      parseNibuxStreamEvent(
+        JSON.stringify({ event: "mcp", server: "git", refused: "not allowed in read-only" }),
+      ),
+    ).toEqual({ kind: "mcp", server: "git", message: "not allowed in read-only", ok: false });
+
+    expect(
+      parseNibuxStreamEvent(JSON.stringify({ event: "compacted", summary_tokens: 512 })),
+    ).toEqual({ kind: "compacted", summaryTokens: 512 });
 
     expect(
       parseNibuxStreamEvent(
@@ -226,6 +268,133 @@ describe("declarative capabilities request_options and serve_options", () => {
     expect(cleanNibuxStderrLine('\u001b[31m{"error":"Timeout reached"}\u001b[0m')).toBe(
       "Timeout reached",
     );
+  });
+
+  it("handles real neurobrix 0.8.3 request_options (file_audio, file_video, height/width->size, api_field null, chat route, weight_quant branches)", () => {
+    const mkSpec = (
+      api_field: string | null,
+      kind: string,
+      supported: boolean,
+      extra: Partial<NonNullable<ModelCapabilities["request_options"]>[string]> = {},
+    ) => ({
+      cli_flag: `--${api_field ?? "flag"}`,
+      api_field,
+      kind,
+      supported,
+      conditional: false,
+      condition: null,
+      reason: supported ? null : "Not declared by model.",
+      modes: [],
+      default: null,
+      choices: null,
+      ...extra,
+    });
+
+    // 1. STT with real file_audio ("audio" -> "file")
+    const sttCaps: ModelCapabilities = {
+      ...announced("stt", { inputs: { audio: true, required: ["audio"] } }),
+      request_options: {
+        audio: mkSpec("audio", "file_audio", true),
+        language: mkSpec("language", "string", true),
+        turns: mkSpec(null, "integer", false),
+        extra_meta: mkSpec("extra_meta", "object", true),
+      },
+    };
+    const sttOpts = mediaOptions(sttCaps);
+    expect(sttOpts.find((o) => o.key === "file")).toMatchObject({ kind: "audio", supported: true });
+    expect(sttOpts.some((o) => o.key === "turns" || o.key === "extra_meta")).toBe(false);
+    const sttDraft = {
+      file: [{ kind: "audio" as const, name: "clip.wav", dataUrl: "data:audio/wav;base64,AA==" }],
+    };
+    expect(goesWithoutText(sttCaps, [], sttDraft)).toBe(true);
+    expect(buildMediaRequest(sttCaps, "transcriptions", "", sttDraft)).toMatchObject({
+      file: { name: "clip.wav", dataUrl: "data:audio/wav;base64,AA==" },
+    });
+
+    // 2. Image with real height/width -> api_field "size" + kind "integer" must accept "1024x1024"
+    const imgCaps: ModelCapabilities = {
+      ...announced("image", {
+        controls: { resolution: { supported: true, defaultWidth: 1024, defaultHeight: 1024 } },
+      }),
+      request_options: {
+        height: mkSpec("size", "integer", true, { default: 1024 }),
+        width: mkSpec("size", "integer", true, { default: 1024 }),
+        steps: mkSpec("steps", "integer", true, { default: 20 }),
+        turns: mkSpec(null, "integer", false),
+      },
+    };
+    const imgOpts = mediaOptions(imgCaps);
+    expect(imgOpts.find((o) => o.key === "size")).toMatchObject({
+      kind: "text",
+      placeholder: "1024x1024",
+    });
+    expect(
+      buildMediaRequest(imgCaps, "images", "a cat", { size: "1024x1024", steps: "25" }).fields,
+    ).toMatchObject({ prompt: "a cat", size: "1024x1024", steps: 25 });
+
+    // 3. Video with file_video
+    const vidCaps: ModelCapabilities = {
+      ...announced("video", { inputs: { video: true } }),
+      request_options: {
+        video: mkSpec("video", "file_video", true),
+        num_frames: mkSpec("num_frames", "integer", true, { default: 49 }),
+      },
+    };
+    expect(mediaOptions(vidCaps).find((o) => o.key === "video")).toMatchObject({ kind: "video" });
+
+    // 4. LLM Chat (route === null) must NOT flood MediaOptionsPanel with 89 dead fields
+    const llmCaps: ModelCapabilities = {
+      ...announced("llm"),
+      request_options: {
+        temperature: mkSpec("temperature", "number", true),
+        top_p: mkSpec("top_p", "number", true),
+        steps: mkSpec("steps", "integer", false),
+        turns: mkSpec(null, "integer", true),
+      },
+    };
+    expect(mediaOptions(llmCaps)).toEqual([]);
+
+    // 5. serve_options.weight_quant with per-branch unavailable reasons
+    const wqCaps: ModelCapabilities = {
+      ...announced("llm"),
+      serve_options: {
+        weight_quant: {
+          supported: true,
+          reason: null,
+          flags: ["--quantize-weights"],
+          choices: ["none", "int8", "int4", "int4_hadamard"],
+          unavailable: {},
+          branches: {
+            pytorch: {
+              choices: ["none", "int8"],
+              unavailable: {
+                int4: "Requires cc >= 7.5 on PyTorch branch.",
+                int4_hadamard: "Requires cc >= 7.5 on PyTorch branch.",
+              },
+            },
+            triton: {
+              choices: ["none", "int8", "int4", "int4_hadamard"],
+              unavailable: {},
+            },
+          },
+        },
+      },
+    };
+    expect(resolveWeightQuantCapabilities(wqCaps, "compiled")).toEqual({
+      supported: true,
+      reason: null,
+      allowedModes: ["none", "int8"],
+      unavailable: {
+        int4: "Requires cc >= 7.5 on PyTorch branch.",
+        int4_hadamard: "Requires cc >= 7.5 on PyTorch branch.",
+      },
+    });
+    expect(resolveWeightQuantCapabilities(wqCaps, "triton")).toEqual({
+      supported: true,
+      reason: null,
+      allowedModes: ["none", "int8", "int4", "int4_hadamard"],
+      unavailable: {},
+    });
   });
 
   it("allows all tool-capable LLMs and frontier multimodal models in Code tab, greying out non-tool models", () => {
@@ -262,6 +431,8 @@ describe("declarative capabilities request_options and serve_options", () => {
       tool_choice: [],
     };
     expect(checkCodeTabSupport(mkModel("LLM", true), noToolsCaps).supported).toBe(false);
+    // Pure completion model (conversational: false) is refused even when capabilities is present
+    expect(checkCodeTabSupport(mkModel("LLM", false), announced("llm")).supported).toBe(false);
   });
 });
 

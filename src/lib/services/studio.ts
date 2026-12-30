@@ -385,7 +385,10 @@ export type ParsedNibuxEvent =
   | { kind: "call"; tool: string; title: string; details?: string }
   | { kind: "decision"; tool: string; verdict: "allow" | "ask" | "deny"; reason?: string }
   | { kind: "result"; tool: string; ok: boolean; output?: string }
-  | { kind: "plan"; title: string; steps: CodePlanStep[]; details?: string }
+  | { kind: "plan"; title: string; steps: CodePlanStep[]; details?: string; fromCall?: boolean }
+  | { kind: "warning"; message: string }
+  | { kind: "mcp"; server: string; message: string; ok: boolean }
+  | { kind: "compacted"; summaryTokens?: number }
   | { kind: "end"; answer?: string; outcome?: string; why?: string; session?: string }
   | { kind: "error"; message: string }
   | { kind: "needs_consent"; why?: string }
@@ -499,11 +502,27 @@ function formatToolArgsDetails(
       } else if (typeof val === "number" || typeof val === "boolean") {
         lines.push(`${k}: ${String(val)}`);
       } else if (Array.isArray(val)) {
-        const joined = val
-          .map((item) => (typeof item === "string" ? item : String(item)))
-          .join(", ");
-        if (joined)
+        const parts = val
+          .map((item) => {
+            if (typeof item === "string") return item.trim();
+            if (typeof item === "number" || typeof item === "boolean") return String(item);
+            if (item && typeof item === "object" && !Array.isArray(item)) {
+              const obj = item as Record<string, unknown>;
+              const text =
+                (typeof obj.text === "string" && obj.text.trim()) ||
+                (typeof obj.title === "string" && obj.title.trim()) ||
+                (typeof obj.name === "string" && obj.name.trim()) ||
+                (typeof obj.path === "string" && obj.path.trim()) ||
+                "";
+              if (text) return text;
+            }
+            return "";
+          })
+          .filter(Boolean);
+        const joined = parts.join(", ");
+        if (joined) {
           lines.push(`${k}: ${joined.length > 200 ? `${joined.slice(0, 199)}…` : joined}`);
+        }
       }
     }
     return lines.length > 0 ? lines.join("\n") : undefined;
@@ -542,7 +561,12 @@ function parsePlanSteps(raw: unknown): CodePlanStep[] {
         rawStatus === "completed"
       ) {
         status = "done";
-      } else if (rawStatus === "in_progress" || rawStatus === "running" || rawStatus === "active") {
+      } else if (
+        rawStatus === "doing" ||
+        rawStatus === "in_progress" ||
+        rawStatus === "running" ||
+        rawStatus === "active"
+      ) {
         status = "in_progress";
       }
       out.push({ text, status });
@@ -604,6 +628,19 @@ export function parseNibuxStreamEvent(line: string): ParsedNibuxEvent {
           "tool";
         const rawArgs = parsed.args ?? parsed.arguments ?? parsed.input;
         const argsObj = parseToolArgs(rawArgs);
+        if (tool.toLowerCase() === "plan") {
+          const steps = parsePlanSteps(
+            argsObj?.items ?? argsObj?.steps ?? argsObj?.tasks ?? argsObj?.plan ?? [],
+          );
+          const doneCount = steps.filter((s) => s.status === "done").length;
+          const title = steps.length > 0 ? `Plan (${doneCount}/${steps.length})` : "Plan updated";
+          return {
+            kind: "plan",
+            title,
+            steps,
+            fromCall: true,
+          };
+        }
         return {
           kind: "call",
           tool,
@@ -621,6 +658,7 @@ export function parseNibuxStreamEvent(line: string): ParsedNibuxEvent {
         const verdict: "allow" | "ask" | "deny" =
           rawVerdict === "deny" ? "deny" : rawVerdict === "ask" ? "ask" : "allow";
         const reason =
+          (typeof parsed.note === "string" && parsed.note.trim()) ||
           (typeof parsed.reason === "string" && parsed.reason.trim()) ||
           (typeof parsed.why === "string" && parsed.why.trim()) ||
           (typeof parsed.rule === "string" && parsed.rule.trim()) ||
@@ -632,10 +670,11 @@ export function parseNibuxStreamEvent(line: string): ParsedNibuxEvent {
           (typeof parsed.tool === "string" && parsed.tool.trim()) ||
           (typeof parsed.name === "string" && parsed.name.trim()) ||
           "tool";
-        const ok =
-          parsed.is_error === true || parsed.ok === false || typeof parsed.error === "string"
-            ? false
-            : true;
+        const ok = !(
+          parsed.is_error === true ||
+          parsed.ok === false ||
+          typeof parsed.error === "string"
+        );
         const rawOut =
           typeof parsed.error === "string"
             ? parsed.error
@@ -655,6 +694,38 @@ export function parseNibuxStreamEvent(line: string): ParsedNibuxEvent {
           ok,
           output: cleanedOut || undefined,
         };
+      }
+      if (ev === "warning") {
+        const message =
+          (typeof parsed.text === "string" && parsed.text.trim()) ||
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          "";
+        return message ? { kind: "warning", message: stripAnsi(message) } : { kind: "ignore" };
+      }
+      if (ev === "mcp") {
+        const server = (typeof parsed.server === "string" && parsed.server.trim()) || "mcp";
+        const refused =
+          (typeof parsed.refused === "string" && parsed.refused.trim()) ||
+          (typeof parsed.error === "string" && parsed.error.trim()) ||
+          "";
+        const status =
+          refused ||
+          (typeof parsed.status === "string" && parsed.status.trim()) ||
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          "connected";
+        return {
+          kind: "mcp",
+          server,
+          message: stripAnsi(status),
+          ok: !refused,
+        };
+      }
+      if (ev === "compacted") {
+        const tokens =
+          typeof parsed.summary_tokens === "number" && Number.isFinite(parsed.summary_tokens)
+            ? parsed.summary_tokens
+            : undefined;
+        return { kind: "compacted", summaryTokens: tokens };
       }
       if (ev === "plan") {
         const steps = parsePlanSteps(
@@ -754,6 +825,9 @@ export function checkCodeTabSupport(
   model: CatalogModel | null,
   capabilities: ModelCapabilities | null,
 ): { supported: boolean; reason: string | null } {
+  if (model && !model.conversational) {
+    return { supported: false, reason: null };
+  }
   if (capabilities) {
     const familyUpper = capabilities.family.trim().toUpperCase();
     if (NON_TOOL_MODEL_CATEGORIES.has(familyUpper)) {
@@ -1319,10 +1393,20 @@ export const requestOptionSpecSchema = v.object({
 
 export type RequestOptionSpec = v.InferOutput<typeof requestOptionSpecSchema>;
 
+export const serveOptionBranchSchema = v.object({
+  choices: v.optional(v.array(v.string())),
+  unavailable: v.optional(v.record(v.string(), v.string())),
+});
+
+export type ServeOptionBranch = v.InferOutput<typeof serveOptionBranchSchema>;
+
 export const serveOptionGroupSchema = v.object({
   supported: v.boolean(),
   reason: optionalFact(v.string()),
   flags: names,
+  choices: v.optional(v.array(v.string())),
+  unavailable: v.optional(v.record(v.string(), v.string())),
+  branches: v.optional(v.record(v.string(), serveOptionBranchSchema)),
 });
 
 export type ServeOptionGroup = v.InferOutput<typeof serveOptionGroupSchema>;
@@ -1445,6 +1529,51 @@ export function findServeFlagStatus(
     }
   }
   return { supported: true, reason: null };
+}
+
+/**
+ * Resolve declarative `serve_options.weight_quant` mode availability for the active model
+ * and selected execution branch (`pytorch` for `"compiled"`/`"pytorch"`, `"triton"` for `"triton"`).
+ */
+export function resolveWeightQuantCapabilities(
+  capabilities: ModelCapabilities | null | undefined,
+  backend: string,
+): {
+  supported: boolean;
+  reason: string | null;
+  allowedModes: string[] | null;
+  unavailable: Record<string, string>;
+} {
+  const groups = getServeOptions(capabilities);
+  const wq = groups?.weight_quant;
+  if (!wq) {
+    return { supported: true, reason: null, allowedModes: null, unavailable: {} };
+  }
+  if (!wq.supported) {
+    return {
+      supported: false,
+      reason: wq.reason ?? null,
+      allowedModes: [],
+      unavailable: wq.unavailable ?? {},
+    };
+  }
+  const normalized = backend.trim().toLowerCase();
+  const branchKey =
+    normalized === "compiled" || normalized === "pytorch"
+      ? "pytorch"
+      : normalized === "triton"
+        ? "triton"
+        : null;
+  const branchInfo = branchKey && wq.branches ? wq.branches[branchKey] : undefined;
+  const choices = branchInfo?.choices ?? wq.choices ?? [];
+  const unavailable = branchInfo?.unavailable ?? wq.unavailable ?? {};
+  const hasExplicitModes = choices.length > 0 || Object.keys(unavailable).length > 0;
+  return {
+    supported: true,
+    reason: null,
+    allowedModes: hasExplicitModes ? choices : null,
+    unavailable,
+  };
 }
 
 /** Return whether a request option (by key or api_field) is supported by the loaded model, with its reason. */
@@ -1607,13 +1736,17 @@ export type EngineMaintenanceStep = "python" | "setup";
 
 export async function upgradeEngine(
   onStep: (step: EngineMaintenanceStep) => void = () => {},
+  branch?: "pytorch" | "triton",
 ): Promise<UpgradeOutcome> {
   if (!isTauri()) {
     return { success: false, message: "Native Tauri runtime required." };
   }
   const channel = new Channel<EngineMaintenanceStep>();
   channel.onmessage = onStep;
-  return invoke<UpgradeOutcome>("engine_upgrade", { onStep: channel });
+  return invoke<UpgradeOutcome>("engine_upgrade", {
+    onStep: channel,
+    ...(branch ? { branch } : {}),
+  });
 }
 
 export async function streamChat(

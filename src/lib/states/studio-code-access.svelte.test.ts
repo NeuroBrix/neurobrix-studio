@@ -274,4 +274,128 @@ describe("What a Code task may do", () => {
     expect(studio.inferenceError).toBe(i18n.t.workspace.codeUnsupportedModel);
     expect(runs).toEqual([]);
   });
+
+  test("handles real nibux plan call (status doing), refused decision+result without duplicate card, warning/mcp/compacted, and exit 75 stdout fallback", async () => {
+    nativeCode(0, [
+      {
+        line: JSON.stringify({
+          event: "call",
+          tool: "plan",
+          arguments: JSON.stringify({
+            items: [
+              { text: "Inspect repo", status: "done" },
+              { text: "Edit file", status: "doing" },
+            ],
+          }),
+        }),
+      },
+      { line: '{"event":"result","tool":"plan","is_error":false,"output":"plan updated"}' },
+      {
+        line: JSON.stringify({
+          event: "call",
+          tool: "create",
+          arguments: '{"path":"out.txt"}',
+        }),
+      },
+      {
+        line: JSON.stringify({
+          event: "decision",
+          tool: "create",
+          verdict: "ask",
+          rule: null,
+          note: "no human is here to answer (mode default)",
+        }),
+      },
+      { line: '{"event":"result","tool":"create","is_error":true,"output":"tool refused"}' },
+      { line: '{"event":"warning","text":"Plaintext HTTP endpoint"}' },
+      { line: '{"event":"mcp","server":"docs","refused":"disabled in read-only"}' },
+      { line: '{"event":"compacted","summary_tokens":320}' },
+      { line: '{"event":"end","outcome":"done","answer":"Finished with warnings."}' },
+    ]);
+
+    await studio.sendPrompt("Run plan");
+    await studio.confirmCodeAccess("read");
+
+    const assistant = studio.codeMessages[1];
+    // Exactly 4 steps: plan (updated in place), create (refused, NOT duplicated), mcp, compacted
+    expect(assistant.steps).toHaveLength(4);
+    expect(assistant.steps?.[0]).toMatchObject({
+      tool: "plan",
+      title: "Plan (1/2)",
+      status: "done",
+      planSteps: [
+        { text: "Inspect repo", status: "done" },
+        { text: "Edit file", status: "in_progress" },
+      ],
+    });
+    expect(assistant.steps?.[1]).toMatchObject({
+      tool: "create",
+      title: "Create out.txt",
+      status: "refused",
+      statusReason: "no human is here to answer (mode default)",
+      output: "tool refused",
+    });
+    expect(assistant.steps?.[2]).toMatchObject({
+      tool: "mcp",
+      title: "MCP docs",
+      status: "refused",
+      statusReason: "disabled in read-only",
+    });
+    expect(assistant.steps?.[3]).toMatchObject({
+      tool: "compacted",
+      title: "Context compacted (320 tokens)",
+      status: "done",
+    });
+    expect(assistant.warnings).toContain("Plaintext HTTP endpoint");
+
+    // Fallback exit 75 with stdout needs_consent (no separate needs_consent event)
+    studio.codeMessages = [];
+    nativeCode(75, [{ line: '{"outcome":"needs_consent","why":"Slow CPU offload plan"}' }]);
+    await studio.sendPrompt("Heavy task");
+    await studio.confirmCodeAccess("read");
+    expect(studio.pendingSlowPlanConsent?.payload.message).toBe("Slow CPU offload plan");
+    expect(studio.codeMessages).toHaveLength(0);
+  });
+
+  test("installPyTorchBranch passes branch: 'pytorch' to engine_upgrade", async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      calls.push({ command, args });
+      if (command === "engine_upgrade") return { success: true, message: "PyTorch ready" };
+      if (command === "settings_load") return { ...DEFAULT_SETTINGS };
+      if (command === "engine_discovery") return { state: "compatible", engine_version: "0.8.3" };
+      return undefined;
+    });
+
+    await studio.installPyTorchBranch();
+    const upgradeCall = calls.find((c) => c.command === "engine_upgrade");
+    expect(upgradeCall?.args).toMatchObject({ branch: "pytorch" });
+  });
+
+  test("refreshProjects restores activeProjectId from localStorage across restarts", async () => {
+    localStorage.setItem("neurobrix.studio.activeProjectId.v1", "proj_saved");
+    studio.activeProjectId = null;
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "projects_list") {
+        return [
+          { id: "proj_other", name: "Other", rootPath: "/tmp/other", createdAt: 1 },
+          { id: "proj_saved", name: "Saved", rootPath: "/tmp/saved", createdAt: 2 },
+        ];
+      }
+      if (command === "projects_read_memory") {
+        return {
+          projectId: "proj_saved",
+          rootPath: "/tmp/saved",
+          instructionsMarkdown: "",
+          memoryFiles: [],
+        };
+      }
+      return undefined;
+    });
+
+    await studio.refreshProjects();
+    expect(studio.activeProjectId).toBe("proj_saved");
+    expect(studio.activeProjectMemory?.rootPath).toBe("/tmp/saved");
+    localStorage.removeItem("neurobrix.studio.activeProjectId.v1");
+  });
 });

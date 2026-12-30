@@ -196,21 +196,175 @@ const FILE_OPTION_KINDS: Record<string, Attachment["kind"]> = {
   reference_image: "image",
   reference_images: "image",
   input_video: "video",
+  video: "video",
   input_audio: "audio",
+  audio: "audio",
   reference_audio: "audio",
   file: "audio",
 };
+
+/** Exact HTTP keys accepted by each engine endpoint (`serving/openai_api/routes.py`). */
+const ROUTE_ALLOWED_KEYS: Record<MediaRoute, ReadonlySet<string>> = {
+  images: new Set([
+    "input_image",
+    "mask_image",
+    "reference_image",
+    "input_video",
+    "strength",
+    "n",
+    "size",
+    "response_format",
+    "seed",
+    "steps",
+    "guidance_scale",
+    "output_format",
+    "quality",
+    "pag_scale",
+    "guidance_mode",
+    "decoder",
+    "scheduler",
+    "flow_shift",
+    "style",
+    "cfg_normalization",
+    "cfg_truncation",
+    "interval_guidance",
+    "outscale",
+    "alpha_upsampler",
+    "ext",
+    "tile",
+    "tile_pad",
+    "tile_overlap",
+    "pre_pad",
+    "patches_size",
+    "padding",
+    "pad_size",
+    "fps",
+    "lora_path",
+    "lora_scale",
+    "image_guidance_scale",
+    "reference_guidance",
+    "translate_prompt",
+  ]),
+  videos: new Set([
+    "input_image",
+    "last_image",
+    "input_video",
+    "video",
+    "mask_image",
+    "input_video_at",
+    "input_video_frames",
+    "strength",
+    "n",
+    "size",
+    "num_frames",
+    "fps",
+    "steps",
+    "guidance_scale",
+    "guidance_scale_2",
+    "image_guidance_scale",
+    "control_scale",
+    "seed",
+    "reference_images",
+    "reference_image",
+    "scheduler",
+    "flow_shift",
+    "guidance_type",
+    "apg_mode",
+    "stg_scale",
+    "stg_layers",
+    "step_spacing",
+    "motion_score",
+    "lora_path",
+    "lora_scale",
+    "response_format",
+    "output_format",
+  ]),
+  speech: new Set([
+    "input_audio",
+    "input_type",
+    "exaggeration",
+    "tts_model",
+    "text_reading",
+    "top_p",
+    "top_k",
+    "min_p",
+    "repetition_penalty",
+    "max_tokens",
+    "speed",
+    "split_pattern",
+    "tagger",
+    "phonemes_only",
+    "word_timestamps",
+    "voice",
+    "no_voice",
+    "reference_audio",
+    "reference_text",
+    "steps",
+    "guidance_scale",
+    "language",
+    "task",
+    "response_format",
+    "seed",
+    "temperature",
+  ]),
+  transcriptions: new Set([
+    "file",
+    "language",
+    "task",
+    "response_format",
+    "temperature",
+    "timestamp_granularities",
+    "word_timestamps",
+    "beam_size",
+    "best_of",
+    "patience",
+    "length_penalty",
+    "condition_on_previous_text",
+    "compression_ratio_threshold",
+    "logprob_threshold",
+    "no_speech_threshold",
+    "clip_timestamps",
+    "hallucination_silence_threshold",
+    "suppress_tokens",
+    "carry_initial_prompt",
+    "max_tokens",
+    "prepend_punctuations",
+    "append_punctuations",
+    "decoding_strategy",
+    "score_norm",
+    "softmax_temperature",
+    "maes_num_steps",
+    "maes_prefix_alpha",
+    "maes_expansion_gamma",
+    "maes_expansion_beta",
+    "segment_gap_threshold",
+    "ngram_lm_model",
+    "ngram_lm_alpha",
+    "temperature_increment_on_fallback",
+    "max_line_width",
+    "max_line_count",
+    "max_words_per_line",
+    "highlight_words",
+  ]),
+};
+
+/** Spoken-reply keys exposed on chat (`route === null`) when the model supports `["text", "audio"]`. */
+const CHAT_SPOKEN_KEYS = new Set(["voice", "reference_audio", "language", "task"]);
 
 function inferFileKind(key: string): Attachment["kind"] | null {
   return FILE_OPTION_KINDS[key] ?? null;
 }
 
 function optionKindFromSpec(key: string, spec: RequestOptionSpec, choices?: string[]): OptionKind {
+  if (key === "size") return "text";
+  if (spec.kind === "file_image") return "image";
+  if (spec.kind === "file_audio") return "audio";
+  if (spec.kind === "file_video") return "video";
   const fileKind = inferFileKind(key);
   if (fileKind) {
     return fileKind;
   }
-  if (MULTI_LINE_KEYS.has(key)) return "lines";
+  if (spec.kind === "string_list" || MULTI_LINE_KEYS.has(key)) return "lines";
   if (NUMBER_OR_TEXT_KEYS.has(key)) return "numberOrText";
   if (spec.kind === "bool" || spec.kind === "boolean") return "boolean";
   if (choices && choices.length > 0 && key !== "language" && key !== "voice") {
@@ -241,18 +395,34 @@ function declaredOptionsFromRequestOptions(
     out.push(first("boolean", "reply_as_image"));
     seen.add("reply_as_image");
   }
-  if (!route && ["text", "audio"].every((mode) => c.modes.supported.includes(mode))) {
+  const hasSpokenReply =
+    route === null && ["text", "audio"].every((mode) => c.modes.supported.includes(mode));
+  if (hasSpokenReply) {
     out.push(first("boolean", "reply_aloud"));
     seen.add("reply_aloud");
   }
+  if (route === null && !hasSpokenReply) {
+    return out;
+  }
+
+  const allowedKeys = route === null ? CHAT_SPOKEN_KEYS : ROUTE_ALLOWED_KEYS[route];
 
   for (const [optName, spec] of Object.entries(specs)) {
-    const key = (spec.api_field ?? spec.apiField ?? optName).trim();
-    if (!key || EXCLUDED_PANEL_KEYS.has(key) || seen.has(key)) continue;
-    // On chat routes without spoken reply, skip image/video-only options unless explicitly supported for this route
-    if (route === null && !spec.supported) {
-      // Still expose unsupported request_options so the UI can show them disabled with reason
+    if (spec.kind === "object") continue;
+    const hasExplicitNullApiField =
+      ("api_field" in spec && spec.api_field === null) ||
+      ("apiField" in spec && spec.apiField === null);
+    if (hasExplicitNullApiField) continue;
+
+    let key = (spec.api_field ?? spec.apiField ?? optName).trim();
+    if (!key) continue;
+    if (key === "audio") {
+      if (route === "transcriptions") key = "file";
+      else if (route === "speech") key = "input_audio";
+    } else if (key === "video" && route === "images") {
+      key = "input_video";
     }
+    if (EXCLUDED_PANEL_KEYS.has(key) || !allowedKeys.has(key) || seen.has(key)) continue;
     seen.add(key);
 
     let choices = stringChoices(spec.choices);
@@ -266,12 +436,12 @@ function declaredOptionsFromRequestOptions(
     }
 
     const kind = optionKindFromSpec(key, spec, choices);
-    const ownDefault = spec.default ?? c.defaults[key];
+    const ownDefault = key === "size" ? undefined : (spec.default ?? c.defaults[key]);
     let placeholder =
       typeof ownDefault === "number" || typeof ownDefault === "string"
         ? String(ownDefault)
         : undefined;
-    if (!placeholder && key === "size") placeholder = announcedSize(c);
+    if (key === "size") placeholder = announcedSize(c);
     if (!placeholder && key === "voice" && c.controls.voices.default) {
       placeholder = c.controls.voices.default;
     }

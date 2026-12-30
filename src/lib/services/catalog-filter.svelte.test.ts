@@ -119,6 +119,11 @@ describe("catalog specialties i18n and filtering", () => {
             specialties: ["formal-math"],
           }),
           makeModel({
+            slug: "Qwen/Qwen3-8B",
+            name: "Qwen3-8B",
+            specialties: ["general"],
+          }),
+          makeModel({
             slug: "Qwen/Qwen2.5-Coder-7B-Instruct",
             name: "Qwen2.5-Coder-7B-Instruct",
             specialties: ["code"],

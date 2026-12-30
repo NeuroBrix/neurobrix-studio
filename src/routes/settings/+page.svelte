@@ -33,6 +33,7 @@
     type GpuSelectionMode,
     getEngineServeFlags,
     parseExtraServeTuning,
+    resolveWeightQuantCapabilities,
     type StudioSettings,
     type StudioTheme,
     updateExtraServeTuning,
@@ -96,7 +97,7 @@
   const hicacheL3State = $derived(serveFlagState("--hicache-l3-dir", false));
   const noCompactState = $derived(serveFlagState("--no-compact", false));
   const weightQuantModelState = $derived(
-    findServeFlagStatus(studio.activeCapabilities, "--quantize-weights"),
+    resolveWeightQuantCapabilities(studio.activeCapabilities, draft.backend),
   );
 
   const tempOptState = $derived(requestOptState("temperature"));
@@ -142,6 +143,11 @@
   const effectiveWeightQuantModes = $derived.by<string[]>(() => {
     if (!isFlagSupported("--quantize-weights")) {
       return [];
+    }
+    if (weightQuantModelState.allowedModes !== null) {
+      return supportedWeightQuantModes.filter((m) =>
+        weightQuantModelState.allowedModes?.includes(m),
+      );
     }
     return supportedWeightQuantModes;
   });
@@ -796,6 +802,7 @@
           dropFlagSupported={isFlagSupported("--drop-original-weights")}
           modelUnsupportedReason={weightQuantModelState.supported ? null : weightQuantModelState.reason}
           supportedModes={effectiveWeightQuantModes}
+          unavailableModes={weightQuantModelState.unavailable}
           onSelectWeightQuant={(mode) => {
             draft = { ...draft, weightQuant: mode };
           }}
@@ -1024,11 +1031,14 @@
           min="0"
           max="2"
           disabled={tempOptState.disabled}
+          data-testid="setting-temperature"
           bind:value={draft.temperature}
           class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
         {#if tempOptState.disabled && tempOptState.reason}
-          <span class="block text-[11px] text-muted-foreground">{tempOptState.reason}</span>
+          <span class="block text-[11px] text-muted-foreground" data-testid="reason-temperature"
+            >{tempOptState.reason}</span
+          >
         {/if}
       </label>
 

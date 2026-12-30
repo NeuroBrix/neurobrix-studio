@@ -363,7 +363,7 @@ export class StudioState {
     this.installingPyTorch = true;
     this.inferenceError = null;
     try {
-      await this.runEngineUpgrade();
+      await this.runEngineUpgrade("pytorch");
       if (isNativeRuntime()) {
         const refreshed = await getEngineAvailability();
         this.engineAvailability = refreshed;
@@ -1560,7 +1560,7 @@ export class StudioState {
     }
   }
 
-  async runEngineUpgrade(): Promise<void> {
+  async runEngineUpgrade(branch?: "pytorch" | "triton"): Promise<void> {
     if (this.upgradePromise) return this.upgradePromise;
     this.upgrading = true;
     this.upgradeOutcome = null;
@@ -1574,7 +1574,7 @@ export class StudioState {
               phase: step === "python" ? "installingPython" : "settingUp",
             };
           }
-        });
+        }, branch);
         if (this.upgradeOutcome?.success) {
           this.clearStaleMaintenanceFailure();
         }
@@ -1715,19 +1715,35 @@ export class StudioState {
             break;
           }
         }
-        const nextStatus: CodeToolStep["status"] = parsed.ok ? "done" : "error";
+        if (idx === -1) {
+          for (let i = steps.length - 1; i >= 0; i--) {
+            if (
+              steps[i].tool === parsed.tool &&
+              steps[i].status === "refused" &&
+              !steps[i].output
+            ) {
+              idx = i;
+              break;
+            }
+          }
+        }
         if (idx !== -1) {
+          const prev = steps[idx];
+          const nextStatus: CodeToolStep["status"] =
+            prev.status === "refused" ? "refused" : parsed.ok ? "done" : "error";
           steps[idx] = {
-            ...steps[idx],
+            ...prev,
             status: nextStatus,
-            ...(parsed.output ? { output: parsed.output } : {}),
+            ...(parsed.output && !(prev.tool === "plan" && parsed.ok)
+              ? { output: parsed.output }
+              : {}),
           };
         } else {
           steps.push({
             id: makeId("step"),
             tool: parsed.tool,
             title: parsed.tool,
-            status: nextStatus,
+            status: parsed.ok ? "done" : "error",
             ...(parsed.output ? { output: parsed.output } : {}),
           });
         }
@@ -1742,6 +1758,44 @@ export class StudioState {
         title: parsed.title,
         ...(parsed.details ? { details: parsed.details } : {}),
         ...(parsed.steps.length > 0 ? { planSteps: parsed.steps } : {}),
+        status: parsed.fromCall ? "running" : "done",
+      };
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        steps: [...(msg.steps ?? []), step],
+      }));
+      return;
+    }
+    if (parsed.kind === "warning") {
+      this.updateCodeAssistant(assistantId, (msg) => {
+        const prev = msg.warnings ?? [];
+        if (prev.at(-1) === parsed.message) return msg;
+        return { ...msg, warnings: [...prev, parsed.message] };
+      });
+      return;
+    }
+    if (parsed.kind === "mcp") {
+      const step: CodeToolStep = {
+        id: makeId("mcp"),
+        tool: "mcp",
+        title: `MCP ${parsed.server}`,
+        status: parsed.ok ? "done" : "refused",
+        statusReason: parsed.message,
+      };
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        steps: [...(msg.steps ?? []), step],
+      }));
+      return;
+    }
+    if (parsed.kind === "compacted") {
+      const step: CodeToolStep = {
+        id: makeId("compact"),
+        tool: "compacted",
+        title:
+          parsed.summaryTokens !== undefined
+            ? `Context compacted (${parsed.summaryTokens} tokens)`
+            : "Context compacted",
         status: "done",
       };
       this.updateCodeAssistant(assistantId, (msg) => ({
@@ -1823,6 +1877,31 @@ export class StudioState {
       // Kept apart from the shown lines, which are bounded: a refusal is never lost with them.
       const refused: string[] = [];
       let consentRequested = false;
+      let stdoutConsentReason: string | null = null;
+      const openSlowPlanConsent = (rawReason: string): void => {
+        consentRequested = true;
+        this.nibuxStreamLastId = {};
+        this.nibuxRunning = false;
+        this.codeMessages = codeMessagesBeforeSend;
+        const reason = rawReason.trim() || i18n.t.slowPlanModal.warning;
+        this.pendingSlowPlanConsent = {
+          payload: {
+            error: "slow_plan_consent_required",
+            model: capturedModel.slug,
+            strategy: "slow_plan",
+            strategy_label: reason,
+            estimate_s: null,
+            estimate_display: null,
+            estimate_rate: null,
+            message: reason,
+          },
+          prompt,
+          retry: async () => {
+            this.selectedModel = capturedModel;
+            await this.launchNibux(prompt, grant, true);
+          },
+        };
+      };
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -1846,6 +1925,10 @@ export class StudioState {
           if (ev.event === "stdout") {
             const tool = refusedTool(ev.line);
             if (tool !== null && !refused.includes(tool)) refused.push(tool);
+            const parsedLine = parseNibuxStreamEvent(ev.line);
+            if (parsedLine.kind === "needs_consent") {
+              stdoutConsentReason = parsedLine.why ?? "";
+            }
             this.applyNibuxOutput("stdout", formatNibuxLine(ev.line), ev.replace === true);
             this.applyNibuxChatEvent(assistantId, ev.line);
           } else if (ev.event === "stderr") {
@@ -1859,30 +1942,13 @@ export class StudioState {
               });
             }
           } else if (ev.event === "needs_consent") {
-            consentRequested = true;
-            this.nibuxStreamLastId = {};
-            this.nibuxRunning = false;
-            this.codeMessages = codeMessagesBeforeSend;
-            const reason = ev.reason.trim() || i18n.t.slowPlanModal.warning;
-            this.pendingSlowPlanConsent = {
-              payload: {
-                error: "slow_plan_consent_required",
-                model: capturedModel.slug,
-                strategy: "slow_plan",
-                strategy_label: reason,
-                estimate_s: null,
-                estimate_display: null,
-                estimate_rate: null,
-                message: reason,
-              },
-              prompt,
-              retry: async () => {
-                this.selectedModel = capturedModel;
-                await this.launchNibux(prompt, grant, true);
-              },
-            };
+            openSlowPlanConsent(ev.reason);
           } else if (ev.event === "exited") {
             this.nibuxStreamLastId = {};
+            if (!consentRequested && ev.exit_code === 75 && stdoutConsentReason !== null) {
+              openSlowPlanConsent(stdoutConsentReason);
+              return;
+            }
             if (!consentRequested) {
               const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
               const notDone =
