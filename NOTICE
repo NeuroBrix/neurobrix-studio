@@ -1,0 +1,17 @@
+NeuroBrix Studio
+Owner: Hocine Benkelaya (NeuroBrix)
+Copyright (c) 2025-2026 Hocine Benkelaya ("NeuroBrix"). All rights reserved.
+
+Supported and funded by Neural Network Holding Ltd (https://neuralnetworkholding.com).
+
+Earlier versions (0.1.5 and earlier):
+NeuroBrix Studio versions 0.1.5 and earlier were published under the Apache
+License, Version 2.0 (see LICENSES/Apache-2.0.txt), including earlier
+Apache-2.0 contributions incorporated into this work under Section 4 of the
+Apache License, Version 2.0. Starting with version 0.1.6, NeuroBrix Studio
+as a whole is licensed under the NeuroBrix Studio Source-Available License,
+version 1.0 (see LICENSE).
+
+Third-party runtime and build dependencies (Tauri, Svelte, SvelteKit, Lucide
+and crates/npm packages listed in package.json and src-tauri/Cargo.toml)
+remain under their respective open-source licences.

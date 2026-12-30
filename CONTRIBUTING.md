@@ -119,9 +119,24 @@ reason the point above matters.
 
 ## Licence and third-party content
 
-This repository is Apache 2.0, and every file that declares a licence needs to say
+NeuroBrix Studio is licensed under the NeuroBrix Studio Source-Available License,
+version 1.0 ([LICENSE](LICENSE)), and every file that declares a licence needs to say
 the same thing, package metadata included. It is the one detail we cannot let
-through, because the project's intellectual property sits behind it.
+through, because the project's intellectual property sits behind it. Versions 0.1.5
+and earlier were published under the Apache License 2.0 (see [NOTICE](NOTICE)).
+
+Every contribution proposed in a pull request needs the prior signature of the
+[NeuroBrix Contributor Assignment Agreement](https://github.com/NeuroBrix/neurobrix/blob/main/docs/legal/contributor-assignment-agreement.md),
+which assigns the economic rights in the contribution to NeuroBrix, as set out in
+section 3 of the [LICENSE](LICENSE). If a company or another organization owns the
+rights in your work, it signs the
+[Entity Contributor Assignment Agreement](https://github.com/NeuroBrix/neurobrix/blob/main/docs/legal/entity-contributor-assignment-agreement.md)
+first. The `cla.yml` workflow checks the signature on every pull request and explains
+how to sign: post this sentence as a comment on the pull request.
+
+```text
+I have read the NeuroBrix Contributor Assignment Agreement and I hereby sign it.
+```
 
 Do not vendor third-party content - documentation, component libraries, agent
 skills, generated assets - without saying where it comes from, under which licence,
