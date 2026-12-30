@@ -315,6 +315,37 @@ mod tests {
         assert!(read_preview(&ok).expect("read").dry_run);
     }
 
+    /// Answers every command with one fixed outcome.
+    struct Answers(ProcessOutcome);
+
+    impl ProcessRunner for Answers {
+        fn run(
+            &self,
+            _program: &Path,
+            _args: &[&str],
+            _env: &[(String, String)],
+            _timeout: std::time::Duration,
+        ) -> Result<ProcessOutcome, ProcessFailure> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// Through `run`: only the reading turns "clean refused" into an empty
+    /// report; the real clear the person asked for stays an error.
+    #[test]
+    fn through_run_a_refused_clear_is_an_error_and_a_refused_reading_is_empty() {
+        let refused = Answers(outcome(
+            1,
+            r#"{"error": "ERROR: clean refused, nothing was deleted:    neurobrix serve is running (port 8765)"}"#,
+            "",
+        ));
+        let engine = Path::new("neurobrix");
+        let err = run(&refused, engine, Part::Cache, false).expect_err("a clear is refused");
+        assert!(err.contains("neurobrix serve is running"), "{err}");
+        let reading = run(&refused, engine, Part::Cache, true).expect("an empty reading");
+        assert!(reading.dry_run && reading.error.is_none());
+    }
+
     #[test]
     fn a_refusal_in_another_shape_shows_the_end_of_what_the_engine_said() {
         let err = read(&outcome(

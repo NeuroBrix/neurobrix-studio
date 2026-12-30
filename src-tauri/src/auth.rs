@@ -1139,7 +1139,8 @@ mod tests {
 
     #[test]
     fn the_guard_has_no_automation_bypass() {
-        let source = include_str!("auth.rs");
+        // A checkout with CRLF line ends must read the same body.
+        let source = include_str!("auth.rs").replace("\r\n", "\n");
         let start = source.find("pub fn require_signed_in").expect("guard");
         let end = source[start..].find("\n}\n").expect("guard end") + start;
         let body = &source[start..end];

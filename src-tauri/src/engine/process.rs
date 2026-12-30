@@ -197,32 +197,61 @@ impl Default for RunningChildren {
 /// Every child started by [`SystemProcessRunner`].
 pub static RUNNING_CHILDREN: RunningChildren = RunningChildren::new();
 
+/// Ends a child and every process under it, however deep (setup, then the
+/// package installer, then what that installer starts). On Unix each process is frozen before its own
+/// children are read, so none can start a new one while the tree is walked.
 fn kill_tree(pid: u32) {
-    let pid = pid.to_string();
     #[cfg(unix)]
-    let mut command = {
-        let mut command = hidden_command("pkill");
-        command.args(["-KILL", "-P", &pid]);
-        let _ = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    {
+        let tree = frozen_tree(pid);
         let mut command = hidden_command("kill");
-        command.args(["-KILL", &pid]);
-        command
-    };
+        command.arg("-KILL");
+        command.args(tree.iter().map(u32::to_string));
+        quiet_status(command);
+    }
     #[cfg(windows)]
-    let mut command = {
+    {
         let mut command = hidden_command("taskkill");
-        command.args(["/F", "/T", "/PID", &pid]);
-        command
-    };
+        command.args(["/F", "/T", "/PID", &pid.to_string()]);
+        quiet_status(command);
+    }
+}
+
+fn quiet_status(mut command: Command) {
     let _ = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// The process and all its descendants, each stopped (`SIGSTOP`) before its
+/// children are listed. Parents come before their children.
+#[cfg(unix)]
+fn frozen_tree(root: u32) -> Vec<u32> {
+    let mut tree = vec![root];
+    let mut next = 0;
+    while next < tree.len() {
+        let pid = tree[next].to_string();
+        next += 1;
+        let mut stop = hidden_command("kill");
+        stop.args(["-STOP", &pid]);
+        quiet_status(stop);
+        let listed = hidden_command("pgrep")
+            .args(["-P", &pid])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(listed) = listed else { continue };
+        for child in String::from_utf8_lossy(&listed.stdout).split_whitespace() {
+            if let Ok(child) = child.parse::<u32>() {
+                if !tree.contains(&child) {
+                    tree.push(child);
+                }
+            }
+        }
+    }
+    tree
 }
 
 /// Leaves the registry whichever way a run ends.
@@ -779,6 +808,57 @@ mod common_tests {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn alive(pid: u32) -> bool {
+        hidden_command("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn killing_a_child_ends_its_grandchildren_too() {
+        let dir = std::env::temp_dir().join(format!("nbx-studio-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let deepest = dir.join("deepest.pid");
+        // Three levels: sh (setup) -> sh (installer) -> sleep (its own child).
+        // The escaped `$!` is read by the inner shell, which alone knows the sleep.
+        let inner = format!("sleep 60 & echo \\$! > '{}'; wait", deepest.display());
+        let outer = format!("sh -c \"{inner}\" & wait");
+        let mut root = hidden_command("sh")
+            .args(["-c", &outer])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let started = Instant::now();
+        let grandchild = loop {
+            if let Some(pid) = std::fs::read_to_string(&deepest)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "tree never started"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(alive(grandchild));
+        kill_tree(root.id());
+        let _ = root.wait();
+        let ended = Instant::now();
+        while alive(grandchild) {
+            assert!(
+                ended.elapsed() < Duration::from_secs(10),
+                "the grandchild {grandchild} outlived the kill"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn studio_exit_kills_a_running_setup_child_and_refuses_the_next() {

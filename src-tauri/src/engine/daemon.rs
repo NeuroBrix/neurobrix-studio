@@ -196,6 +196,10 @@ pub enum MutationFailure {
     StopFailed {
         message: String,
     },
+    /// No NeuroBrix session is stored: starting a model needs one.
+    SignedOut {
+        message: String,
+    },
     EngineUnavailable {
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -566,7 +570,7 @@ impl DaemonManager {
 
     /// True while this session still holds a child handle eligible for a stop
     /// attempt (`Phase::Starting` or `Phase::Ready`).
-    fn owns_stoppable_child(&self) -> bool {
+    pub fn owns_stoppable_child(&self) -> bool {
         let core = self.lock_core();
         core.child.is_some() && matches!(core.phase, Phase::Starting | Phase::Ready)
     }

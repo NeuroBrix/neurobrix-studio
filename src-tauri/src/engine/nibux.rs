@@ -115,7 +115,8 @@ pub fn needs_consent_reason(line: &str) -> Option<String> {
         value
             .get("why")
             .map(|why| match why {
-                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::String(text) => text.trim().to_owned(),
+                serde_json::Value::Null => String::new(),
                 other => other.to_string(),
             })
             .unwrap_or_default(),
@@ -123,6 +124,8 @@ pub fn needs_consent_reason(line: &str) -> Option<String> {
 }
 
 /// What a finished task reports beyond its exit: the consent request on exit 75.
+/// An empty or missing reason is replaced by one: the person is never asked
+/// to agree to nothing.
 fn consent_event(
     task_id: &str,
     exit_code: Option<i32>,
@@ -130,9 +133,12 @@ fn consent_event(
 ) -> Option<NibuxStreamEvent> {
     (exit_code == Some(NIBUX_NEEDS_CONSENT)).then(|| NibuxStreamEvent::NeedsConsent {
         task_id: task_id.to_owned(),
-        reason: reason.unwrap_or_else(|| {
-            "The model's plan on this machine is slow. Allow the slow plan to run it.".to_owned()
-        }),
+        reason: reason
+            .filter(|why| !why.trim().is_empty())
+            .unwrap_or_else(|| {
+                "The model's plan on this machine is slow. Allow the slow plan to run it."
+                    .to_owned()
+            }),
     })
 }
 
@@ -640,6 +646,22 @@ mod tests {
             consent_event("t1", Some(75), None),
             Some(NibuxStreamEvent::NeedsConsent { .. })
         ));
+        for empty in [None, Some(String::new()), Some("   ".to_owned())] {
+            match consent_event("t1", Some(NIBUX_NEEDS_CONSENT), empty) {
+                Some(NibuxStreamEvent::NeedsConsent { reason, .. }) => {
+                    assert!(reason.contains("slow"), "a reason is always said: {reason}");
+                }
+                other => panic!("expected NeedsConsent, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            needs_consent_reason(r#"{"outcome":"needs_consent","why":null}"#).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            needs_consent_reason(r#"{"outcome":"needs_consent"}"#).as_deref(),
+            Some("")
+        );
         assert!(consent_event("t1", Some(0), Some("slow".into())).is_none());
         assert!(consent_event("t1", Some(1), None).is_none());
         assert!(consent_event("t1", None, None).is_none());

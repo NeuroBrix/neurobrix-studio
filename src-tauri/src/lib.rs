@@ -128,18 +128,35 @@ async fn serve_start(
     config: ServeStartConfig,
     app: AppHandle,
     manager: State<'_, ServeManager>,
+    inference: State<'_, InferenceManager>,
 ) -> Result<ServeStatus, String> {
     signed_in(&app)?;
     let configured = configured_engine_path(&app);
     if let Ok(dir) = app.path().app_data_dir() {
         manager.keep_log_in(dir);
     }
+    // Switching models stops the owned daemon: a generation it is serving
+    // ends now as cancelled, never as a dropped connection.
+    cancel_on_owned(&manager, &inference);
     Ok(manager.start(config, configured).await)
 }
 
 #[tauri::command]
-async fn serve_stop(port: u16, manager: State<'_, ServeManager>) -> Result<ServeStatus, String> {
+async fn serve_stop(
+    port: u16,
+    manager: State<'_, ServeManager>,
+    inference: State<'_, InferenceManager>,
+) -> Result<ServeStatus, String> {
+    cancel_on_owned(&manager, &inference);
     Ok(manager.stop(port).await)
+}
+
+/// Ends the generation in flight when the daemon about to stop is Studio's
+/// own; an external daemon is never stopped, so its work is left alone.
+fn cancel_on_owned(manager: &ServeManager, inference: &InferenceManager) {
+    if manager.active_owned_model().is_some() {
+        inference.cancel();
+    }
 }
 
 #[tauri::command]
@@ -309,6 +326,12 @@ async fn catalog_cancel_import(
     manager: State<'_, Arc<ImportManager>>,
 ) -> Result<bool, String> {
     engine::catalog::cancel_import(Arc::clone(manager.inner()), slug).await
+}
+
+/// Whether a newer Studio is published (GitHub's latest release), never blocking.
+#[tauri::command]
+async fn check_studio_update() -> engine::catalog::StudioReleaseCheck {
+    engine::catalog::check_studio_release().await
 }
 
 #[tauri::command]
@@ -721,9 +744,11 @@ async fn daemon_status(
 /// only. Rejections are structured failures, never swallowed.
 #[tauri::command]
 async fn start_owned_daemon(
+    app: AppHandle,
     manager: tauri::State<'_, DaemonManager>,
     model_id: String,
 ) -> Result<DaemonStatus, MutationFailure> {
+    signed_in(&app).map_err(|message| MutationFailure::SignedOut { message })?;
     manager.start(model_id).await
 }
 
@@ -733,7 +758,11 @@ async fn start_owned_daemon(
 #[tauri::command]
 async fn stop_owned_daemon(
     manager: tauri::State<'_, DaemonManager>,
+    inference: tauri::State<'_, InferenceManager>,
 ) -> Result<DaemonStatus, MutationFailure> {
+    if manager.owns_stoppable_child() {
+        inference.cancel();
+    }
     manager.stop().await
 }
 
@@ -785,6 +814,7 @@ pub fn run() {
             catalog_import_model,
             catalog_cancel_import,
             engine_check_release,
+            check_studio_update,
             engine_upgrade,
             inference_chat_stream,
             inference_cancel,
@@ -944,5 +974,44 @@ mod tests {
                 .map(|o| (o.message.as_str(), o.finished_at)),
             Some(("updated", 1_700_000_200))
         );
+    }
+
+    /// The body of one command in this file, CRLF checkouts read the same.
+    fn command_body(name: &str) -> String {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let start = source
+            .find(&format!("async fn {name}("))
+            .unwrap_or_else(|| panic!("{name} is a command"));
+        let end = source[start..].find("\n}\n").expect("body end") + start;
+        source[start..end].to_owned()
+    }
+
+    #[test]
+    fn stopping_or_switching_an_owned_daemon_cancels_its_generation() {
+        for name in ["serve_stop", "serve_start"] {
+            let body = command_body(name);
+            let cancel = body.find("cancel_on_owned(").expect(name);
+            let stop = body
+                .find("manager.stop(")
+                .or_else(|| body.find("manager.start("))
+                .expect(name);
+            assert!(cancel < stop, "{name} cancels before the daemon goes");
+        }
+        let helper = command_body("stop_owned_daemon");
+        let cancel = helper
+            .find("inference.cancel()")
+            .expect("stop_owned_daemon");
+        assert!(cancel < helper.find("manager.stop()").expect("stop"));
+        assert!(helper.contains("manager.owns_stoppable_child()"));
+    }
+
+    #[test]
+    fn every_command_that_runs_a_model_needs_a_session() {
+        for name in ["serve_start", "start_owned_daemon", "inference_chat_stream"] {
+            assert!(
+                command_body(name).contains("signed_in(&app)"),
+                "{name} checks the session"
+            );
+        }
     }
 }
