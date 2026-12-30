@@ -72,6 +72,10 @@ pub struct NibuxRunRequest {
     /// Let a slow plan run (`--accept-slow`) for this task, after the person agreed to it.
     #[serde(default)]
     pub accept_slow: bool,
+    /// The nibux journal this task continues (`--resume <path>`): the chat turns of the Code
+    /// tab go on in one nibux session, on its journal. None starts a new session.
+    #[serde(default)]
+    pub resume: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,6 +227,20 @@ impl NibuxManager {
         }
         if req.accept_slow || accept_slow_default {
             args.push("--accept-slow".to_owned());
+        }
+        if let Some(journal) = req
+            .resume
+            .as_deref()
+            .map(str::trim)
+            .filter(|j| !j.is_empty())
+        {
+            if journal.starts_with('-') {
+                return Err(format!(
+                    "Session journal {journal:?} starts with '-': give its path as ./{journal}."
+                ));
+            }
+            args.push("--resume".to_owned());
+            args.push(journal.to_owned());
         }
         args.push("--".to_owned());
         args.push(req.prompt.clone());
@@ -448,6 +466,7 @@ mod tests {
             sandbox: Some("project".into()),
             approve: Some("default".into()),
             accept_slow: false,
+            resume: None,
         };
         let args =
             NibuxManager::build_args(&req, &EngineAccess::default(), false).expect("valid args");
@@ -480,6 +499,7 @@ mod tests {
             sandbox: Some("read-only".into()),
             approve: Some("free".into()),
             accept_slow: false,
+            resume: None,
         };
         let args = NibuxManager::build_args(&req, &EngineAccess::default(), false)
             .expect("valid args with dash prompt");
@@ -504,6 +524,7 @@ mod tests {
                     sandbox: Some(sandbox.into()),
                     approve: Some(approve.into()),
                     accept_slow: false,
+                    resume: None,
                 };
                 assert!(
                     NibuxManager::build_args(&req, &EngineAccess::default(), false).is_ok(),
@@ -529,6 +550,7 @@ mod tests {
                 sandbox: Some(bad_sandbox.into()),
                 approve: None,
                 accept_slow: false,
+                resume: None,
             };
             assert!(
                 NibuxManager::build_args(&req, &EngineAccess::default(), false).is_err(),
@@ -554,6 +576,7 @@ mod tests {
                 sandbox: None,
                 approve: Some(bad_approve.into()),
                 accept_slow: false,
+                resume: None,
             };
             assert!(
                 NibuxManager::build_args(&req, &EngineAccess::default(), false).is_err(),
@@ -616,6 +639,7 @@ mod tests {
             sandbox: None,
             approve: None,
             accept_slow,
+            resume: None,
         }
     }
 
@@ -665,6 +689,47 @@ mod tests {
         assert!(consent_event("t1", Some(0), Some("slow".into())).is_none());
         assert!(consent_event("t1", Some(1), None).is_none());
         assert!(consent_event("t1", None, None).is_none());
+    }
+
+    #[test]
+    fn resume_names_the_journal_before_the_separator() {
+        let access = EngineAccess::default();
+        let fresh = NibuxManager::build_args(&slow_request(false), &access, false).unwrap();
+        assert!(!fresh.iter().any(|a| a == "--resume"));
+        for blank in ["", "   "] {
+            let mut req = slow_request(false);
+            req.resume = Some(blank.into());
+            let args = NibuxManager::build_args(&req, &access, false).unwrap();
+            assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
+        }
+        let mut req = slow_request(false);
+        req.resume = Some("  /p/.nibux/sessions/s1.jsonl ".into());
+        let args = NibuxManager::build_args(&req, &access, false).unwrap();
+        let at = args.iter().position(|a| a == "--resume").expect("--resume");
+        assert_eq!(args[at + 1], "/p/.nibux/sessions/s1.jsonl");
+        let sep = args.iter().position(|a| a == "--").unwrap();
+        assert!(at < sep, "--resume must come before --: {args:?}");
+        assert_eq!(args.last().unwrap(), "Inspect repo");
+        req.resume = Some("-s1.jsonl".into());
+        let err = NibuxManager::build_args(&req, &access, false).unwrap_err();
+        assert!(err.contains("./-s1.jsonl"), "{err}");
+    }
+
+    #[test]
+    fn resume_comes_from_the_front_end_in_camel_case_and_may_be_absent() {
+        let with: NibuxRunRequest = serde_json::from_value(serde_json::json!({
+            "taskId": "t", "prompt": "p", "baseUrl": "u", "model": "m",
+            "workingDir": null, "sandbox": null, "approve": null,
+            "resume": "s1.jsonl"
+        }))
+        .unwrap();
+        assert_eq!(with.resume.as_deref(), Some("s1.jsonl"));
+        let without: NibuxRunRequest = serde_json::from_value(serde_json::json!({
+            "taskId": "t", "prompt": "p", "baseUrl": "u", "model": "m",
+            "workingDir": null, "sandbox": null, "approve": null
+        }))
+        .unwrap();
+        assert!(without.resume.is_none());
     }
 
     #[test]
