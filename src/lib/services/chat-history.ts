@@ -17,10 +17,15 @@ export interface ChatPayload {
   origins: number[];
 }
 
-/** The messages to send for `history`: the instructions, then the last compaction's head, then what follows it. */
+/**
+ * The messages to send for `history`: the instructions, then the last compaction's head, then what follows it.
+ * When `allowedAttachments` is provided, attachment blocks whose kind is not accepted by the active model
+ * are stripped so switching to a text-only model never breaks the conversation with HTTP 400.
+ */
 export function chatPayload(
   instructions: string | undefined,
   history: StoredMessage[],
+  allowedAttachments?: readonly Attachment["kind"][],
 ): ChatPayload {
   const messages: ChatPayload["messages"] = [];
   const origins: number[] = [];
@@ -40,7 +45,15 @@ export function chatPayload(
   }
   for (let i = mark + 1; i < history.length; i++) {
     const { role, content, attachments } = history[i];
-    messages.push({ role, content, ...(attachments?.length ? { attachments } : {}) });
+    const filteredAttachments =
+      allowedAttachments === undefined
+        ? attachments
+        : attachments?.filter((att) => allowedAttachments.includes(att.kind));
+    messages.push({
+      role,
+      content,
+      ...(filteredAttachments?.length ? { attachments: filteredAttachments } : {}),
+    });
     origins.push(i);
   }
   return { messages, origins };

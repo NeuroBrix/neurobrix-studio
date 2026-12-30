@@ -40,6 +40,30 @@ describe("the history Studio sends, and the engine's compaction adopted", () => 
     ]);
   });
 
+  test("strips unsupported attachment blocks when switching to a text-only or single-modality model", () => {
+    const img = { kind: "image" as const, name: "a.png", dataUrl: "data:image/png;base64,AA" };
+    const wav = { kind: "audio" as const, name: "b.wav", dataUrl: "data:audio/wav;base64,BB" };
+    const history = [
+      { ...msg("a", "user", "Describe this"), attachments: [img, wav] },
+      msg("b", "assistant", "It is a cat."),
+      msg("c", "user", "Follow up"),
+    ];
+
+    // Text-only LLM accepts no attachments: never send image/audio blocks that trigger HTTP 400
+    expect(chatPayload(undefined, history, []).messages).toEqual([
+      { role: "user", content: "Describe this" },
+      { role: "assistant", content: "It is a cat." },
+      { role: "user", content: "Follow up" },
+    ]);
+
+    // Vision-only VLM keeps image but strips audio
+    expect(chatPayload(undefined, history, ["image"]).messages).toEqual([
+      { role: "user", content: "Describe this", attachments: [img] },
+      { role: "assistant", content: "It is a cat." },
+      { role: "user", content: "Follow up" },
+    ]);
+  });
+
   test("without a compaction every message is sent, after the instructions", () => {
     const history = five().slice(0, 3);
     expect(chatPayload("Be brief.", history).messages).toEqual([

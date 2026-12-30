@@ -159,9 +159,7 @@ describe("HubDownloadModal", () => {
     expect(tierClass).not.toContain("bg-sky-");
     expect(tierClass).not.toContain("bg-amber-");
     expect(screen.container.textContent?.toLowerCase()).not.toContain("will not run");
-    await expect
-      .element(screen.getByRole("button", { name: "Accept licence & download" }))
-      .toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Download" })).toBeEnabled();
 
     studio.downloadPlan = makePlan("partial_offload", {
       strategy: "expert_store",
@@ -170,9 +168,7 @@ describe("HubDownloadModal", () => {
     await expect
       .poll(() => screen.getByTestId("plan-strategy-tier").element().textContent ?? "")
       .toContain("Part offloaded");
-    await expect
-      .element(screen.getByRole("button", { name: "Accept licence & download" }))
-      .toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Download" })).toBeEnabled();
 
     studio.downloadPlan = makePlan("slow_consent", {
       strategy: "layer_streaming",
@@ -187,9 +183,7 @@ describe("HubDownloadModal", () => {
     await expect.element(screen.getByTestId("plan-slow-consent-note")).toBeVisible();
     expect(screen.container.textContent).toContain("~1h 30m");
     expect(screen.container.textContent?.toLowerCase()).not.toContain("will not run");
-    await expect
-      .element(screen.getByRole("button", { name: "Accept licence & download" }))
-      .toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Download" })).toBeEnabled();
 
     studio.downloadPlan = makePlan("slow_consent", {
       strategy: "layer_streaming",
@@ -215,9 +209,7 @@ describe("HubDownloadModal", () => {
       .toContain("No GPU (CPU)");
     await expect.element(screen.getByTestId("plan-slow-consent-note")).toBeVisible();
     await expect.poll(() => screen.container.textContent ?? "").toContain("no estimate");
-    await expect
-      .element(screen.getByRole("button", { name: "Accept licence & download" }))
-      .toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Download" })).toBeEnabled();
   });
 
   test("keeps Download enabled and shows non-fatal notice when plan preview is unavailable", async () => {
@@ -231,9 +223,7 @@ describe("HubDownloadModal", () => {
       .poll(() => screen.getByTestId("plan-unavailable-note").element().textContent ?? "")
       .toContain("Pre-download plan inputs are not available for this model.");
     expect(screen.container.textContent?.toLowerCase()).not.toContain("will not run");
-    await expect
-      .element(screen.getByRole("button", { name: "Accept licence & download" }))
-      .toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Download" })).toBeEnabled();
   });
 
   test("surfaces daemonNote beside CLI plan and localizes structured unavailable reasons across locales", async () => {
@@ -403,5 +393,29 @@ describe("HubDownloadModal", () => {
     await expect
       .poll(() => screen.getByTestId("plan-card-memory").element().textContent ?? "")
       .toContain("سعة غير معروفة");
+  });
+
+  test("allows 1-click download without any license acceptance checkbox and displays license info only", async () => {
+    const gatedModel: CatalogModel = {
+      ...MODEL,
+      slug: "google/gemma-4-31b-it",
+      name: "Gemma 4 31B",
+      license: "Gemma Terms of Use",
+    };
+    studio.openDownloadModal(gatedModel);
+    await vi.waitFor(() => expect(studio.downloadPlanLoading).toBe(false));
+    const confirmSpy = vi.spyOn(studio, "confirmHubDownload").mockResolvedValue();
+
+    const screen = await render(HubDownloadModal);
+    await expect.element(screen.getByText("Gemma Terms of Use")).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="form-gated-license-box"]')).toBeNull();
+    expect(
+      screen.container.querySelector('[data-testid="form-gated-license-checkbox"]'),
+    ).toBeNull();
+
+    const downloadBtn = screen.getByRole("button", { name: "Download" });
+    await expect.element(downloadBtn).toBeEnabled();
+    await userEvent.click(downloadBtn);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
   });
 });

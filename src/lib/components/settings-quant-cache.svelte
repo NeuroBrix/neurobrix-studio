@@ -20,6 +20,7 @@
     dropOriginalWeights: boolean;
     quantSupported: boolean;
     dropFlagSupported: boolean;
+    modelUnsupportedReason?: string | null;
     supportedModes?: readonly string[];
     onSelectWeightQuant: (mode: WeightQuantMode) => void;
     onToggleDropOriginalWeights: (value: boolean) => void;
@@ -30,6 +31,7 @@
     dropOriginalWeights,
     quantSupported,
     dropFlagSupported,
+    modelUnsupportedReason = null,
     supportedModes = WEIGHT_QUANT_MODES,
     onSelectWeightQuant,
     onToggleDropOriginalWeights,
@@ -140,7 +142,7 @@
   });
 
   function isModeSupported(mode: WeightQuantMode): boolean {
-    if (!quantSupported) return false;
+    if (!quantSupported || modelUnsupportedReason) return false;
     if (mode === "none") return true;
     return supportedModes.includes(mode);
   }
@@ -276,7 +278,11 @@
     {/each}
   </fieldset>
 
-  {#if !quantSupported}
+  {#if modelUnsupportedReason}
+    <span class="block text-[11px] text-muted-foreground" data-testid="weight-quant-model-reason">
+      {modelUnsupportedReason}
+    </span>
+  {:else if !quantSupported}
     <span class="block text-[11px] text-muted-foreground">
       {i18n.t.settings.flagUnsupportedByEngine}
     </span>
@@ -411,7 +417,7 @@
       type="checkbox"
       data-testid="setting-drop-original-weights"
       checked={dropOriginalWeights}
-      disabled={!quantSupported || !dropFlagSupported || weightQuant === "none"}
+      disabled={!quantSupported || !dropFlagSupported || Boolean(modelUnsupportedReason) || weightQuant === "none"}
       onchange={(e) => {
         onToggleDropOriginalWeights((e.currentTarget as HTMLInputElement).checked);
       }}

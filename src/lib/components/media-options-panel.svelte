@@ -2,6 +2,7 @@
   import { X } from "@lucide/svelte";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import {
+    formatLanguageOption,
     isFileKind,
     type MediaOption,
     mediaLabel,
@@ -29,7 +30,12 @@
   const main = $derived(options.filter((option) => option.main));
   const advanced = $derived(options.filter((option) => !option.main));
 
-  const field = "w-full rounded-md border bg-background px-2 py-1.5 text-xs";
+  const field =
+    "w-full rounded-md border bg-background px-2 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50";
+
+  function choiceLabel(option: MediaOption, value: string): string {
+    return option.key === "language" ? formatLanguageOption(value, i18n.locale) : value;
+  }
 
   function textOf(key: string): string {
     const value = draft[key];
@@ -62,7 +68,14 @@
 
 {#snippet control(option: MediaOption)}
   {@const id = `media-option-${option.key}`}
-  <div class="min-w-0 space-y-1">
+  {@const unsupported = option.supported === false}
+  {@const reason = unsupported ? (option.reason ?? undefined) : undefined}
+  <div
+    class="min-w-0 space-y-1"
+    class:opacity-60={unsupported}
+    title={reason}
+    data-testid={`media-option-wrap-${option.key}`}
+  >
     <label for={id} class="block text-xs font-medium text-muted-foreground">
       {option.main ? mediaLabel(i18n.t.media.labels, option.key) : option.key}
     </label>
@@ -72,6 +85,7 @@
         type="file"
         accept={`${option.kind}/*`}
         multiple={option.many}
+        disabled={unsupported}
         class={field}
         onchange={(event) => void pick(option, event.currentTarget)}
       >
@@ -90,10 +104,11 @@
           </button>
         </span>
       {/each}
-    {:else if option.kind === "boolean" || option.kind === "choice"}
+    {:else if option.kind === "boolean" || option.kind === "choice" || (option.key === "language" && (option.choices?.length ?? 0) > 0)}
       <select
         {id}
         class={field}
+        disabled={unsupported}
         value={textOf(option.key)}
         onchange={(event) => onchange(option.key, event.currentTarget.value)}
       >
@@ -103,7 +118,7 @@
           <option value="false">{i18n.t.media.no}</option>
         {:else}
           {#each option.choices ?? [] as value (value)}
-            <option {value}>{value}</option>
+            <option {value}>{choiceLabel(option, value)}</option>
           {/each}
         {/if}
       </select>
@@ -112,6 +127,7 @@
         {id}
         rows={1}
         class={field}
+        disabled={unsupported}
         placeholder={option.placeholder}
         value={textOf(option.key)}
         oninput={(event) => onchange(option.key, event.currentTarget.value)}
@@ -126,6 +142,7 @@
       <input
         {id}
         type="text"
+        disabled={unsupported}
         inputmode={option.kind === "integer" || option.kind === "number" ? "decimal" : undefined}
         list={option.choices?.length ? `${id}-choices` : undefined}
         class={field}
@@ -136,10 +153,18 @@
       {#if option.choices?.length}
         <datalist id={`${id}-choices`}>
           {#each option.choices as value (value)}
-            <option {value}></option>
+            <option {value}>{choiceLabel(option, value)}</option>
           {/each}
         </datalist>
       {/if}
+    {/if}
+    {#if unsupported && option.reason}
+      <p
+        class="text-[11px] text-muted-foreground"
+        data-testid={`media-option-reason-${option.key}`}
+      >
+        {option.reason}
+      </p>
     {/if}
   </div>
 {/snippet}

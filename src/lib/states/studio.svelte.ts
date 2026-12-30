@@ -11,6 +11,7 @@ import { type EngineAvailability, getEngineAvailability } from "#lib/services/en
 import {
   buildMediaRequest,
   buildSpokenReply,
+  chatInputs,
   goesWithoutText,
   MediaInputError,
   mediaLabel,
@@ -30,10 +31,13 @@ import {
   cancelHubSignIn,
   cancelInference,
   checkEngineRelease,
+  checkStudioUpdate,
   type DaemonChannelIssue,
   DEFAULT_SETTINGS,
   deleteHistoryItem,
   fetchCatalog,
+  formatNibuxLine,
+  formatUserError,
   generateMedia,
   getAuthStatus,
   getNibuxStatus,
@@ -62,6 +66,7 @@ import {
   type SlowPlanConsentPayload,
   SlowPlanConsentRequiredError,
   type StoredMessage,
+  type StudioReleaseCheck,
   type StudioSettings,
   saveHistoryItem,
   saveProject,
@@ -106,6 +111,30 @@ const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["EMBEDDING"]);
 const LOADING_POLL_MS = 2000;
 const MAX_DOWNLOAD_LOGS = 80;
 const MAX_NIBUX_LOGS = 500;
+const ACTIVE_PROJECT_STORAGE_KEY = "neurobrix.studio.activeProjectId.v1";
+
+function readSavedProjectId(): string | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const val = localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+    return val?.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedProjectId(projectId: string | null): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (projectId) {
+      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, projectId);
+    } else {
+      localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
+}
 
 export function isWorkspaceSupportedCategory(category: string): boolean {
   return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
@@ -224,7 +253,10 @@ export class StudioState {
 
   // Release & Updater
   releaseCheck = $state.raw<ReleaseCheck | null>(null);
+  studioReleaseCheck = $state.raw<StudioReleaseCheck | null>(null);
+  studioUpdateDismissed = $state(false);
   upgrading = $state(false);
+  installingPyTorch = $state(false);
   engineMaintenance = $state.raw<EngineMaintenanceNotice | null>(null);
   private upgradePromise: Promise<void> | null = null;
   private maintenanceDeferred = false;
@@ -299,6 +331,52 @@ export class StudioState {
     ]);
     // In the background: the window stays usable while the engine installs.
     void this.maintainEngine();
+    if (this.settings.autoCheckUpdates) {
+      void this.checkStudioUpdates();
+    }
+  }
+
+  async checkStudioUpdates(): Promise<void> {
+    const result = await checkStudioUpdate();
+    if (result) {
+      this.studioReleaseCheck = result;
+    }
+  }
+
+  dismissStudioUpdate(): void {
+    this.studioUpdateDismissed = true;
+  }
+
+  async installPyTorchBranch(): Promise<void> {
+    if (this.installingPyTorch) return;
+    this.installingPyTorch = true;
+    this.inferenceError = null;
+    try {
+      await this.runEngineUpgrade();
+      if (isNativeRuntime()) {
+        const refreshed = await getEngineAvailability();
+        this.engineAvailability = refreshed;
+        if (!checkTorchPreflight(this.settings.backend, refreshed)) {
+          this.torchPreflightIssue = null;
+        }
+      }
+    } catch (err: unknown) {
+      this.inferenceError = formatUserError(err);
+    } finally {
+      this.installingPyTorch = false;
+    }
+  }
+
+  async restartLoadedModel(): Promise<void> {
+    if (this.serveStatus.state !== "running_owned") return;
+    const loadedSlug = this.serveStatus.model;
+    const target =
+      this.catalog.families.flatMap((g) => g.models).find((m) => m.slug === loadedSlug) ??
+      this.selectedModel;
+    await this.stopModel();
+    if (target?.installed) {
+      await this.startModel(target);
+    }
   }
 
   async refreshAuthStatus(): Promise<void> {
@@ -415,6 +493,12 @@ export class StudioState {
 
   async refreshProjects(): Promise<void> {
     this.projects = await listProjects();
+    if (!this.activeProjectId) {
+      const saved = readSavedProjectId();
+      if (saved && this.projects.some((p) => p.id === saved)) {
+        await this.selectProject(saved);
+      }
+    }
   }
 
   async refreshNibuxStatus(): Promise<void> {
@@ -1161,11 +1245,15 @@ export class StudioState {
 
       const route = mediaRoute(this.activeCapabilities, capturedModel.category, mediaDraft);
       if (!route && !trimmed && attachments.length === 0) return true;
+      const allowedChatInputs = route ? [] : chatInputs(this.activeCapabilities, mediaDraft);
+      const validChatAttachments = route
+        ? []
+        : attachments.filter((att) => allowedChatInputs.includes(att.kind));
       const request = route
         ? buildMediaRequest(this.activeCapabilities, route, trimmed, mediaDraft)
         : null;
       const spoken = route ? {} : buildSpokenReply(this.activeCapabilities, mediaDraft);
-      const files = route ? sentFiles(this.activeCapabilities, mediaDraft) : attachments;
+      const files = route ? sentFiles(this.activeCapabilities, mediaDraft) : validChatAttachments;
       const userMsg: StoredMessage = {
         id: makeId("msg"),
         role: "user",
@@ -1196,13 +1284,32 @@ export class StudioState {
         show([...thread, assistantMsg]);
 
         const historySlice = capturedModel.conversational ? thread.slice(0, -1) : [userMsg];
-        const sent = chatPayload(capturedInstructions || undefined, historySlice);
+        const sent = chatPayload(
+          capturedInstructions || undefined,
+          historySlice,
+          allowedChatInputs,
+        );
 
         const explicitMaxTokens =
           typeof this.settings.maxTokens === "number" &&
           Number.isFinite(this.settings.maxTokens) &&
           this.settings.maxTokens >= 1
             ? Math.floor(this.settings.maxTokens)
+            : undefined;
+
+        // Only send temperature / topP when the user changed them from Studio's defaults,
+        // so the container's own defaults (e.g. top_p = 0.8) are never silently overwritten.
+        const customTemperature =
+          typeof this.settings.temperature === "number" &&
+          Number.isFinite(this.settings.temperature) &&
+          this.settings.temperature !== DEFAULT_SETTINGS.temperature
+            ? this.settings.temperature
+            : undefined;
+        const customTopP =
+          typeof this.settings.topP === "number" &&
+          Number.isFinite(this.settings.topP) &&
+          this.settings.topP !== DEFAULT_SETTINGS.topP
+            ? this.settings.topP
             : undefined;
 
         const thinkingSupported = Boolean(this.activeCapabilities?.controls?.thinking?.supported);
@@ -1213,9 +1320,9 @@ export class StudioState {
             baseUrl: this.activeBaseUrl,
             model: capturedModel.slug,
             messages: sent.messages,
-            temperature: this.settings.temperature,
+            ...(customTemperature !== undefined ? { temperature: customTemperature } : {}),
             ...(explicitMaxTokens !== undefined ? { maxTokens: explicitMaxTokens } : {}),
-            topP: this.settings.topP,
+            ...(customTopP !== undefined ? { topP: customTopP } : {}),
             topK: this.settings.topK,
             repetitionPenalty: this.settings.repetitionPenalty,
             seed: this.settings.seed,
@@ -1253,10 +1360,10 @@ export class StudioState {
               try {
                 show(adoptCompaction(thread, sent, compaction));
               } catch (err: unknown) {
-                this.inferenceError = err instanceof Error ? err.message : String(err);
+                this.inferenceError = formatUserError(err);
               }
             } else if (ev.event === "error") {
-              this.inferenceError = ev.message;
+              this.inferenceError = formatUserError(ev.message);
             }
           },
         );
@@ -1292,7 +1399,7 @@ export class StudioState {
         this.inferenceError = said.replace("{option}", mediaLabel(i18n.t.media.labels, err.key));
         return false;
       } else {
-        this.inferenceError = err instanceof Error ? err.message : String(err);
+        this.inferenceError = formatUserError(err);
       }
     } finally {
       this.generating = false;
@@ -1313,6 +1420,7 @@ export class StudioState {
   async selectProject(projectId: string | null): Promise<void> {
     const seq = ++this.projectMemorySeq;
     this.activeProjectId = projectId;
+    writeSavedProjectId(projectId);
     this.activeProjectMemory = null;
     if (!projectId) {
       return;
@@ -1488,7 +1596,7 @@ export class StudioState {
     this.nibuxStreamLastId[stream] = id;
   }
 
-  async launchNibux(prompt: string, grant: CodeAccessGrant): Promise<void> {
+  async launchNibux(prompt: string, grant: CodeAccessGrant, acceptSlow = false): Promise<void> {
     const capturedModel = this.selectedModel;
     if (!capturedModel) return;
     this.inferenceError = null;
@@ -1504,6 +1612,7 @@ export class StudioState {
       this.nibuxStreamLastId = {};
       // Kept apart from the shown lines, which are bounded: a refusal is never lost with them.
       const refused: string[] = [];
+      let consentRequested = false;
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -1520,44 +1629,69 @@ export class StudioState {
           model: capturedModel.slug,
           workingDir: grant.workingDir,
           ...CODE_ACCESS_SETTINGS[grant.access],
+          ...(acceptSlow ? { acceptSlow: true } : {}),
         },
         (ev) => {
           if (ev.event === "stdout") {
             const tool = refusedTool(ev.line);
             if (tool !== null && !refused.includes(tool)) refused.push(tool);
-            this.applyNibuxOutput("stdout", ev.line, ev.replace === true);
+            this.applyNibuxOutput("stdout", formatNibuxLine(ev.line), ev.replace === true);
           } else if (ev.event === "stderr") {
-            this.applyNibuxOutput("stderr", ev.line, ev.replace === true);
+            this.applyNibuxOutput("stderr", formatNibuxLine(ev.line), ev.replace === true);
+          } else if (ev.event === "needs_consent") {
+            consentRequested = true;
+            this.nibuxStreamLastId = {};
+            this.nibuxRunning = false;
+            const reason = ev.reason.trim() || i18n.t.slowPlanModal.warning;
+            this.pendingSlowPlanConsent = {
+              payload: {
+                error: "slow_plan_consent_required",
+                model: capturedModel.slug,
+                strategy: "slow_plan",
+                strategy_label: reason,
+                estimate_s: null,
+                estimate_display: null,
+                estimate_rate: null,
+                message: reason,
+              },
+              prompt,
+              retry: async () => {
+                this.selectedModel = capturedModel;
+                await this.launchNibux(prompt, grant, true);
+              },
+            };
           } else if (ev.event === "exited") {
             this.nibuxStreamLastId = {};
-            const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
-            const notDone =
-              refused.length > 0
-                ? `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`
-                : ev.exit_code === 0
-                  ? null
-                  : i18n.t.workspace.codeNotDone;
-            this.nibuxLogs = [
-              ...this.nibuxLogs,
-              {
-                id: makeId("log"),
-                stream: notDone === null ? "system" : "stderr",
-                text: notDone === null ? exited : `${exited} ${notDone}`,
-              },
-            ];
+            if (!consentRequested) {
+              const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
+              const notDone =
+                refused.length > 0
+                  ? `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`
+                  : ev.exit_code === 0
+                    ? null
+                    : i18n.t.workspace.codeNotDone;
+              this.nibuxLogs = [
+                ...this.nibuxLogs,
+                {
+                  id: makeId("log"),
+                  stream: notDone === null ? "system" : "stderr",
+                  text: notDone === null ? exited : `${exited} ${notDone}`,
+                },
+              ];
+            }
             this.nibuxRunning = false;
           } else if (ev.event === "error") {
             this.nibuxStreamLastId = {};
             this.nibuxLogs = [
               ...this.nibuxLogs,
-              { id: makeId("log"), stream: "stderr", text: ev.message },
+              { id: makeId("log"), stream: "stderr", text: formatUserError(ev.message) },
             ];
             this.nibuxRunning = false;
           }
         },
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUserError(err);
       this.inferenceError = msg;
       this.nibuxLogs = [
         ...this.nibuxLogs,

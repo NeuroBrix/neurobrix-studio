@@ -192,57 +192,6 @@ export type ServeStatus =
     }
   | { state: "failed"; reason: string; diagnostics?: string };
 
-const FORM_GATED_LICENSE_PATTERNS = [
-  "gemma",
-  "medgemma",
-  "llama",
-  "flux-1-dev",
-  "flux.1-dev",
-  "flux-dev",
-  "health-ai",
-  "hai-def",
-  "stability ai",
-  "stability-ai",
-  "stabilityai",
-];
-
-const LICENSE_ACCEPTANCE_STORAGE_KEY = "neurobrix.studio.formGatedLicenses.v1";
-
-/** Return true when a model license requires explicit tier-2 form-gated confirmation. */
-export function isFormGatedLicense(license: string | null | undefined): boolean {
-  const norm = (license ?? "").trim().toLowerCase();
-  if (!norm) return false;
-  return FORM_GATED_LICENSE_PATTERNS.some((pat) => norm.includes(pat));
-}
-
-function licenseAcceptanceKey(slug: string, license: string): string {
-  return `${slug.trim().toLowerCase()}::${license.trim().toLowerCase()}`;
-}
-
-export function hasAcceptedFormGatedLicense(slug: string, license: string): boolean {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    const raw = localStorage.getItem(LICENSE_ACCEPTANCE_STORAGE_KEY);
-    if (!raw) return false;
-    const map = JSON.parse(raw) as Record<string, number>;
-    return typeof map[licenseAcceptanceKey(slug, license)] === "number";
-  } catch {
-    return false;
-  }
-}
-
-export function recordFormGatedLicenseAcceptance(slug: string, license: string): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    const raw = localStorage.getItem(LICENSE_ACCEPTANCE_STORAGE_KEY);
-    const map: Record<string, number> = raw ? (JSON.parse(raw) as Record<string, number>) : {};
-    map[licenseAcceptanceKey(slug, license)] = Date.now();
-    localStorage.setItem(LICENSE_ACCEPTANCE_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore storage quota errors in restricted webview environments.
-  }
-}
-
 export interface UpgradeOutcome {
   success: boolean;
   message: string;
@@ -399,8 +348,265 @@ export type NibuxStreamEvent =
   | { event: "started"; task_id: string }
   | { event: "stdout"; task_id: string; line: string; replace?: boolean }
   | { event: "stderr"; task_id: string; line: string; replace?: boolean }
+  | { event: "needs_consent"; task_id: string; reason: string }
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
+
+/** Format a JSON stream event line from `nibux` into a human-readable line. */
+export function formatNibuxLine(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return line;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return line;
+    const ev = typeof parsed.event === "string" ? parsed.event : null;
+    const outcome = typeof parsed.outcome === "string" ? parsed.outcome : null;
+    if (outcome === "needs_consent") {
+      const why = typeof parsed.why === "string" && parsed.why.trim() ? parsed.why.trim() : "";
+      return why ? `[consent required] ${why}` : "[consent required]";
+    }
+    if (ev === "call") {
+      const tool =
+        typeof parsed.tool === "string"
+          ? parsed.tool
+          : typeof parsed.name === "string"
+            ? parsed.name
+            : "tool";
+      const args = parsed.args ?? parsed.arguments ?? parsed.input;
+      const summary =
+        typeof args === "string"
+          ? args
+          : args && typeof args === "object"
+            ? Object.entries(args as Record<string, unknown>)
+                .slice(0, 3)
+                .map(([k, val]) => `${k}=${typeof val === "string" ? val : JSON.stringify(val)}`)
+                .join(", ")
+            : "";
+      return summary ? `> ${tool}(${summary})` : `> ${tool}()`;
+    }
+    if (ev === "result" || ev === "tool_result") {
+      const tool =
+        typeof parsed.tool === "string"
+          ? parsed.tool
+          : typeof parsed.name === "string"
+            ? parsed.name
+            : "result";
+      const ok = parsed.ok === false || parsed.error ? "error" : "ok";
+      const detail =
+        typeof parsed.error === "string"
+          ? parsed.error
+          : typeof parsed.output === "string"
+            ? parsed.output.slice(0, 160)
+            : typeof parsed.summary === "string"
+              ? parsed.summary
+              : "";
+      return detail ? `< ${tool} [${ok}]: ${detail}` : `< ${tool} [${ok}]`;
+    }
+    if (ev === "thought" || ev === "thinking" || ev === "reasoning") {
+      const text =
+        typeof parsed.text === "string"
+          ? parsed.text
+          : typeof parsed.content === "string"
+            ? parsed.content
+            : "";
+      return text ? `[thinking] ${text}` : line;
+    }
+    if (ev === "message" || ev === "assistant" || ev === "text" || ev === "final") {
+      const text =
+        typeof parsed.text === "string"
+          ? parsed.text
+          : typeof parsed.content === "string"
+            ? parsed.content
+            : "";
+      return text || line;
+    }
+    if (ev === "error") {
+      const msg =
+        typeof parsed.message === "string"
+          ? parsed.message
+          : typeof parsed.error === "string"
+            ? parsed.error
+            : "";
+      return msg ? `[error] ${msg}` : line;
+    }
+    if (ev === "refused") {
+      const tool = typeof parsed.tool === "string" ? parsed.tool : "";
+      const why = typeof parsed.reason === "string" ? parsed.reason : "";
+      return tool ? `[refused] ${tool}${why ? `: ${why}` : ""}` : line;
+    }
+    if (ev) {
+      const msg =
+        typeof parsed.message === "string"
+          ? parsed.message
+          : typeof parsed.detail === "string"
+            ? parsed.detail
+            : "";
+      return msg ? `[${ev}] ${msg}` : `[${ev}]`;
+    }
+  } catch {
+    // Not valid JSON, return as-is.
+  }
+  return line;
+}
+
+/** Extract a clean human-readable message from raw error strings that may embed JSON payloads. */
+export function formatUserError(raw: unknown): string {
+  const text = raw instanceof Error ? raw.message : String(raw ?? "");
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  const jsonStart = trimmed.indexOf("{");
+  const jsonEnd = trimmed.lastIndexOf("}");
+  if (jsonStart !== -1 && jsonEnd > jsonStart) {
+    const prefix = trimmed
+      .slice(0, jsonStart)
+      .replace(/[:\s]+$/, "")
+      .trim();
+    const candidate = trimmed.slice(jsonStart, jsonEnd + 1);
+    try {
+      const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      const nestedError =
+        parsed.error && typeof parsed.error === "object" && !Array.isArray(parsed.error)
+          ? (parsed.error as Record<string, unknown>)
+          : null;
+      const extracted =
+        (typeof nestedError?.message === "string" && nestedError.message.trim()) ||
+        (typeof parsed.detail === "string" && parsed.detail.trim()) ||
+        (typeof parsed.message === "string" && parsed.message.trim()) ||
+        (typeof parsed.error === "string" && parsed.error.trim()) ||
+        null;
+      if (extracted) {
+        return prefix ? `${prefix}: ${extracted}` : extracted;
+      }
+    } catch {
+      // Keep original text if JSON is incomplete or malformed.
+    }
+  }
+  return trimmed;
+}
+
+/** Filter out internal or auto-generated machine-hash hardware profiles from user-facing lists. */
+export function filterHardwareProfiles(profiles: readonly string[]): string[] {
+  return profiles.filter((p) => {
+    const trimmed = p.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith("_")) return false;
+    if (/^default-[0-9a-f]{6,}$/i.test(trimmed)) return false;
+    return true;
+  });
+}
+
+export interface ExtraServeTuning {
+  ropeFactor: number | null;
+  hicacheL2Mb: number | null;
+  hicacheL3Dir: string;
+  maxConcurrent: number | null;
+  noCompact: boolean;
+}
+
+const MANAGED_EXTRA_VALUE_FLAGS = new Set([
+  "--rope-factor",
+  "--hicache-l2-mb",
+  "--hicache-l3-dir",
+  "--max-concurrent",
+]);
+
+function splitFlagTokens(raw: string): string[] {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Parse dedicated serve tuning flags out of `extraServeFlags`. */
+export function parseExtraServeTuning(extraServeFlags: string): ExtraServeTuning {
+  const tokens = splitFlagTokens(extraServeFlags);
+  let ropeFactor: number | null = null;
+  let hicacheL2Mb: number | null = null;
+  let hicacheL3Dir = "";
+  let maxConcurrent: number | null = null;
+  let noCompact = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "--no-compact") {
+      noCompact = true;
+      continue;
+    }
+    let name = tok;
+    let value: string | undefined;
+    const eq = tok.indexOf("=");
+    if (eq > 0) {
+      name = tok.slice(0, eq);
+      value = tok.slice(eq + 1);
+    } else if (MANAGED_EXTRA_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+      value = tokens[i + 1];
+      i += 1;
+    }
+    if (value === undefined) continue;
+    if (name === "--rope-factor") {
+      const n = Number.parseFloat(value);
+      if (Number.isFinite(n) && n > 0) ropeFactor = n;
+    } else if (name === "--hicache-l2-mb") {
+      const n = Number.parseInt(value, 10);
+      if (Number.isFinite(n) && n >= 0) hicacheL2Mb = n;
+    } else if (name === "--hicache-l3-dir") {
+      hicacheL3Dir = value;
+    } else if (name === "--max-concurrent") {
+      const n = Number.parseInt(value, 10);
+      if (Number.isFinite(n) && n >= 1) maxConcurrent = n;
+    }
+  }
+
+  return { ropeFactor, hicacheL2Mb, hicacheL3Dir, maxConcurrent, noCompact };
+}
+
+/** Update dedicated serve tuning flags inside `extraServeFlags`, preserving other user tokens. */
+export function updateExtraServeTuning(
+  extraServeFlags: string,
+  patch: Partial<ExtraServeTuning>,
+): string {
+  const current = parseExtraServeTuning(extraServeFlags);
+  const next: ExtraServeTuning = { ...current, ...patch };
+  const tokens = splitFlagTokens(extraServeFlags);
+  const preserved: string[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "--no-compact") continue;
+    const eq = tok.indexOf("=");
+    if (eq > 0 && MANAGED_EXTRA_VALUE_FLAGS.has(tok.slice(0, eq))) continue;
+    if (MANAGED_EXTRA_VALUE_FLAGS.has(tok)) {
+      if (i + 1 < tokens.length && !tokens[i + 1].startsWith("--")) {
+        i += 1;
+      }
+      continue;
+    }
+    preserved.push(tok);
+  }
+
+  if (next.ropeFactor !== null && Number.isFinite(next.ropeFactor) && next.ropeFactor > 0) {
+    preserved.push(`--rope-factor=${next.ropeFactor}`);
+  }
+  if (next.hicacheL2Mb !== null && Number.isFinite(next.hicacheL2Mb) && next.hicacheL2Mb >= 0) {
+    preserved.push(`--hicache-l2-mb=${Math.floor(next.hicacheL2Mb)}`);
+  }
+  if (next.hicacheL3Dir.trim()) {
+    preserved.push(`--hicache-l3-dir=${next.hicacheL3Dir.trim()}`);
+  }
+  if (
+    next.maxConcurrent !== null &&
+    Number.isFinite(next.maxConcurrent) &&
+    next.maxConcurrent >= 1
+  ) {
+    preserved.push(`--max-concurrent=${Math.floor(next.maxConcurrent)}`);
+  }
+  if (next.noCompact) {
+    preserved.push("--no-compact");
+  }
+
+  return preserved.join(" ");
+}
 
 export const HUB_ORIGIN = "https://neurobrix.org";
 
@@ -661,6 +867,31 @@ const optionalFact = <T extends v.GenericSchema>(schema: T) => v.optional(v.null
 const names = v.optional(v.array(v.string()), []);
 const flag = v.optional(v.boolean(), false);
 
+export const requestOptionSpecSchema = v.object({
+  cli_flag: v.optional(v.string()),
+  cliFlag: v.optional(v.string()),
+  api_field: optionalFact(v.string()),
+  apiField: optionalFact(v.string()),
+  kind: v.optional(v.string(), "str"),
+  supported: v.boolean(),
+  conditional: v.optional(v.boolean(), false),
+  condition: optionalFact(v.string()),
+  reason: optionalFact(v.string()),
+  modes: names,
+  default: v.optional(v.unknown()),
+  choices: optionalFact(v.array(v.unknown())),
+});
+
+export type RequestOptionSpec = v.InferOutput<typeof requestOptionSpecSchema>;
+
+export const serveOptionGroupSchema = v.object({
+  supported: v.boolean(),
+  reason: optionalFact(v.string()),
+  flags: names,
+});
+
+export type ServeOptionGroup = v.InferOutput<typeof serveOptionGroupSchema>;
+
 /** What `/v1/capabilities` announces; a part an older engine does not announce reads as "not supported". */
 export const modelCapabilitiesSchema = v.object({
   family: v.string(),
@@ -732,9 +963,77 @@ export const modelCapabilitiesSchema = v.object({
     ),
   }),
   defaults: v.optional(v.record(v.string(), v.unknown()), {}),
+  request_options: v.optional(v.record(v.string(), requestOptionSpecSchema)),
+  requestOptions: v.optional(v.record(v.string(), requestOptionSpecSchema)),
+  serve_options: v.optional(v.record(v.string(), serveOptionGroupSchema)),
+  serveOptions: v.optional(v.record(v.string(), serveOptionGroupSchema)),
 });
 
 export type ModelCapabilities = v.InferOutput<typeof modelCapabilitiesSchema>;
+
+/** Read declarative `request_options` from capabilities (supports snake_case and camelCase). */
+export function getRequestOptions(
+  capabilities: ModelCapabilities | null | undefined,
+): Record<string, RequestOptionSpec> | null {
+  if (!capabilities) return null;
+  const map = capabilities.request_options ?? capabilities.requestOptions;
+  return map && Object.keys(map).length > 0 ? map : null;
+}
+
+/** Read declarative `serve_options` from capabilities (supports snake_case and camelCase). */
+export function getServeOptions(
+  capabilities: ModelCapabilities | null | undefined,
+): Record<string, ServeOptionGroup> | null {
+  if (!capabilities) return null;
+  const map = capabilities.serve_options ?? capabilities.serveOptions;
+  return map && Object.keys(map).length > 0 ? map : null;
+}
+
+/** Return whether a CLI serve flag is supported by the loaded model, with its explicit reason if not. */
+export function findServeFlagStatus(
+  capabilities: ModelCapabilities | null | undefined,
+  cliFlag: string,
+): { supported: boolean; reason: string | null } {
+  const groups = getServeOptions(capabilities);
+  if (!groups) return { supported: true, reason: null };
+  for (const group of Object.values(groups)) {
+    if (group.flags.includes(cliFlag)) {
+      return {
+        supported: group.supported,
+        reason: group.supported ? null : (group.reason ?? null),
+      };
+    }
+  }
+  return { supported: true, reason: null };
+}
+
+/** Return whether a request option (by key or api_field) is supported by the loaded model, with its reason. */
+export function findRequestOptionStatus(
+  capabilities: ModelCapabilities | null | undefined,
+  key: string,
+): { supported: boolean; reason: string | null; defaultValue: unknown } {
+  const opts = getRequestOptions(capabilities);
+  if (!opts) return { supported: true, reason: null, defaultValue: undefined };
+  const direct = opts[key];
+  if (direct) {
+    return {
+      supported: direct.supported,
+      reason: direct.supported ? null : (direct.reason ?? null),
+      defaultValue: direct.default,
+    };
+  }
+  for (const spec of Object.values(opts)) {
+    const field = spec.api_field ?? spec.apiField;
+    if (field === key) {
+      return {
+        supported: spec.supported,
+        reason: spec.supported ? null : (spec.reason ?? null),
+        defaultValue: spec.default,
+      };
+    }
+  }
+  return { supported: true, reason: null, defaultValue: undefined };
+}
 
 export const serveStatusSchema = v.variant("state", [
   v.object({ state: v.literal("stopped"), port: v.number() }),
@@ -839,6 +1138,27 @@ export async function checkEngineRelease(currentVersion: string | null): Promise
   }
   const raw = await invoke<unknown>("engine_check_release", { currentVersion });
   return parseReply(releaseCheckSchema, "engine release check", raw);
+}
+
+export const studioReleaseCheckSchema = v.object({
+  updateAvailable: v.boolean(),
+  currentVersion: v.string(),
+  latestVersion: v.nullable(v.string()),
+  downloadUrl: v.string(),
+  error: v.optional(v.nullable(v.string())),
+});
+
+export type StudioReleaseCheck = v.InferOutput<typeof studioReleaseCheckSchema>;
+
+/** Ask the native backend whether a newer NeuroBrix Studio release is available. Non-blocking; returns null if unavailable. */
+export async function checkStudioUpdate(): Promise<StudioReleaseCheck | null> {
+  if (!isTauri()) return null;
+  try {
+    const raw = await invoke<unknown>("check_studio_update");
+    return parseReply(studioReleaseCheckSchema, "studio release check", raw);
+  } catch {
+    return null;
+  }
 }
 
 /** A step of an engine install or update, told by the native side as it starts. */
@@ -1014,6 +1334,7 @@ export async function runNibuxTask(
     workingDir: string;
     sandbox: string;
     approve: string;
+    acceptSlow?: boolean;
   },
   onEvent: (ev: NibuxStreamEvent) => void,
 ): Promise<void> {

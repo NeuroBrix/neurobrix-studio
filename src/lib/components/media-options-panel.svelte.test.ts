@@ -16,14 +16,64 @@ function pick(input: HTMLInputElement, name: string, type: string): void {
 
 beforeEach(() => i18n.setLocale("en"));
 
-const speech = mediaOptions(
-  announced("tts", {
+const speech = mediaOptions({
+  ...announced("tts", {
     inputs: { referenceAudio: true },
     controls: {
       voices: { supported: true, items: [{ id: "anna" }, { id: "leo" }], cloning: true },
     },
   }),
-);
+  request_options: {
+    voice: {
+      cli_flag: "--voice",
+      api_field: "voice",
+      kind: "str",
+      supported: true,
+      conditional: false,
+      condition: null,
+      reason: null,
+      modes: ["audio"],
+      default: null,
+      choices: ["anna", "leo"],
+    },
+    reference_audio: {
+      cli_flag: "--reference-audio",
+      api_field: "reference_audio",
+      kind: "path",
+      supported: true,
+      conditional: false,
+      condition: null,
+      reason: null,
+      modes: ["audio"],
+      default: null,
+      choices: null,
+    },
+    top_p: {
+      cli_flag: "--top-p",
+      api_field: "top_p",
+      kind: "float",
+      supported: true,
+      conditional: false,
+      condition: null,
+      reason: null,
+      modes: ["audio"],
+      default: null,
+      choices: null,
+    },
+    no_voice: {
+      cli_flag: "--no-voice",
+      api_field: "no_voice",
+      kind: "bool",
+      supported: true,
+      conditional: false,
+      condition: null,
+      reason: null,
+      modes: ["audio"],
+      default: null,
+      choices: null,
+    },
+  },
+});
 
 test("a speech model shows its voices, and every other option on demand", async () => {
   const onchange = vi.fn();
@@ -115,4 +165,62 @@ test("a file still being read when the model changes is left to the model it was
   read();
   await vi.waitFor(() => expect(onchange).toHaveBeenCalledTimes(1));
   reading.mockRestore();
+});
+
+test("unsupported request_options render disabled with their explicit reason and language codes show full names", async () => {
+  const onchange = vi.fn();
+  const options = mediaOptions({
+    ...announced("tts", {
+      controls: { speech: { languages: ["a", "f", "j"] } },
+    }),
+    request_options: {
+      language: {
+        cli_flag: "--language",
+        api_field: "language",
+        kind: "str",
+        supported: true,
+        conditional: false,
+        condition: null,
+        reason: null,
+        modes: ["audio"],
+        default: "a",
+        choices: ["a", "f", "j"],
+      },
+      guidance_scale: {
+        cli_flag: "--guidance-scale",
+        api_field: "guidance_scale",
+        kind: "float",
+        supported: false,
+        conditional: false,
+        condition: null,
+        reason: "Family 'tts' does not declare --guidance-scale.",
+        modes: [],
+        default: null,
+        choices: null,
+      },
+    },
+  });
+
+  const screen = await render(MediaOptionsPanel, {
+    options,
+    owner: "org/tts",
+    draft: {},
+    onchange,
+    onerror: vi.fn(),
+  });
+
+  // Full language names are shown instead of 1-letter codes
+  const langSelect = screen.getByLabelText("Language");
+  await expect.element(langSelect).toBeVisible();
+  expect(langSelect.element().textContent).toContain("American English (a)");
+  expect(langSelect.element().textContent).toContain("French (f)");
+  expect(langSelect.element().textContent).toContain("Japanese (j)");
+
+  // Unsupported option is in advanced section, disabled, and displays its reason
+  await screen.getByText("All other options").click();
+  const guidanceInput = screen.getByLabelText("guidance_scale");
+  await expect.element(guidanceInput).toBeDisabled();
+  await expect
+    .element(screen.getByTestId("media-option-reason-guidance_scale"))
+    .toHaveTextContent("Family 'tts' does not declare --guidance-scale.");
 });

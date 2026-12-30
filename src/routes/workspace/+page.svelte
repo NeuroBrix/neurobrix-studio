@@ -3,6 +3,7 @@
     Download,
     FileText,
     FolderOpen,
+    Loader2,
     MessageSquare,
     Paperclip,
     Plus,
@@ -31,6 +32,8 @@
   import { studio } from "#lib/states/studio.svelte.js";
 
   let promptDraft = $state("");
+  let slowPlanDeclinedNotice = $state(false);
+  let chatScrollEl = $state<HTMLDivElement | null>(null);
   // seconds shown while a model loads (the engine reports no load progress of its own)
   let now = $state(Date.now());
   $effect(() => {
@@ -39,6 +42,14 @@
       now = Date.now();
     }, 1000);
     return () => clearInterval(timer);
+  });
+  $effect(() => {
+    const count = studio.messages.length;
+    const last = count > 0 ? studio.messages[count - 1] : null;
+    const _track = `${count}:${last?.content.length ?? 0}:${last?.reasoning?.length ?? 0}:${studio.generating}`;
+    if (chatScrollEl && _track) {
+      chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
+    }
   });
   const model = $derived(studio.modelState);
   const loadSeconds = $derived(
@@ -49,6 +60,7 @@
 
   function handleCancelSlowPlan(): void {
     const restored = studio.cancelSlowPlanConsent();
+    slowPlanDeclinedNotice = true;
     if (restored && !promptDraft.trim()) {
       promptDraft = restored;
     }
@@ -112,6 +124,7 @@
 
   async function send(): Promise<void> {
     if (!canSend || studio.generating || studio.nibuxRunning) return;
+    slowPlanDeclinedNotice = false;
     const text = promptDraft.trim();
     promptDraft = "";
     const left = await studio.sendPrompt(text);
@@ -219,11 +232,11 @@
               : i18n.t.workspace.running}
         {:else if model.state === "error"}
           {i18n.t.workspace.modelError}: {model.reason}
+        {:else if model.loaded}
+          {i18n.t.workspace.notLoaded}
+          · {i18n.t.workspace.modelLoadedOther} {model.loaded}
         {:else}
           {i18n.t.workspace.stopped}
-          {#if model.loaded}
-            · {i18n.t.workspace.modelLoadedOther} {model.loaded}
-          {/if}
         {/if}
       </span>
       {#if studio.serveStatus.state === "running_owned" && studio.serveStatus.runtimeQuant}
@@ -305,7 +318,7 @@
     <!-- Top-right Chat | Code switcher -->
     <div
       role="tablist"
-      aria-label="Workspace mode"
+      aria-label={i18n.t.workspace.workspaceModeLabel}
       class="inline-flex rounded-lg border bg-muted/40 p-0.5"
     >
       <button
@@ -390,12 +403,17 @@
                 {i18n.t.workspace.torchPreflightSwitchTriton}
               </button>
             {/if}
-            <span class="text-muted-foreground">
-              {i18n.t.workspace.torchPreflightInstallHint}
-              <code class="ml-1 rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px]">
-                neurobrix setup --branch pytorch
-              </code>
-            </span>
+            <button
+              type="button"
+              data-testid="torch-preflight-install-pytorch"
+              disabled={studio.installingPyTorch || studio.upgrading}
+              onclick={() => void studio.installPyTorchBranch()}
+              class="rounded-md border border-amber-700/40 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+            >
+              {studio.installingPyTorch
+                ? i18n.t.workspace.torchPreflightInstallingPyTorch
+                : i18n.t.workspace.torchPreflightInstallPyTorch}
+            </button>
           </div>
         </div>
         <button
@@ -457,7 +475,7 @@
   {/if}
 
   <!-- Main adaptive canvas -->
-  <div class="flex-1 overflow-y-auto rounded-xl border bg-muted/15 p-4">
+  <div bind:this={chatScrollEl} class="flex-1 overflow-y-auto rounded-xl border bg-muted/15 p-4">
     {#if studio.workspaceMode === "code"}
       <!-- Code Tab: nibux background agent terminal view -->
       <div class="space-y-3">
@@ -602,6 +620,18 @@
               <EngineNote label={line.label} detail={line.detail} />
             {/each}
           {/each}
+          {#if studio.generating && !studio.sendLoading && route !== null}
+            <div
+              role="status"
+              data-testid="media-generating-indicator"
+              class="flex items-center gap-2 rounded-xl border bg-background px-4 py-3 text-xs text-muted-foreground"
+            >
+              <Loader2 class="size-4 animate-spin text-primary" />
+              <span>
+                {route === "speech" ? i18n.t.workspace.speechPending : i18n.t.workspace.mediaPending}
+              </span>
+            </div>
+          {/if}
         </div>
       {/if}
     {/if}
@@ -633,6 +663,25 @@
       {:else}
         {`${line.model} - ${i18n.t.workspace.modelError}${line.reason ? `: ${line.reason}` : ""}`}
       {/if}
+    </p>
+  {/if}
+
+  {#if slowPlanDeclinedNotice}
+    <p
+      role="status"
+      data-testid="slow-plan-declined-hint"
+      class="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+    >
+      <span>{i18n.t.slowPlanModal.settingsHint}</span>
+      <button
+        type="button"
+        onclick={() => {
+          slowPlanDeclinedNotice = false;
+        }}
+        class="rounded border px-2 py-0.5 text-[11px] hover:bg-background"
+      >
+        {i18n.t.workspace.torchPreflightDismiss}
+      </button>
     </p>
   {/if}
 
@@ -723,22 +772,35 @@
     onsubmit={handleSubmit}
     class="flex items-end gap-2 rounded-xl border bg-background p-2.5 shadow-2xs"
   >
-    {#if attachable.length > 0}
-      <label
-        class="cursor-pointer rounded-lg border p-2 text-muted-foreground focus-within:ring-2 hover:bg-muted"
-        title={i18n.t.media.attach}
-      >
-        <Paperclip class="size-4" />
-        <span class="sr-only">{i18n.t.media.attach}</span>
-        <input
-          type="file"
-          multiple
-          class="sr-only"
-          data-testid="attach-input"
-          accept={attachable.map((kind) => `${kind}/*`).join(",")}
-          onchange={(event) => void handleAttach(event.currentTarget)}
+    {#if inChat && !route}
+      {#if attachable.length > 0}
+        <label
+          class="cursor-pointer rounded-lg border p-2 text-muted-foreground focus-within:ring-2 hover:bg-muted"
+          title={i18n.t.media.attach}
         >
-      </label>
+          <Paperclip class="size-4" />
+          <span class="sr-only">{i18n.t.media.attach}</span>
+          <input
+            type="file"
+            multiple
+            class="sr-only"
+            data-testid="attach-input"
+            accept={attachable.map((kind) => `${kind}/*`).join(",")}
+            onchange={(event) => void handleAttach(event.currentTarget)}
+          >
+        </label>
+      {:else}
+        <button
+          type="button"
+          disabled
+          data-testid="attach-disabled-btn"
+          title={i18n.t.media.attachUnsupported}
+          aria-label={i18n.t.media.attachUnsupported}
+          class="cursor-not-allowed rounded-lg border p-2 text-muted-foreground opacity-45"
+        >
+          <Paperclip class="size-4" />
+        </button>
+      {/if}
     {/if}
     <label for="workspace-prompt" class="sr-only">{i18n.t.workspace.promptLabel}</label>
     <textarea
