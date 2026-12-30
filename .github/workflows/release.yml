@@ -445,93 +445,23 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
+      - name: Checkout the tagged source for the manifest script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
       - name: Download draft release assets, write latest.json and compute SHA256SUMS.txt
         run: |
           set -euo pipefail
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
+          rm -f release-assets/latest.json release-assets/SHA256SUMS.txt
+          # The updater manifest is written and checked from the attached updater artifacts
+          # and their .sig files: every key the in-app updater can ask for, the installer
+          # keys (app, appimage, deb, rpm, nsis) included. A missing, duplicated or unsigned
+          # artifact refuses the release before the manifest and its checksums are published.
+          node scripts/ci/updater-manifest.mjs release-assets "$TAG" "$GH_REPO"
           cd release-assets
-          # The updater manifest is written here from the attached updater artifacts and
-          # their .sig files: one per platform, each url pointing at this tag's asset.
-          rm -f latest.json
-          shopt -s nullglob
-          platforms_json='{}'
-          for entry in darwin-aarch64:_aarch64.app.tar.gz darwin-x86_64:_x64.app.tar.gz linux-x86_64:_amd64.AppImage windows-x86_64:_x64-setup.exe windows-aarch64:_arm64-setup.exe; do
-            platform="${entry%%:*}"
-            suffix="${entry#*:}"
-            matches=(*"${suffix}")
-            if [ "${#matches[@]}" -gt 1 ]; then
-              echo "::error::more than one ${platform} updater artifact ends in ${suffix}: ${matches[*]}"
-              exit 1
-            fi
-            if [ "${#matches[@]}" -eq 0 ] || [ ! -s "${matches[0]}.sig" ]; then
-              echo "${platform}: no signed updater artifact ending in ${suffix}"
-              continue
-            fi
-            name="${matches[0]}"
-            url="https://github.com/${GH_REPO}/releases/download/${TAG}/$(jq -rn --arg n "$name" '$n|@uri')"
-            platforms_json="$(jq -c --arg p "$platform" --arg sig "$(tr -d '[:space:]' < "${name}.sig")" --arg url "$url" '.[$p] = {signature: $sig, url: $url}' <<< "$platforms_json")"
-          done
-          shopt -u nullglob
-          jq -n \
-            --arg version "${TAG#v}" \
-            --arg notes "NeuroBrix Studio ${TAG}" \
-            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --argjson platforms "$platforms_json" \
-            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: $platforms}' > latest.json
-          # The Studio updater installs only what latest.json names and signs. A release
-          # whose manifest is missing, names another version, or leaves a platform unsigned
-          # is refused here, before the manifest and its checksums are published.
-          if [ ! -s latest.json ]; then
-            echo "::error::latest.json is missing from the draft release $TAG."
-            exit 1
-          fi
-          if ! jq empty latest.json; then
-            echo "::error::latest.json is not valid JSON."
-            exit 1
-          fi
-          expected_version="${TAG#v}"
-          manifest_version="$(jq -r '.version // empty' latest.json)"
-          if [ "${manifest_version#v}" != "$expected_version" ]; then
-            echo "::error::latest.json announces version '${manifest_version}', the tag is ${TAG}."
-            exit 1
-          fi
-          missing=0
-          for platform in darwin-aarch64 darwin-x86_64 linux-x86_64 windows-x86_64 windows-aarch64; do
-            signature="$(jq -r --arg p "$platform" '.platforms[$p].signature // empty' latest.json)"
-            url="$(jq -r --arg p "$platform" '.platforms[$p].url // empty' latest.json)"
-            if [ -z "$signature" ] || [ -z "$url" ]; then
-              echo "::error::latest.json has no signed ${platform} entry (signature and url are both required)."
-              missing=1
-              continue
-            fi
-            case "$url" in
-              https://*) ;;
-              *) echo "::error::the ${platform} url is not https: ${url}"; missing=1; continue ;;
-            esac
-            artifact="$(basename "${url%%\?*}")"
-            artifact="$(printf '%b' "${artifact//%/\\x}")"
-            if [ ! -s "$artifact" ]; then
-              echo "::error::the ${platform} updater artifact ${artifact} is not attached to the release."
-              missing=1
-              continue
-            fi
-            if [ ! -s "${artifact}.sig" ]; then
-              echo "::error::the ${platform} signature file ${artifact}.sig is not attached to the release."
-              missing=1
-              continue
-            fi
-            if [ "$(tr -d '[:space:]' < "${artifact}.sig")" != "$(printf '%s' "$signature" | tr -d '[:space:]')" ]; then
-              echo "::error::the ${platform} signature in latest.json differs from ${artifact}.sig."
-              missing=1
-              continue
-            fi
-            echo "${platform}: ${artifact} signed"
-          done
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
-          rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 

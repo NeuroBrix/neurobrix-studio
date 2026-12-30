@@ -376,11 +376,18 @@ export class StudioState {
   }
 
   /** What keeps "Restart & Install" disabled: an install would cut this work short. */
-  get studioUpdateBlocker(): "generation" | "codeTask" | "import" | "engineInstall" | null {
+  get studioUpdateBlocker():
+    | "generation"
+    | "codeTask"
+    | "import"
+    | "engineInstall"
+    | "modelStart"
+    | null {
     if (this.generating) return "generation";
     if (this.nibuxRunning) return "codeTask";
     if (this.downloading) return "import";
     if (this.upgrading || this.nibuxInstalling) return "engineInstall";
+    if (this.serveStarting) return "modelStart";
     return null;
   }
 

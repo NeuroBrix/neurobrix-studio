@@ -23,6 +23,8 @@ describe("Studio update: downloaded in the background, installed on demand", () 
     studio.nibuxRunning = false;
     studio.downloading = false;
     studio.upgrading = false;
+    studio.nibuxInstalling = false;
+    studio.serveStarting = false;
   });
 
   test("the check downloads only: nothing is installed until the person asks", async () => {
@@ -60,6 +62,24 @@ describe("Studio update: downloaded in the background, installed on demand", () 
       "import",
       (): void => {
         studio.downloading = true;
+      },
+    ],
+    [
+      "engineInstall",
+      (): void => {
+        studio.upgrading = true;
+      },
+    ],
+    [
+      "engineInstall",
+      (): void => {
+        studio.nibuxInstalling = true;
+      },
+    ],
+    [
+      "modelStart",
+      (): void => {
+        studio.serveStarting = true;
       },
     ],
   ] as const)("the install is refused while a %s runs", async (blocker, start) => {

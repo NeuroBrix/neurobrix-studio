@@ -433,6 +433,7 @@ export const en: Messages = {
     studioUpdateBusyCodeTask: "Available once the Code task finishes.",
     studioUpdateBusyImport: "Available once the model download finishes.",
     studioUpdateBusyEngineInstall: "Available once the engine install finishes.",
+    studioUpdateBusyModelStart: "Available once the model has started.",
     generationSection: "Text Generation & Sampling Defaults",
     temperatureLabel: "Temperature (--temperature)",
     maxTokensLabel: "Max tokens (--max-tokens)",

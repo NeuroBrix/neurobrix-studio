@@ -425,6 +425,7 @@ export interface Messages {
     studioUpdateBusyCodeTask: string;
     studioUpdateBusyImport: string;
     studioUpdateBusyEngineInstall: string;
+    studioUpdateBusyModelStart: string;
     generationSection: string;
     temperatureLabel: string;
     maxTokensLabel: string;

@@ -2,7 +2,7 @@
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { STUDIO_MANUAL_DOWNLOAD_URL, type StudioUpdateOutcome } from "#lib/services/studio.js";
 
-  type Blocker = "generation" | "codeTask" | "import" | "engineInstall" | null;
+  type Blocker = "generation" | "codeTask" | "import" | "engineInstall" | "modelStart" | null;
 
   interface Props {
     update: StudioUpdateOutcome;
@@ -26,7 +26,9 @@
           ? i18n.t.settings.studioUpdateBusyImport
           : blocker === "engineInstall"
             ? i18n.t.settings.studioUpdateBusyEngineInstall
-            : undefined,
+            : blocker === "modelStart"
+              ? i18n.t.settings.studioUpdateBusyModelStart
+              : undefined,
   );
 </script>
 

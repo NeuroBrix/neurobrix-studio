@@ -425,6 +425,7 @@ export const ar: Messages = {
     studioUpdateBusyCodeTask: "متاح عند انتهاء مهمة Code.",
     studioUpdateBusyImport: "متاح عند انتهاء تنزيل النموذج.",
     studioUpdateBusyEngineInstall: "متاح عند انتهاء تثبيت المحرك.",
+    studioUpdateBusyModelStart: "متاح عند اكتمال تشغيل النموذج.",
     generationSection: "توليد النصوص والعينات",
     temperatureLabel: "درجة الحرارة (--temperature)",
     maxTokensLabel: "الحد الأقصى للرموز (--max-tokens)",

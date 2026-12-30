@@ -1725,7 +1725,7 @@ fn model_ids(entries: &[ModelIdEntry]) -> Vec<String> {
 
 /// Carries the `tool_choice` that `GET /v1/models` states for the served model into its
 /// capabilities, unless `GET /v1/capabilities` already stated it. The served model is the
-/// entry named `model`, or the only entry when no name is known.
+/// entry named `model`; with no name Studio does not guess, even from a single entry.
 fn with_models_tool_choice(
     capabilities: Option<ModelCapabilities>,
     entries: &[ModelIdEntry],
@@ -1733,11 +1733,7 @@ fn with_models_tool_choice(
 ) -> Option<ModelCapabilities> {
     let mut capabilities = capabilities?;
     if capabilities.tool_choice.is_none() {
-        let entry = match model {
-            Some(name) => entries.iter().find(|m| m.id == name),
-            None if entries.len() == 1 => entries.first(),
-            None => None,
-        };
+        let entry = model.and_then(|name| entries.iter().find(|m| m.id == name));
         capabilities.tool_choice = entry.and_then(|m| m.tool_choice.clone());
     }
     Some(capabilities)
@@ -2284,7 +2280,17 @@ mod tests {
         }];
         let kept = with_models_tool_choice(Some(stated), &entries, None).expect("kept");
         assert_eq!(kept.tool_choice.as_deref(), Some(&["auto".to_string()][..]));
-        // Two models and no name: Studio does not guess which one is served.
+        // No name: Studio does not guess which model is served, even from one entry.
+        let alone = with_models_tool_choice(Some(ModelCapabilities::default()), &entries, None)
+            .expect("kept");
+        assert_eq!(alone.tool_choice, None);
+        let named =
+            with_models_tool_choice(Some(ModelCapabilities::default()), &entries, Some("m"))
+                .expect("kept");
+        assert_eq!(
+            named.tool_choice.as_deref(),
+            Some(&["none".to_string()][..])
+        );
         let two = vec![
             entries[0].clone(),
             ModelIdEntry {

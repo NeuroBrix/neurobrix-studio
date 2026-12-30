@@ -441,6 +441,7 @@ export const fr: Messages = {
     studioUpdateBusyCodeTask: "Disponible à la fin de la tâche Code.",
     studioUpdateBusyImport: "Disponible à la fin du téléchargement du modèle.",
     studioUpdateBusyEngineInstall: "Disponible à la fin de l'installation du moteur.",
+    studioUpdateBusyModelStart: "Disponible quand le modèle aura démarré.",
     generationSection: "Génération de texte & Échantillonnage",
     temperatureLabel: "Température (--temperature)",
     maxTokensLabel: "Tokens max (--max-tokens)",

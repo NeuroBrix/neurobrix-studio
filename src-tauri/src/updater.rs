@@ -61,14 +61,18 @@ pub enum ActivityKind {
     Import,
     CodeTask,
     EngineInstall,
+    /// A model daemon being started: started during the install, it would
+    /// outlive the engine stop and be orphaned by the restart.
+    ModelStart,
 }
 
 impl ActivityKind {
-    const ALL: [ActivityKind; 4] = [
+    const ALL: [ActivityKind; 5] = [
         ActivityKind::Generation,
         ActivityKind::Import,
         ActivityKind::CodeTask,
         ActivityKind::EngineInstall,
+        ActivityKind::ModelStart,
     ];
 
     fn index(self) -> usize {
@@ -82,6 +86,7 @@ impl ActivityKind {
             ActivityKind::Import => "a model download is running",
             ActivityKind::CodeTask => "an NBX Code task is running",
             ActivityKind::EngineInstall => "the engine is being installed",
+            ActivityKind::ModelStart => "a model is starting",
         };
         format!("The update can be installed once {what} has finished.")
     }
@@ -93,7 +98,7 @@ pub const INSTALLING_REFUSAL: &str =
 
 #[derive(Default)]
 struct ActivityState {
-    counts: [usize; 4],
+    counts: [usize; 5],
     installing: bool,
 }
 
@@ -784,12 +789,7 @@ mod tests {
 
     #[test]
     fn the_install_is_refused_while_studio_is_busy() {
-        for kind in [
-            ActivityKind::Generation,
-            ActivityKind::Import,
-            ActivityKind::CodeTask,
-            ActivityKind::EngineInstall,
-        ] {
+        for kind in ActivityKind::ALL {
             let pending = pending_with(TEST_PAYLOAD);
             let steps = Recorder::new();
             let guard = steps.activity.begin(kind).expect("starts");

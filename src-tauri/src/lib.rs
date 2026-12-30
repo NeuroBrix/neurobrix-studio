@@ -130,8 +130,12 @@ async fn serve_start(
     app: AppHandle,
     manager: State<'_, ServeManager>,
     inference: State<'_, InferenceManager>,
+    activity: State<'_, updater::Activity>,
 ) -> Result<ServeStatus, String> {
     signed_in(&app)?;
+    // A daemon started while the update installs would outlive the engine
+    // stop and be orphaned by the restart, so the start waits for it.
+    let _starting = activity.begin(updater::ActivityKind::ModelStart)?;
     let configured = configured_engine_path(&app);
     if let Ok(dir) = app.path().app_data_dir() {
         manager.keep_log_in(dir);
@@ -800,9 +804,13 @@ async fn daemon_status(
 async fn start_owned_daemon(
     app: AppHandle,
     manager: tauri::State<'_, DaemonManager>,
+    activity: tauri::State<'_, updater::Activity>,
     model_id: String,
 ) -> Result<DaemonStatus, MutationFailure> {
     signed_in(&app).map_err(|message| MutationFailure::SignedOut { message })?;
+    let _starting = activity
+        .begin(updater::ActivityKind::ModelStart)
+        .map_err(|message| MutationFailure::NotReady { message })?;
     manager.start(model_id).await
 }
 

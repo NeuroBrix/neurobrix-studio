@@ -21,7 +21,7 @@ This document holds the submission metadata and store copy for the Microsoft Sto
 
 ## Packaging & Policy Notes
 
-- **Store-managed updates:** The Store build overlays [`src-tauri/tauri.store.conf.json`](../src-tauri/tauri.store.conf.json), which disables Tauri updater artifacts (`createUpdaterArtifacts: false`) and registers no in-app updater plugin (`plugins: {}`). Application updates are delivered exclusively through the Microsoft Store.
+- **Store-managed updates:** The Store build overlays [`src-tauri/tauri.store.conf.json`](../src-tauri/tauri.store.conf.json), which disables Tauri updater artifacts (`createUpdaterArtifacts: false`) and gives the in-app updater plugin no endpoint and no public key (`plugins.updater.endpoints: []`, `pubkey: ""`). The plugin is still registered, but Studio reads that configuration as updates disabled and never checks or downloads anything. Application updates are delivered exclusively through the Microsoft Store.
 - **Signing:** CI produces an unsigned `.msix` archive (`NeuroBrix-Studio_<version>_x64_store.msix`) using `scripts/package-msix.ps1` and Windows SDK `makeappx.exe`. The Microsoft Store signs the package during certification so Windows users receive a Store-signed install with no SmartScreen warning.
 - **Capabilities:** `internetClient` (for NeuroBrix Hub PKCE sign-in, catalog access, and loopback communication with `neurobrix serve --http`) and `runFullTrust` (desktop bridge application).
 
