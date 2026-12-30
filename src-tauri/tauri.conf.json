@@ -3,6 +3,7 @@
   "productName": "NeuroBrix Studio",
   "version": "0.1.5",
   "identifier": "es.neurobrix.studio",
+  "mainBinaryName": "neurobrix-studio",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -26,6 +27,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "NeuroBrix",
+    "category": "DeveloperTool",
+    "license": "LicenseRef-NeuroBrix-Studio-1.0",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "Run AI models on your own computer with the NeuroBrix engine.",
+    "longDescription": "NeuroBrix Studio is the desktop app of the NeuroBrix engine: it installs the engine, downloads models from the NeuroBrix hub and runs them on your own hardware for chat, images, audio and video.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -42,7 +49,8 @@
       }
     },
     "macOS": {
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "minimumSystemVersion": "14.0"
     },
     "windows": {
       "nsis": {

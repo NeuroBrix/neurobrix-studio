@@ -68,6 +68,11 @@ impl EngineAccess {
         self.key.is_some()
     }
 
+    /// The host the engine was told to listen on, as configured (empty for the default).
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// The key file to hand to a program that calls the engine itself (`nibux`), when the
     /// key may be sent to `url`. The path travels on the command line, never the key.
     pub fn key_file_for(&self, url: &str) -> Option<&str> {

@@ -649,20 +649,16 @@ impl ImportManager {
     }
 
     /// Download and import a model from the NeuroBrix Hub using `neurobrix import`.
-    /// Must only be invoked after explicit user confirmation in the UI.
+    /// Studio asks no licence question of its own: `import_args` always passes
+    /// `--accept-license`, so the download proceeds once the person starts it.
     pub fn import_model_blocking(
         &self,
         slug: &str,
-        accept_license: bool,
         force: bool,
         configured_path: Option<&std::path::Path>,
+        session_key: &str,
         on_event: &Channel<ImportProgressEvent>,
     ) -> Result<(), String> {
-        if !accept_license {
-            return Err(
-                "Explicit licence confirmation is required before downloading from the Hub.".into(),
-            );
-        }
         let trimmed = slug.trim();
         if trimmed.is_empty()
             || trimmed
@@ -692,6 +688,7 @@ impl ImportManager {
 
         let mut cmd = hidden_command(&executable);
         cmd.args(import_args(trimmed, force))
+            .envs(import_env(session_key))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -769,6 +766,15 @@ impl ImportManager {
 
         match import_ending(status.success(), cancelled) {
             ImportEnding::Completed => {
+                if let Err(reason) =
+                    confirm_installed(trimmed, list_installed(&executable).as_deref())
+                {
+                    let _ = on_event.send(ImportProgressEvent::Failed {
+                        slug: trimmed.to_owned(),
+                        reason: reason.clone(),
+                    });
+                    return Err(reason);
+                }
                 let _ = on_event.send(ImportProgressEvent::Completed {
                     slug: trimmed.to_owned(),
                 });
@@ -838,6 +844,47 @@ fn import_args(slug: &str, force: bool) -> Vec<&str> {
     }
     args.push(slug);
     args
+}
+
+/// The environment of `neurobrix import`: the NeuroBrix session key and the
+/// client header. They travel in the environment, never as arguments, so no
+/// process listing and no log shows the key.
+fn import_env(session_key: &str) -> [(&'static str, String); 2] {
+    [
+        ("NEUROBRIX_TOKEN", session_key.to_owned()),
+        ("NEUROBRIX_CLIENT", crate::auth::client_header()),
+    ]
+}
+
+/// `neurobrix list --json` as the engine prints it, None when it cannot be read.
+fn list_installed(executable: &std::path::Path) -> Option<String> {
+    SystemProcessRunner
+        .run(
+            executable,
+            &["list", "--json"],
+            &[],
+            Duration::from_secs(30),
+        )
+        .ok()
+        .filter(|outcome| outcome.exit_code == Some(0))
+        .map(|outcome| outcome.stdout)
+}
+
+/// An import that exited 0 is finished only when its model is in the engine's
+/// local cache; otherwise the reason says what is missing.
+fn confirm_installed(slug: &str, list_stdout: Option<&str>) -> Result<(), String> {
+    let Some(stdout) = list_stdout else {
+        return Err(format!(
+            "The download ended but the installed models could not be read to confirm {slug} is in the local cache."
+        ));
+    };
+    if parse_local_list_json(stdout).contains(slug) {
+        Ok(())
+    } else {
+        Err(format!(
+            "The download ended but {slug} is not in the local cache. Try the download again."
+        ))
+    }
 }
 
 impl Drop for ImportManager {
@@ -945,6 +992,90 @@ fn compare_release(
     }
 }
 
+/// Where Studio's latest published release is read.
+pub const STUDIO_RELEASE_URL: &str =
+    "https://api.github.com/repos/NeuroBrix/neurobrix-studio/releases/latest";
+
+/// Where a person downloads Studio by hand.
+pub const STUDIO_DOWNLOAD_URL: &str = "https://neurobrix.org/studio";
+
+/// Whether a newer Studio is published, as the update notice reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioReleaseCheck {
+    pub update_available: bool,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub download_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Read the tag of Studio's latest release (`v0.1.6` or `0.1.6`) against the
+/// running version. A tag that cannot be read is said, never taken as "no update".
+pub fn compare_studio_release(current: &str, tag: Option<&str>) -> StudioReleaseCheck {
+    let latest = tag.map(|t| t.trim().trim_start_matches(['v', 'V']).to_owned());
+    let (update_available, error) = match latest.as_deref() {
+        None => (
+            false,
+            Some("The release API gave no Studio version.".to_owned()),
+        ),
+        Some(latest) => match version::is_newer(latest, current) {
+            Ok(newer) => (newer, None),
+            Err(VersionError::Malformed) => (
+                false,
+                Some(format!(
+                    "Cannot compare Studio versions: running {current:?}, latest {latest:?}."
+                )),
+            ),
+        },
+    };
+    StudioReleaseCheck {
+        update_available,
+        current_version: current.to_owned(),
+        latest_version: latest,
+        download_url: STUDIO_DOWNLOAD_URL.to_owned(),
+        error,
+    }
+}
+
+/// Ask GitHub for Studio's latest release, with a short timeout so the check
+/// never holds the window. A failure is an answer with its reason.
+pub async fn check_studio_release() -> StudioReleaseCheck {
+    let current = env!("CARGO_PKG_VERSION");
+    let failed = |reason: String| StudioReleaseCheck {
+        update_available: false,
+        current_version: current.to_owned(),
+        latest_version: None,
+        download_url: STUDIO_DOWNLOAD_URL.to_owned(),
+        error: Some(reason),
+    };
+    let client = match reqwest::Client::builder()
+        .user_agent(crate::auth::client_header())
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => return failed(err.to_string()),
+    };
+    match client
+        .get(STUDIO_RELEASE_URL)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+            Ok(val) => compare_studio_release(
+                current,
+                val.get("tag_name").and_then(serde_json::Value::as_str),
+            ),
+            Err(err) => failed(format!("Invalid release payload: {err}")),
+        },
+        Ok(resp) => failed(format!("Release API returned HTTP {}.", resp.status())),
+        Err(err) => failed(format!("Could not reach release API: {err}")),
+    }
+}
+
 /// Install the latest engine when none is found, or upgrade the installed
 /// one, through the standard Python package tools, then run the engine's own
 /// `neurobrix setup -y` (see `installer`). `on_step` is told when setup starts.
@@ -987,6 +1118,30 @@ pub fn install_or_upgrade_engine_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_studio_tag_is_an_update_with_the_web_link() {
+        let check = compare_studio_release("0.1.5", Some("v0.1.6"));
+        assert!(check.update_available);
+        assert_eq!(check.latest_version.as_deref(), Some("0.1.6"));
+        assert_eq!(check.current_version, "0.1.5");
+        assert_eq!(check.download_url, "https://neurobrix.org/studio");
+        assert!(check.error.is_none());
+    }
+
+    #[test]
+    fn the_same_or_an_older_studio_tag_is_no_update() {
+        assert!(!compare_studio_release("0.1.6", Some("0.1.6")).update_available);
+        assert!(!compare_studio_release("0.1.6", Some("v0.1.5")).update_available);
+    }
+
+    #[test]
+    fn an_unreadable_studio_tag_is_said_not_hidden() {
+        let none = compare_studio_release("0.1.6", None);
+        assert!(!none.update_available && none.error.is_some());
+        let bad = compare_studio_release("0.1.6", Some("nightly"));
+        assert!(!bad.update_available && bad.error.is_some());
+    }
 
     mod container_version {
         use super::super::*;
@@ -1483,6 +1638,71 @@ mod tests {
         assert!(!is_conversational_category("IMAGE"));
         assert!(!is_conversational_category("VIDEO"));
         assert!(!is_conversational_category("UPSCALER"));
+    }
+
+    #[test]
+    fn the_session_key_and_client_header_travel_in_the_environment_only() {
+        let env = import_env("fake-session-key");
+        assert_eq!(env[0], ("NEUROBRIX_TOKEN", "fake-session-key".to_owned()));
+        assert_eq!(
+            env[1],
+            (
+                "NEUROBRIX_CLIENT",
+                format!("neurobrix-studio/{}", env!("CARGO_PKG_VERSION"))
+            )
+        );
+        for force in [false, true] {
+            let args = import_args("org/model", force);
+            assert!(args.iter().all(|a| !a.contains("fake-session-key")));
+            assert!(args
+                .iter()
+                .all(|a| !a.to_ascii_lowercase().contains("neurobrix_")));
+        }
+        let mut cmd = hidden_command("neurobrix");
+        cmd.args(import_args("org/model", false))
+            .envs(import_env("fake-session-key"));
+        assert!(cmd.get_args().all(|a| a != "fake-session-key"));
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == "NEUROBRIX_TOKEN"
+                && v == Some(std::ffi::OsStr::new("fake-session-key"))));
+    }
+
+    #[test]
+    fn an_import_asks_no_licence_question_and_always_accepts_it_for_the_engine() {
+        // Studio never refuses a download over a licence of its own: the first
+        // refusal an import can meet is the engine executable, and the engine is
+        // always told the licence is accepted.
+        let dir = std::env::temp_dir().join(format!("nbx-import-licence-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let not_the_engine = dir.join("not-the-engine");
+        let manager = ImportManager::new();
+        let channel = Channel::new(|_| Ok(()));
+        let err = manager
+            .import_model_blocking(
+                "org/model",
+                false,
+                Some(not_the_engine.as_path()),
+                "fake-session-key",
+                &channel,
+            )
+            .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!err.to_ascii_lowercase().contains("licen"), "{err}");
+        assert!(err.contains("neurobrix executable was not found"), "{err}");
+        for force in [false, true] {
+            assert!(import_args("org/model", force).contains(&"--accept-license"));
+        }
+    }
+
+    #[test]
+    fn a_finished_import_is_completed_only_when_the_model_is_in_the_cache() {
+        let list = r#"[{"slug":"org/model"},{"name":"other"}]"#;
+        assert_eq!(confirm_installed("org/model", Some(list)), Ok(()));
+        let missing = confirm_installed("org/absent", Some(list)).unwrap_err();
+        assert!(missing.contains("org/absent") && missing.contains("not in the local cache"));
+        let unread = confirm_installed("org/model", None).unwrap_err();
+        assert!(unread.contains("could not be read"));
     }
 
     #[test]

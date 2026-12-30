@@ -128,14 +128,35 @@ async fn serve_start(
     config: ServeStartConfig,
     app: AppHandle,
     manager: State<'_, ServeManager>,
+    inference: State<'_, InferenceManager>,
 ) -> Result<ServeStatus, String> {
+    signed_in(&app)?;
     let configured = configured_engine_path(&app);
+    if let Ok(dir) = app.path().app_data_dir() {
+        manager.keep_log_in(dir);
+    }
+    // Switching models stops the owned daemon: a generation it is serving
+    // ends now as cancelled, never as a dropped connection.
+    cancel_on_owned(&manager, &inference);
     Ok(manager.start(config, configured).await)
 }
 
 #[tauri::command]
-async fn serve_stop(port: u16, manager: State<'_, ServeManager>) -> Result<ServeStatus, String> {
+async fn serve_stop(
+    port: u16,
+    manager: State<'_, ServeManager>,
+    inference: State<'_, InferenceManager>,
+) -> Result<ServeStatus, String> {
+    cancel_on_owned(&manager, &inference);
     Ok(manager.stop(port).await)
+}
+
+/// Ends the generation in flight when the daemon about to stop is Studio's
+/// own; an external daemon is never stopped, so its work is left alone.
+fn cancel_on_owned(manager: &ServeManager, inference: &InferenceManager) {
+    if manager.active_owned_model().is_some() {
+        inference.cancel();
+    }
 }
 
 #[tauri::command]
@@ -275,20 +296,20 @@ async fn storage_clear(
 #[tauri::command]
 async fn catalog_import_model(
     slug: String,
-    accept_license: bool,
     force: Option<bool>,
     app: AppHandle,
     on_event: Channel<ImportProgressEvent>,
     manager: State<'_, Arc<ImportManager>>,
 ) -> Result<(), String> {
+    let session_key = signed_in(&app)?;
     let configured = configured_engine_path(&app);
     let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
         mgr.import_model_blocking(
             &slug,
-            accept_license,
             force.unwrap_or(false),
             configured.as_deref(),
+            &session_key,
             &on_event,
         )
     })
@@ -303,6 +324,12 @@ async fn catalog_cancel_import(
     manager: State<'_, Arc<ImportManager>>,
 ) -> Result<bool, String> {
     engine::catalog::cancel_import(Arc::clone(manager.inner()), slug).await
+}
+
+/// Whether a newer Studio is published (GitHub's latest release), never blocking.
+#[tauri::command]
+async fn check_studio_update() -> engine::catalog::StudioReleaseCheck {
+    engine::catalog::check_studio_release().await
 }
 
 #[tauri::command]
@@ -405,6 +432,16 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The owner's rule: downloading, serving and running a model need a stored
+/// NeuroBrix session (a cached one counts offline). Gives the session key.
+fn signed_in(app: &AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    auth::require_signed_in(&dir)
+}
+
 /// Where the files the engine makes are saved.
 fn outputs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     app.path()
@@ -421,6 +458,7 @@ async fn inference_chat_stream(
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
+    signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
     manager.chat_stream(request, &access, &dir, on_event).await
@@ -438,6 +476,7 @@ async fn inference_generate_media(
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
 ) -> Result<MediaReply, String> {
+    signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
     manager.generate_media(request, &access, &dir).await
@@ -615,11 +654,19 @@ async fn nibux_run(
     manager: State<'_, Arc<NibuxManager>>,
     serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
+    signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
+    let accept_slow_default = current_settings(&app).accept_slow_default;
     let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let tool_bin = nbx_code_tool_bin(&app);
-        mgr.run_task(request, &access, on_event, tool_bin.as_deref())
+        mgr.run_task(
+            request,
+            &access,
+            on_event,
+            tool_bin.as_deref(),
+            accept_slow_default,
+        )
     })
     .await
     .map_err(|e| format!("nibux task join error: {e}"))?
@@ -695,9 +742,11 @@ async fn daemon_status(
 /// only. Rejections are structured failures, never swallowed.
 #[tauri::command]
 async fn start_owned_daemon(
+    app: AppHandle,
     manager: tauri::State<'_, DaemonManager>,
     model_id: String,
 ) -> Result<DaemonStatus, MutationFailure> {
+    signed_in(&app).map_err(|message| MutationFailure::SignedOut { message })?;
     manager.start(model_id).await
 }
 
@@ -707,7 +756,11 @@ async fn start_owned_daemon(
 #[tauri::command]
 async fn stop_owned_daemon(
     manager: tauri::State<'_, DaemonManager>,
+    inference: tauri::State<'_, InferenceManager>,
 ) -> Result<DaemonStatus, MutationFailure> {
+    if manager.owns_stoppable_child() {
+        inference.cancel();
+    }
     manager.stop().await
 }
 
@@ -759,6 +812,7 @@ pub fn run() {
             catalog_import_model,
             catalog_cancel_import,
             engine_check_release,
+            check_studio_update,
             engine_upgrade,
             inference_chat_stream,
             inference_cancel,
@@ -789,6 +843,7 @@ pub fn run() {
                 app_handle.state::<DaemonManager>().stop_owned_sync();
                 app_handle.state::<Arc<ImportManager>>().stop_all();
                 app_handle.state::<Arc<NibuxManager>>().stop_all();
+                engine::process::RUNNING_CHILDREN.stop_all();
             }
         });
 }
@@ -796,6 +851,27 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The packages of the three systems carry the app's own metadata: a `.desktop` file without a
+    /// space and with a category, a license and descriptions for `.deb`/`.rpm`, the macOS release the
+    /// Metal wheels need, and the publisher's name as written.
+    #[test]
+    fn the_packages_carry_their_metadata_on_every_system() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let binary = conf["mainBinaryName"].as_str().expect("mainBinaryName");
+        assert!(!binary.contains(' '), "{binary}");
+        let bundle = &conf["bundle"];
+        assert_eq!(bundle["publisher"], "NeuroBrix");
+        assert_eq!(bundle["license"], "LicenseRef-NeuroBrix-Studio-1.0");
+        assert!(!bundle["category"].as_str().unwrap_or("").is_empty());
+        assert!(!bundle["shortDescription"].as_str().unwrap_or("").is_empty());
+        assert!(!bundle["longDescription"].as_str().unwrap_or("").is_empty());
+        assert_eq!(bundle["macOS"]["minimumSystemVersion"], "14.0");
+        let license = bundle["licenseFile"].as_str().expect("licenseFile");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(license);
+        assert!(path.is_file(), "{}", path.display());
+    }
 
     #[test]
     fn resolve_configured_engine_path_prefers_managed_env_when_setting_empty_and_respects_override()
@@ -896,5 +972,44 @@ mod tests {
                 .map(|o| (o.message.as_str(), o.finished_at)),
             Some(("updated", 1_700_000_200))
         );
+    }
+
+    /// The body of one command in this file, CRLF checkouts read the same.
+    fn command_body(name: &str) -> String {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let start = source
+            .find(&format!("async fn {name}("))
+            .unwrap_or_else(|| panic!("{name} is a command"));
+        let end = source[start..].find("\n}\n").expect("body end") + start;
+        source[start..end].to_owned()
+    }
+
+    #[test]
+    fn stopping_or_switching_an_owned_daemon_cancels_its_generation() {
+        for name in ["serve_stop", "serve_start"] {
+            let body = command_body(name);
+            let cancel = body.find("cancel_on_owned(").expect(name);
+            let stop = body
+                .find("manager.stop(")
+                .or_else(|| body.find("manager.start("))
+                .expect(name);
+            assert!(cancel < stop, "{name} cancels before the daemon goes");
+        }
+        let helper = command_body("stop_owned_daemon");
+        let cancel = helper
+            .find("inference.cancel()")
+            .expect("stop_owned_daemon");
+        assert!(cancel < helper.find("manager.stop()").expect("stop"));
+        assert!(helper.contains("manager.owns_stoppable_child()"));
+    }
+
+    #[test]
+    fn every_command_that_runs_a_model_needs_a_session() {
+        for name in ["serve_start", "start_owned_daemon", "inference_chat_stream"] {
+            assert!(
+                command_body(name).contains("signed_in(&app)"),
+                "{name} checks the session"
+            );
+        }
     }
 }

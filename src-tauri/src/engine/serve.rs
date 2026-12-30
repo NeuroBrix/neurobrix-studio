@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::access::EngineAccess;
 use super::backend::Backend;
 use super::discovery::EXECUTABLE_NAME;
+use super::journal::Journal;
 use super::process::{hidden_command, locate_executable};
 use super::terminal::normalize_terminal_output;
 use crate::storage::StudioSettings;
@@ -24,10 +25,18 @@ pub const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_SERVE_PORT: u16 = 8765;
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 /// How much of the end of the engine's log Studio keeps in memory.
-const LOG_TAIL_BYTES: usize = 8192;
+const LOG_TAIL_BYTES: usize = 65536;
 
-const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &["--max-context", "--timeout", "--keep-alive"];
-const ALLOWED_EXTRA_BOOL_FLAGS: &[&str] = &["--verbose", "-v"];
+const ALLOWED_EXTRA_VALUE_FLAGS: &[&str] = &[
+    "--max-context",
+    "--timeout",
+    "--keep-alive",
+    "--rope-factor",
+    "--hicache-l2-mb",
+    "--hicache-l3-dir",
+    "--max-concurrent",
+];
+const ALLOWED_EXTRA_BOOL_FLAGS: &[&str] = &["--verbose", "-v", "--no-compact"];
 
 pub(crate) fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim();
@@ -369,16 +378,51 @@ struct OwnedDaemon {
 
 /// The end of the engine's log. The start is dropped as it grows, except the
 /// `[RuntimeQuant]` lines, which Studio reads long after they were written.
+/// Every line of it is also kept in Studio's first-run journal when
+/// `journal_dir` is set, so nothing the engine said is lost with the tail.
 #[derive(Default)]
 struct ServeLog {
     quant_lines: String,
     tail: String,
+    journal_dir: Option<PathBuf>,
+    pending_line: String,
 }
 
 type SharedLog = Arc<Mutex<ServeLog>>;
 
 impl ServeLog {
+    fn journaled(journal_dir: Option<PathBuf>) -> Self {
+        Self {
+            journal_dir,
+            ..Self::default()
+        }
+    }
+
+    /// Write each finished line to the first-run journal.
+    fn journal(&mut self, text: &str) {
+        let Some(dir) = self.journal_dir.as_deref() else {
+            return;
+        };
+        self.pending_line.push_str(text);
+        let Some(end) = self.pending_line.rfind('\n') else {
+            return;
+        };
+        let finished: String = self.pending_line.drain(..=end).collect();
+        let journal = Journal::in_dir(dir);
+        for line in normalize_terminal_output(&finished).lines() {
+            let line = line.trim_end();
+            if !line.is_empty() {
+                if let Err(err) = journal.write(&format!("serve: {line}")) {
+                    eprintln!("Studio could not write its first-run journal: {err}");
+                    self.journal_dir = None;
+                    return;
+                }
+            }
+        }
+    }
+
     fn push(&mut self, text: &str) {
+        self.journal(text);
         self.tail.push_str(text);
         if self.tail.len() <= LOG_TAIL_BYTES {
             return;
@@ -450,7 +494,8 @@ struct ServeState {
     owned: Option<OwnedDaemon>,
 }
 
-const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// A Stop during a generation leaves the engine time to end its requests and clean up.
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(12);
 const SHUTDOWN_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Ask an owned `neurobrix serve` process to exit cleanly (SIGTERM on Unix so
@@ -489,6 +534,8 @@ fn terminate_gracefully(child: &mut Child, grace: Duration) {
 pub struct ServeManager {
     state: Mutex<ServeState>,
     start_lock: tokio::sync::Mutex<()>,
+    /// Where the engine's whole log is kept (Studio's first-run journal).
+    journal_dir: Mutex<Option<PathBuf>>,
 }
 
 impl Default for ServeManager {
@@ -496,6 +543,7 @@ impl Default for ServeManager {
         Self {
             state: Mutex::new(ServeState::default()),
             start_lock: tokio::sync::Mutex::new(()),
+            journal_dir: Mutex::new(None),
         }
     }
 }
@@ -1104,6 +1152,12 @@ impl ServeManager {
         }
     }
 
+    /// Where Studio reaches the engine it talks to: the host the engine listens on, this
+    /// machine for a wildcard bind.
+    fn probe_url(access: &EngineAccess, port: u16) -> String {
+        Self::base_url_for_host(Some(access.host()), port)
+    }
+
     pub fn base_url(port: u16) -> String {
         Self::base_url_for_host(None, port)
     }
@@ -1187,7 +1241,9 @@ impl ServeManager {
         };
 
         let probe_port = owned_info.as_ref().map_or(port, |(_, _, p, _, _)| *p);
-        let base_url = Self::base_url(probe_port);
+        // The engine listens on the configured host only: a LAN address is probed where it
+        // listens, a wildcard (`0.0.0.0`, `::`) on this machine. The key travels with it.
+        let base_url = Self::probe_url(&access, probe_port);
 
         match (probe_models(&base_url, &access).await, owned_info) {
             (Ok(_), Some((pid, model, port, _, log))) => {
@@ -1283,6 +1339,13 @@ impl ServeManager {
     }
 
     /// Start (or switch) a Studio-owned `neurobrix serve --http` process and wait for readiness.
+    /// Keep every line the engine prints in the first-run journal of `dir`.
+    pub fn keep_log_in(&self, dir: PathBuf) {
+        if let Ok(mut journal_dir) = self.journal_dir.lock() {
+            *journal_dir = Some(dir);
+        }
+    }
+
     pub async fn start(
         &self,
         config: ServeStartConfig,
@@ -1363,19 +1426,22 @@ impl ServeManager {
         };
 
         let exe_for_probe = executable.clone();
-        let capabilities = match tokio::task::spawn_blocking(move || {
+        let (capabilities, probe_failure) = match tokio::task::spawn_blocking(move || {
             probe_serve_help_capabilities(&exe_for_probe)
         })
         .await
         {
-            Ok(Ok(caps)) => Some(caps),
+            Ok(Ok(caps)) => (Some(caps), None),
             Ok(Err(err)) => {
                 eprintln!("[serve] {err}");
-                None
+                (None, Some(err))
             }
             Err(err) => {
                 eprintln!("[serve] help probe task panicked: {err}");
-                None
+                (
+                    None,
+                    Some(format!("The serve options probe panicked: {err}")),
+                )
             }
         };
         let args = match Self::build_args_with_capabilities(&config, capabilities.as_ref()) {
@@ -1387,6 +1453,12 @@ impl ServeManager {
                 };
             }
         };
+        if let Some(reason) = dropped_quant_choice(&config, &args) {
+            return ServeStatus::Failed {
+                reason,
+                diagnostics: probe_failure,
+            };
+        }
 
         if self.state.lock().expect("serve manager lock").stop_requests != stops_before {
             return ServeStatus::Stopped { port: config.port };
@@ -1409,7 +1481,8 @@ impl ServeManager {
             }
         };
 
-        let log = SharedLog::default();
+        let journal_dir = self.journal_dir.lock().ok().and_then(|dir| dir.clone());
+        let log: SharedLog = Arc::new(Mutex::new(ServeLog::journaled(journal_dir)));
         if let Some(pipe) = child.stdout.take() {
             collect_output(pipe, &log);
         }
@@ -1539,6 +1612,40 @@ impl Drop for ServeManager {
 #[derive(Deserialize)]
 struct CapabilitiesEnvelope {
     capabilities: ModelCapabilities,
+}
+
+/// A quantization the user chose that the built command does not carry: the engine's serve
+/// options could not be read or do not offer it. Studio never starts without a choice it
+/// was given; the refusal names the choice so it can be changed in Settings.
+fn dropped_quant_choice(config: &ServeStartConfig, args: &[String]) -> Option<String> {
+    let chosen = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty() && *mode != "none")
+            .map(str::to_owned)
+    };
+    let carried = |flag: &str| args.iter().any(|arg| arg == flag);
+    let missing = [
+        (
+            "weight quantization",
+            "--quantize-weights",
+            chosen(&config.weight_quant),
+        ),
+        (
+            "KV cache quantization",
+            "--kv-quant",
+            chosen(&config.kv_quant),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(what, flag, mode)| mode.filter(|_| !carried(flag)).map(|mode| (what, mode)))?;
+    let (what, mode) = missing;
+    Some(format!(
+        "The {what} '{mode}' was chosen, but the installed engine does not list it in \
+         `neurobrix serve --help` (or its options could not be read). Update the engine, \
+         or choose 'none' in Settings."
+    ))
 }
 
 async fn probe_capabilities(base_url: &str, access: &EngineAccess) -> Option<ModelCapabilities> {
@@ -2163,6 +2270,114 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_engine_serve_tuning_flags() {
+        let cfg = ServeStartConfig {
+            model: "TinyLlama/TinyLlama-1.1B-Chat-v1.0".into(),
+            port: 8765,
+            extra_args: vec![
+                "--rope-factor=4.0".into(),
+                "--hicache-l2-mb".into(),
+                "2048".into(),
+                "--hicache-l3-dir=/var/cache/kv".into(),
+                "--max-concurrent".into(),
+                "1".into(),
+                "--no-compact".into(),
+            ],
+            ..Default::default()
+        };
+        let args = ServeManager::build_args(&cfg).expect("engine serve flags accepted");
+        for expected in [
+            "--rope-factor=4.0",
+            "--hicache-l2-mb",
+            "2048",
+            "--hicache-l3-dir=/var/cache/kv",
+            "--max-concurrent",
+            "--no-compact",
+        ] {
+            assert!(
+                args.contains(&expected.to_owned()),
+                "missing {expected}: {args:?}"
+            );
+        }
+        let missing_value = ServeStartConfig {
+            extra_args: vec!["--rope-factor".into()],
+            ..cfg
+        };
+        assert!(ServeManager::build_args(&missing_value).is_err());
+    }
+
+    #[test]
+    fn a_quantization_the_command_cannot_carry_refuses_the_start() {
+        let cfg = ServeStartConfig {
+            model: "Qwen/Qwen3-8B".into(),
+            port: 8765,
+            weight_quant: Some("int8".into()),
+            ..Default::default()
+        };
+        // Help probe failed: no capabilities, the choice would be dropped.
+        let args = ServeManager::build_args_with_capabilities(&cfg, None).expect("args");
+        assert!(!args.contains(&"--quantize-weights".to_owned()));
+        let reason = dropped_quant_choice(&cfg, &args).expect("dropped choice is named");
+        assert!(reason.contains("weight quantization 'int8'"), "{reason}");
+
+        let kv = ServeStartConfig {
+            weight_quant: None,
+            kv_quant: Some("fp8".into()),
+            ..cfg.clone()
+        };
+        let args = ServeManager::build_args_with_capabilities(&kv, None).expect("args");
+        let reason = dropped_quant_choice(&kv, &args).expect("dropped kv choice is named");
+        assert!(reason.contains("KV cache quantization 'fp8'"), "{reason}");
+
+        let caps = parse_serve_help_capabilities(
+            "  --quantize-weights {none,int8,int4,int4_hadamard}\n  --kv-quant MODE\n",
+        );
+        let args = ServeManager::build_args_with_capabilities(&cfg, Some(&caps)).expect("args");
+        assert!(args.windows(2).any(|w| w == ["--quantize-weights", "int8"]));
+        assert_eq!(dropped_quant_choice(&cfg, &args), None);
+
+        let none = ServeStartConfig {
+            weight_quant: Some("none".into()),
+            kv_quant: Some(" ".into()),
+            ..cfg
+        };
+        let args = ServeManager::build_args_with_capabilities(&none, None).expect("args");
+        assert_eq!(dropped_quant_choice(&none, &args), None);
+    }
+
+    #[test]
+    fn status_probes_the_engine_where_it_listens_with_its_key() {
+        let path =
+            std::env::temp_dir().join(format!("nbx-studio-serve-lan-{}.key", std::process::id()));
+        std::fs::write(&path, "test-lan-key\n").expect("key file");
+        let lan = EngineAccess::read(path.to_str(), Some("192.0.2.10")).expect("access");
+        let wildcard = EngineAccess::read(path.to_str(), Some("0.0.0.0")).expect("access");
+        let _ = std::fs::remove_file(&path);
+
+        let url = ServeManager::probe_url(&lan, 8765);
+        assert_eq!(url, "http://192.0.2.10:8765/v1");
+        let sent = lan
+            .get(&reqwest::Client::new(), &format!("{url}/models"))
+            .build()
+            .expect("request");
+        assert_eq!(
+            sent.headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .map(|v| v.to_str().expect("ascii").to_owned()),
+            Some("Bearer test-lan-key".to_owned())
+        );
+
+        assert_eq!(
+            ServeManager::probe_url(&wildcard, 8765),
+            "http://127.0.0.1:8765/v1"
+        );
+        assert_eq!(
+            ServeManager::probe_url(&EngineAccess::default(), 8765),
+            "http://127.0.0.1:8765/v1"
+        );
+    }
+
+    #[test]
     fn brackets_ipv6_hosts_in_base_url() {
         assert_eq!(
             ServeManager::base_url_for_host(Some("::1"), 8765),
@@ -2551,7 +2766,7 @@ INFO neurobrix: ready\n";
         let mut log = ServeLog::default();
         log.push("[RuntimeQuant] mode=int8 saved_mb=10.0 quant_time_s=1.0\n");
         let before = log.runtime_quant();
-        for i in 0..2000 {
+        for i in 0..5000 {
             log.push(&format!("loading \u{e9} shard {i}\n"));
         }
         log.push("RuntimeError: out of memory\n");
@@ -2564,6 +2779,52 @@ INFO neurobrix: ready\n";
             log.last_line().as_deref(),
             Some("RuntimeError: out of memory")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_leaves_the_engine_time_to_finish_its_clean_exit() {
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "trap 'sleep 6; exit 0' TERM; while true; do sleep 0.1; done",
+            ])
+            .spawn()
+            .expect("spawn sh");
+        std::thread::sleep(Duration::from_millis(300));
+        terminate_gracefully(&mut child, GRACEFUL_STOP_TIMEOUT);
+        let status = child.wait().expect("reaped");
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "the engine was killed before its clean exit"
+        );
+    }
+
+    #[test]
+    fn every_engine_line_is_kept_in_the_first_run_journal() {
+        let dir = std::env::temp_dir().join(format!(
+            "nbx_studio_serve_journal_{}",
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let mut log = ServeLog::journaled(Some(dir.clone()));
+        for i in 0..5000 {
+            log.push(&format!("loading shard {i}\n"));
+        }
+        log.push("RuntimeError: out ");
+        log.push("of memory\n");
+        log.push("half a line");
+        assert!(log.tail.len() <= LOG_TAIL_BYTES);
+        let kept = std::fs::read_to_string(dir.join(super::super::journal::FILE_NAME))
+            .expect("journal written");
+        let lines: Vec<&str> = kept.lines().collect();
+        assert_eq!(lines.len(), 5001);
+        assert!(lines[0].ends_with(" serve: loading shard 0"));
+        assert!(lines[5000].ends_with(" serve: RuntimeError: out of memory"));
+        assert_eq!(log.pending_line, "half a line");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Answer every request on a free port with `respond(request text)`.

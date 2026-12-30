@@ -13,8 +13,9 @@ use std::str::FromStr;
 /// The tested engine range - the single source of truth (README points
 /// here); changing it is deliberate, never a drive-by. NeuroBrix Studio
 /// targets the stable 0.8.x engine series (`neurobrix serve --http`,
-/// `neurobrix.info/2`, container v0.2). A PEP 440 specifier set.
-pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.8.0,<0.9";
+/// `neurobrix.info/2`, container v0.2) from 0.8.3 on: an older 0.8 engine is
+/// outside the range, so the start-up check upgrades it. A PEP 440 specifier set.
+pub const SUPPORTED_ENGINE_RANGE: &str = ">=0.8.3,<0.9";
 
 #[derive(Debug, PartialEq)]
 pub enum VersionCheck {
@@ -389,8 +390,8 @@ mod tests {
     #[test]
     fn versions_inside_the_range_are_compatible() {
         for version in [
-            "0.8.0",
-            "0.8.1",
+            "0.8.3",
+            "0.8.4",
             "0.8.9",
             "0.8.11rc1",
             "0.8.11.post1",
@@ -407,18 +408,22 @@ mod tests {
 
     #[test]
     fn versions_outside_the_range_are_incompatible() {
-        // Older 0.5.x / 0.6.x / 0.7.x series and untested 0.9.x+ releases are outside
-        // the tested Studio engine contract, and so are the pre-releases of
-        // the bounds themselves (0.8.0rc1 comes before 0.8.0; `<0.9` admits
-        // no 0.9 pre-release).
+        // Older 0.5.x / 0.6.x / 0.7.x series, the 0.8 engines before 0.8.3 and
+        // untested 0.9.x+ releases are outside the tested Studio engine
+        // contract, and so are the pre-releases of the bounds themselves
+        // (0.8.3rc1 comes before 0.8.3; `<0.9` admits no 0.9 pre-release).
         for version in [
             "0.5",
             "0.5.4",
             "v0.5.4",
             "0.6.16",
             "0.7.11",
-            "0.8.0-rc.1",
-            "0.8.0rc1",
+            "0.8.0",
+            "0.8.1",
+            "0.8.2",
+            "0.8.2.post1",
+            "0.8.3-rc.1",
+            "0.8.3rc1",
             "0.9.0rc1",
             "0.9.0.dev1",
             "0.9.0",

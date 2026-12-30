@@ -124,6 +124,28 @@ pub(crate) fn refusal(outcome: &ProcessOutcome, too_old: &str) -> String {
     tail.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
+/// The engine's words when it refuses a clean because work is in flight (a serve daemon answers, an
+/// import holds a lock). It says them on a dry run too, where nothing was asked to be deleted.
+const CLEAN_REFUSED: &str = "clean refused";
+
+/// Read a dry run's answer. A refusal because work is in flight is not an error on a reading: the
+/// person asked for nothing to be deleted, so the reading is empty and inactive, and Settings states
+/// the blocking reason it knows (serving, downloading) beside the Clear button.
+pub fn read_preview(outcome: &ProcessOutcome) -> Result<CleanReport, String> {
+    match read(outcome) {
+        Err(reason) if reason.contains(CLEAN_REFUSED) => Ok(CleanReport {
+            dry_run: true,
+            store: None,
+            cache: None,
+            freed_bytes: 0,
+            kept: Vec::new(),
+            failed: Vec::new(),
+            error: None,
+        }),
+        other => other,
+    }
+}
+
 /// Run `neurobrix clean` for `part` with the engine program `engine`.
 pub fn run(
     runner: &dyn ProcessRunner,
@@ -133,6 +155,7 @@ pub fn run(
 ) -> Result<CleanReport, String> {
     let args = args(part, dry_run);
     match runner.run(engine, &args, &[], CLEAN_TIMEOUT) {
+        Ok(outcome) if dry_run => read_preview(&outcome),
         Ok(outcome) => read(&outcome),
         Err(ProcessFailure::Spawn(e)) => Err(format!("Studio could not start the engine: {e}")),
         Err(ProcessFailure::Timeout { .. }) => {
@@ -255,6 +278,72 @@ mod tests {
         ))
         .expect_err("refused");
         assert_eq!(err, "A model is loading from the cache.");
+    }
+
+    /// The engine refuses even a dry run while its serve daemon answers: opening Settings must not
+    /// show that as an error, and a real clear must still show it.
+    #[test]
+    fn a_reading_refused_because_work_is_in_flight_is_empty_and_a_clear_stays_refused() {
+        let refused = outcome(
+            1,
+            r#"{"error": "ERROR: clean refused, nothing was deleted:    neurobrix serve is running (port 8765)"}"#,
+            "",
+        );
+        let reading = read_preview(&refused).expect("an empty reading");
+        assert!(reading.dry_run);
+        assert_eq!(reading.store, None);
+        assert_eq!(reading.cache, None);
+        assert_eq!(reading.freed_bytes, 0);
+        assert!(reading.kept.is_empty() && reading.failed.is_empty());
+        assert_eq!(reading.error, None);
+
+        let err = read(&refused).expect_err("a clear is refused");
+        assert!(err.contains("neurobrix serve is running"), "{err}");
+
+        // any other refusal of a reading is still shown
+        let other = outcome(1, r#"{"error": "A model is loading from the cache."}"#, "");
+        assert_eq!(
+            read_preview(&other).expect_err("refused"),
+            "A model is loading from the cache."
+        );
+        // and a reading the engine gave is passed through
+        let ok = outcome(
+            0,
+            r#"{"dry_run": true, "store": null, "cache": null, "freed_bytes": 0, "kept": [], "failed": []}"#,
+            "",
+        );
+        assert!(read_preview(&ok).expect("read").dry_run);
+    }
+
+    /// Answers every command with one fixed outcome.
+    struct Answers(ProcessOutcome);
+
+    impl ProcessRunner for Answers {
+        fn run(
+            &self,
+            _program: &Path,
+            _args: &[&str],
+            _env: &[(String, String)],
+            _timeout: std::time::Duration,
+        ) -> Result<ProcessOutcome, ProcessFailure> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// Through `run`: only the reading turns "clean refused" into an empty
+    /// report; the real clear the person asked for stays an error.
+    #[test]
+    fn through_run_a_refused_clear_is_an_error_and_a_refused_reading_is_empty() {
+        let refused = Answers(outcome(
+            1,
+            r#"{"error": "ERROR: clean refused, nothing was deleted:    neurobrix serve is running (port 8765)"}"#,
+            "",
+        ));
+        let engine = Path::new("neurobrix");
+        let err = run(&refused, engine, Part::Cache, false).expect_err("a clear is refused");
+        assert!(err.contains("neurobrix serve is running"), "{err}");
+        let reading = run(&refused, engine, Part::Cache, true).expect("an empty reading");
+        assert!(reading.dry_run && reading.error.is_none());
     }
 
     #[test]

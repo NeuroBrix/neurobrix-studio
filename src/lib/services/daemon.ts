@@ -82,6 +82,7 @@ export const daemonMutationFailureSchema = v.union([
   }),
   v.object({ kind: v.literal("contract_failure"), message: v.string() }),
   v.object({ kind: v.literal("stop_failed"), message: v.string() }),
+  v.object({ kind: v.literal("signed_out"), message: v.string() }),
   v.object({
     kind: v.literal("engine_unavailable"),
     message: v.string(),
