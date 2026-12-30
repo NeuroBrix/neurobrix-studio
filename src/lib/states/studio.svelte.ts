@@ -11,6 +11,7 @@ import { type EngineAvailability, getEngineAvailability } from "#lib/services/en
 import {
   buildMediaRequest,
   buildSpokenReply,
+  chatInputs,
   goesWithoutText,
   MediaInputError,
   mediaLabel,
@@ -23,17 +24,24 @@ import {
   type Attachment,
   type AuthStatus,
   type CatalogModel,
+  type CodeChatMessage,
+  type CodeToolStep,
   type ContainerFit,
   type ConversationRecord,
   type ConversationSummary,
   cancelHubImport,
   cancelHubSignIn,
   cancelInference,
+  checkCodeTabSupport,
   checkEngineRelease,
+  checkStudioUpdate,
+  cleanNibuxStderrLine,
   type DaemonChannelIssue,
   DEFAULT_SETTINGS,
   deleteHistoryItem,
   fetchCatalog,
+  formatNibuxLine,
+  formatUserError,
   generateMedia,
   getAuthStatus,
   getNibuxStatus,
@@ -54,6 +62,7 @@ import {
   type PlanUnavailableReason,
   type ProjectMemory,
   type ProjectRecord,
+  parseNibuxStreamEvent,
   previewModelPlan,
   type ReleaseCheck,
   readProjectMemory,
@@ -62,6 +71,7 @@ import {
   type SlowPlanConsentPayload,
   SlowPlanConsentRequiredError,
   type StoredMessage,
+  type StudioReleaseCheck,
   type StudioSettings,
   saveHistoryItem,
   saveProject,
@@ -106,6 +116,30 @@ const UNSUPPORTED_WORKSPACE_CATEGORIES = new Set(["EMBEDDING"]);
 const LOADING_POLL_MS = 2000;
 const MAX_DOWNLOAD_LOGS = 80;
 const MAX_NIBUX_LOGS = 500;
+const ACTIVE_PROJECT_STORAGE_KEY = "neurobrix.studio.activeProjectId.v1";
+
+function readSavedProjectId(): string | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const val = localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+    return val?.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedProjectId(projectId: string | null): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (projectId) {
+      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, projectId);
+    } else {
+      localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
+}
 
 export function isWorkspaceSupportedCategory(category: string): boolean {
   return !UNSUPPORTED_WORKSPACE_CATEGORIES.has(category.trim().toUpperCase());
@@ -224,7 +258,10 @@ export class StudioState {
 
   // Release & Updater
   releaseCheck = $state.raw<ReleaseCheck | null>(null);
+  studioReleaseCheck = $state.raw<StudioReleaseCheck | null>(null);
+  studioUpdateDismissed = $state(false);
   upgrading = $state(false);
+  installingPyTorch = $state(false);
   engineMaintenance = $state.raw<EngineMaintenanceNotice | null>(null);
   private upgradePromise: Promise<void> | null = null;
   private maintenanceDeferred = false;
@@ -239,6 +276,8 @@ export class StudioState {
   nibuxTaskId = $state<string | null>(null);
   nibuxRunning = $state(false);
   nibuxLogs = $state<NibuxLogLine[]>([]);
+  codeMessages = $state<CodeChatMessage[]>([]);
+  codeSessionPath = $state<string | null>(null);
   private nibuxStreamLastId: Partial<Record<"stdout" | "stderr", string>> = {};
 
   // Capability-driven per-session inference controls (/v1/capabilities)
@@ -258,6 +297,10 @@ export class StudioState {
     }
     return null;
   });
+
+  codeTabSupport = $derived.by(() =>
+    checkCodeTabSupport(this.selectedModel, this.activeCapabilities),
+  );
 
   effectiveThinking = $derived.by((): boolean => {
     if (this.enableThinking !== null) return this.enableThinking;
@@ -299,6 +342,52 @@ export class StudioState {
     ]);
     // In the background: the window stays usable while the engine installs.
     void this.maintainEngine();
+    if (this.settings.autoCheckUpdates) {
+      void this.checkStudioUpdates();
+    }
+  }
+
+  async checkStudioUpdates(): Promise<void> {
+    const result = await checkStudioUpdate();
+    if (result) {
+      this.studioReleaseCheck = result;
+    }
+  }
+
+  dismissStudioUpdate(): void {
+    this.studioUpdateDismissed = true;
+  }
+
+  async installPyTorchBranch(): Promise<void> {
+    if (this.installingPyTorch) return;
+    this.installingPyTorch = true;
+    this.inferenceError = null;
+    try {
+      await this.runEngineUpgrade("pytorch");
+      if (isNativeRuntime()) {
+        const refreshed = await getEngineAvailability();
+        this.engineAvailability = refreshed;
+        if (!checkTorchPreflight(this.settings.backend, refreshed)) {
+          this.torchPreflightIssue = null;
+        }
+      }
+    } catch (err: unknown) {
+      this.inferenceError = formatUserError(err);
+    } finally {
+      this.installingPyTorch = false;
+    }
+  }
+
+  async restartLoadedModel(): Promise<void> {
+    if (this.serveStatus.state !== "running_owned") return;
+    const loadedSlug = this.serveStatus.model;
+    const target =
+      this.catalog.families.flatMap((g) => g.models).find((m) => m.slug === loadedSlug) ??
+      this.selectedModel;
+    await this.stopModel();
+    if (target?.installed) {
+      await this.startModel(target);
+    }
   }
 
   async refreshAuthStatus(): Promise<void> {
@@ -415,6 +504,12 @@ export class StudioState {
 
   async refreshProjects(): Promise<void> {
     this.projects = await listProjects();
+    if (!this.activeProjectId) {
+      const saved = readSavedProjectId();
+      if (saved && this.projects.some((p) => p.id === saved)) {
+        await this.selectProject(saved);
+      }
+    }
   }
 
   async refreshNibuxStatus(): Promise<void> {
@@ -822,7 +917,18 @@ export class StudioState {
     }
   }
 
+  newCodeSession(): void {
+    this.codeMessages = [];
+    this.codeSessionPath = null;
+    this.nibuxLogs = [];
+    this.inferenceError = null;
+  }
+
   newConversation(): void {
+    if (this.workspaceMode === "code") {
+      this.newCodeSession();
+      return;
+    }
     this.activeConversationId = makeId("conv");
     this.messages = [];
     this.attachments = [];
@@ -1110,14 +1216,20 @@ export class StudioState {
       this.openDownloadModal(this.selectedModel);
       return true;
     }
-    if (this.workspaceMode === "code" && !options?.codeAccess) {
-      const workingDir = this.activeProjectMemory?.rootPath?.trim();
-      if (!workingDir) {
-        this.inferenceError = i18n.t.workspace.codeNeedsProject;
+    if (this.workspaceMode === "code") {
+      if (!this.codeTabSupport.supported) {
+        this.inferenceError = this.codeTabSupport.reason ?? i18n.t.workspace.codeUnsupportedModel;
         return true;
       }
-      this.pendingCodeAccess = { prompt: trimmed, workingDir };
-      return true;
+      if (!options?.codeAccess) {
+        const workingDir = this.activeProjectMemory?.rootPath?.trim();
+        if (!workingDir) {
+          this.inferenceError = i18n.t.workspace.codeNeedsProject;
+          return true;
+        }
+        this.pendingCodeAccess = { prompt: trimmed, workingDir };
+        return true;
+      }
     }
     // One send, one stream: from here a second send is refused, through the model's load too.
     this.inferenceError = null;
@@ -1161,11 +1273,15 @@ export class StudioState {
 
       const route = mediaRoute(this.activeCapabilities, capturedModel.category, mediaDraft);
       if (!route && !trimmed && attachments.length === 0) return true;
+      const allowedChatInputs = route ? [] : chatInputs(this.activeCapabilities, mediaDraft);
+      const validChatAttachments = route
+        ? []
+        : attachments.filter((att) => allowedChatInputs.includes(att.kind));
       const request = route
         ? buildMediaRequest(this.activeCapabilities, route, trimmed, mediaDraft)
         : null;
       const spoken = route ? {} : buildSpokenReply(this.activeCapabilities, mediaDraft);
-      const files = route ? sentFiles(this.activeCapabilities, mediaDraft) : attachments;
+      const files = route ? sentFiles(this.activeCapabilities, mediaDraft) : validChatAttachments;
       const userMsg: StoredMessage = {
         id: makeId("msg"),
         role: "user",
@@ -1196,13 +1312,32 @@ export class StudioState {
         show([...thread, assistantMsg]);
 
         const historySlice = capturedModel.conversational ? thread.slice(0, -1) : [userMsg];
-        const sent = chatPayload(capturedInstructions || undefined, historySlice);
+        const sent = chatPayload(
+          capturedInstructions || undefined,
+          historySlice,
+          allowedChatInputs,
+        );
 
         const explicitMaxTokens =
           typeof this.settings.maxTokens === "number" &&
           Number.isFinite(this.settings.maxTokens) &&
           this.settings.maxTokens >= 1
             ? Math.floor(this.settings.maxTokens)
+            : undefined;
+
+        // Only send temperature / topP when the user changed them from Studio's defaults,
+        // so the container's own defaults (e.g. top_p = 0.8) are never silently overwritten.
+        const customTemperature =
+          typeof this.settings.temperature === "number" &&
+          Number.isFinite(this.settings.temperature) &&
+          this.settings.temperature !== DEFAULT_SETTINGS.temperature
+            ? this.settings.temperature
+            : undefined;
+        const customTopP =
+          typeof this.settings.topP === "number" &&
+          Number.isFinite(this.settings.topP) &&
+          this.settings.topP !== DEFAULT_SETTINGS.topP
+            ? this.settings.topP
             : undefined;
 
         const thinkingSupported = Boolean(this.activeCapabilities?.controls?.thinking?.supported);
@@ -1213,9 +1348,9 @@ export class StudioState {
             baseUrl: this.activeBaseUrl,
             model: capturedModel.slug,
             messages: sent.messages,
-            temperature: this.settings.temperature,
+            ...(customTemperature !== undefined ? { temperature: customTemperature } : {}),
             ...(explicitMaxTokens !== undefined ? { maxTokens: explicitMaxTokens } : {}),
-            topP: this.settings.topP,
+            ...(customTopP !== undefined ? { topP: customTopP } : {}),
             topK: this.settings.topK,
             repetitionPenalty: this.settings.repetitionPenalty,
             seed: this.settings.seed,
@@ -1253,10 +1388,10 @@ export class StudioState {
               try {
                 show(adoptCompaction(thread, sent, compaction));
               } catch (err: unknown) {
-                this.inferenceError = err instanceof Error ? err.message : String(err);
+                this.inferenceError = formatUserError(err);
               }
             } else if (ev.event === "error") {
-              this.inferenceError = ev.message;
+              this.inferenceError = formatUserError(ev.message);
             }
           },
         );
@@ -1292,7 +1427,7 @@ export class StudioState {
         this.inferenceError = said.replace("{option}", mediaLabel(i18n.t.media.labels, err.key));
         return false;
       } else {
-        this.inferenceError = err instanceof Error ? err.message : String(err);
+        this.inferenceError = formatUserError(err);
       }
     } finally {
       this.generating = false;
@@ -1312,7 +1447,11 @@ export class StudioState {
 
   async selectProject(projectId: string | null): Promise<void> {
     const seq = ++this.projectMemorySeq;
+    if (projectId !== this.activeProjectId) {
+      this.codeSessionPath = null;
+    }
     this.activeProjectId = projectId;
+    writeSavedProjectId(projectId);
     this.activeProjectMemory = null;
     if (!projectId) {
       return;
@@ -1421,7 +1560,7 @@ export class StudioState {
     }
   }
 
-  async runEngineUpgrade(): Promise<void> {
+  async runEngineUpgrade(branch?: "pytorch" | "triton"): Promise<void> {
     if (this.upgradePromise) return this.upgradePromise;
     this.upgrading = true;
     this.upgradeOutcome = null;
@@ -1435,7 +1574,7 @@ export class StudioState {
               phase: step === "python" ? "installingPython" : "settingUp",
             };
           }
-        });
+        }, branch);
         if (this.upgradeOutcome?.success) {
           this.clearStaleMaintenanceFailure();
         }
@@ -1488,22 +1627,281 @@ export class StudioState {
     this.nibuxStreamLastId[stream] = id;
   }
 
-  async launchNibux(prompt: string, grant: CodeAccessGrant): Promise<void> {
+  private updateCodeAssistant(
+    assistantId: string,
+    updater: (msg: CodeChatMessage) => CodeChatMessage,
+  ): void {
+    this.codeMessages = this.codeMessages.map((msg) =>
+      msg.id === assistantId ? updater(msg) : msg,
+    );
+  }
+
+  private applyNibuxChatEvent(assistantId: string, line: string): void {
+    const parsed = parseNibuxStreamEvent(line);
+    if (parsed.kind === "ignore" || parsed.kind === "needs_consent") return;
+
+    if (parsed.kind === "text") {
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        content: msg.content + parsed.text,
+      }));
+      return;
+    }
+    if (parsed.kind === "plain") {
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        content: msg.content ? `${msg.content}\n${parsed.text}` : parsed.text,
+      }));
+      return;
+    }
+    if (parsed.kind === "reasoning") {
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        reasoning: msg.reasoning ? `${msg.reasoning}${parsed.text}` : parsed.text,
+      }));
+      return;
+    }
+    if (parsed.kind === "call") {
+      const step: CodeToolStep = {
+        id: makeId("step"),
+        tool: parsed.tool,
+        title: parsed.title,
+        ...(parsed.details ? { details: parsed.details } : {}),
+        status: "running",
+      };
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        steps: [...(msg.steps ?? []), step],
+      }));
+      return;
+    }
+    if (parsed.kind === "decision") {
+      const isRefused = parsed.verdict === "ask" || parsed.verdict === "deny";
+      this.updateCodeAssistant(assistantId, (msg) => {
+        const steps = [...(msg.steps ?? [])];
+        let idx = -1;
+        for (let i = steps.length - 1; i >= 0; i--) {
+          if (steps[i].tool === parsed.tool && steps[i].status === "running") {
+            idx = i;
+            break;
+          }
+        }
+        if (idx !== -1) {
+          steps[idx] = {
+            ...steps[idx],
+            status: isRefused ? "refused" : "running",
+            ...(parsed.reason ? { statusReason: parsed.reason } : {}),
+          };
+        } else if (isRefused) {
+          steps.push({
+            id: makeId("step"),
+            tool: parsed.tool,
+            title: parsed.tool,
+            status: "refused",
+            ...(parsed.reason ? { statusReason: parsed.reason } : {}),
+          });
+        }
+        return { ...msg, steps };
+      });
+      return;
+    }
+    if (parsed.kind === "result") {
+      this.updateCodeAssistant(assistantId, (msg) => {
+        const steps = [...(msg.steps ?? [])];
+        let idx = -1;
+        for (let i = steps.length - 1; i >= 0; i--) {
+          if (steps[i].tool === parsed.tool && steps[i].status === "running") {
+            idx = i;
+            break;
+          }
+        }
+        if (idx === -1) {
+          for (let i = steps.length - 1; i >= 0; i--) {
+            if (
+              steps[i].tool === parsed.tool &&
+              steps[i].status === "refused" &&
+              !steps[i].output
+            ) {
+              idx = i;
+              break;
+            }
+          }
+        }
+        if (idx !== -1) {
+          const prev = steps[idx];
+          const nextStatus: CodeToolStep["status"] =
+            prev.status === "refused" ? "refused" : parsed.ok ? "done" : "error";
+          steps[idx] = {
+            ...prev,
+            status: nextStatus,
+            ...(parsed.output && !(prev.tool === "plan" && parsed.ok)
+              ? { output: parsed.output }
+              : {}),
+          };
+        } else {
+          steps.push({
+            id: makeId("step"),
+            tool: parsed.tool,
+            title: parsed.tool,
+            status: parsed.ok ? "done" : "error",
+            ...(parsed.output ? { output: parsed.output } : {}),
+          });
+        }
+        return { ...msg, steps };
+      });
+      return;
+    }
+    if (parsed.kind === "plan") {
+      const step: CodeToolStep = {
+        id: makeId("plan"),
+        tool: "plan",
+        title: parsed.title,
+        ...(parsed.details ? { details: parsed.details } : {}),
+        ...(parsed.steps.length > 0 ? { planSteps: parsed.steps } : {}),
+        status: parsed.fromCall ? "running" : "done",
+      };
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        steps: [...(msg.steps ?? []), step],
+      }));
+      return;
+    }
+    if (parsed.kind === "warning") {
+      this.updateCodeAssistant(assistantId, (msg) => {
+        const prev = msg.warnings ?? [];
+        if (prev.at(-1) === parsed.message) return msg;
+        return { ...msg, warnings: [...prev, parsed.message] };
+      });
+      return;
+    }
+    if (parsed.kind === "mcp") {
+      const step: CodeToolStep = {
+        id: makeId("mcp"),
+        tool: "mcp",
+        title: `MCP ${parsed.server}`,
+        status: parsed.ok ? "done" : "refused",
+        statusReason: parsed.message,
+      };
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        steps: [...(msg.steps ?? []), step],
+      }));
+      return;
+    }
+    if (parsed.kind === "compacted") {
+      const step: CodeToolStep = {
+        id: makeId("compact"),
+        tool: "compacted",
+        title:
+          parsed.summaryTokens !== undefined
+            ? `Context compacted (${parsed.summaryTokens} tokens)`
+            : "Context compacted",
+        status: "done",
+      };
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        steps: [...(msg.steps ?? []), step],
+      }));
+      return;
+    }
+    if (parsed.kind === "end") {
+      if (parsed.session) {
+        this.codeSessionPath = parsed.session;
+      }
+      this.updateCodeAssistant(assistantId, (msg) => {
+        const hasOutcomeFailure =
+          Boolean(parsed.outcome) &&
+          parsed.outcome !== "done" &&
+          parsed.outcome !== "needs_consent";
+        const nextContent =
+          parsed.answer ??
+          (msg.content.trim()
+            ? msg.content
+            : hasOutcomeFailure
+              ? (parsed.why ?? i18n.t.workspace.codeNotDone)
+              : msg.content);
+        const nextStatus: CodeChatMessage["status"] = hasOutcomeFailure
+          ? parsed.outcome === "refused"
+            ? "refused"
+            : "error"
+          : "done";
+        return {
+          ...msg,
+          content: nextContent,
+          status: nextStatus,
+        };
+      });
+      return;
+    }
+    if (parsed.kind === "error") {
+      this.updateCodeAssistant(assistantId, (msg) => ({
+        ...msg,
+        warnings: [...(msg.warnings ?? []), parsed.message],
+        status: "error",
+      }));
+    }
+  }
+
+  async launchNibux(prompt: string, grant: CodeAccessGrant, acceptSlow = false): Promise<void> {
     const capturedModel = this.selectedModel;
     if (!capturedModel) return;
     this.inferenceError = null;
     this.nibuxRunning = true;
+    const codeMessagesBeforeSend = this.codeMessages;
+    const userMsg: CodeChatMessage = {
+      id: makeId("cmsg"),
+      role: "user",
+      content: prompt,
+      createdAt: Date.now(),
+    };
+    const assistantId = makeId("cmsg");
+    const assistantMsg: CodeChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      steps: [],
+      warnings: [],
+      status: "running",
+      createdAt: Date.now(),
+    };
     try {
       const ready = await this.ensureModelReady(capturedModel);
       if (!ready) {
         this.nibuxRunning = false;
         return;
       }
+      this.codeMessages = [...codeMessagesBeforeSend, userMsg, assistantMsg];
       const taskId = makeId("nibux");
       this.nibuxTaskId = taskId;
       this.nibuxStreamLastId = {};
       // Kept apart from the shown lines, which are bounded: a refusal is never lost with them.
       const refused: string[] = [];
+      let consentRequested = false;
+      let stdoutConsentReason: string | null = null;
+      const openSlowPlanConsent = (rawReason: string): void => {
+        consentRequested = true;
+        this.nibuxStreamLastId = {};
+        this.nibuxRunning = false;
+        this.codeMessages = codeMessagesBeforeSend;
+        const reason = rawReason.trim() || i18n.t.slowPlanModal.warning;
+        this.pendingSlowPlanConsent = {
+          payload: {
+            error: "slow_plan_consent_required",
+            model: capturedModel.slug,
+            strategy: "slow_plan",
+            strategy_label: reason,
+            estimate_s: null,
+            estimate_display: null,
+            estimate_rate: null,
+            message: reason,
+          },
+          prompt,
+          retry: async () => {
+            this.selectedModel = capturedModel;
+            await this.launchNibux(prompt, grant, true);
+          },
+        };
+      };
       this.nibuxLogs = [
         ...this.nibuxLogs,
         {
@@ -1520,44 +1918,94 @@ export class StudioState {
           model: capturedModel.slug,
           workingDir: grant.workingDir,
           ...CODE_ACCESS_SETTINGS[grant.access],
+          ...(acceptSlow ? { acceptSlow: true } : {}),
+          ...(this.codeSessionPath ? { resume: this.codeSessionPath } : {}),
         },
         (ev) => {
           if (ev.event === "stdout") {
             const tool = refusedTool(ev.line);
             if (tool !== null && !refused.includes(tool)) refused.push(tool);
-            this.applyNibuxOutput("stdout", ev.line, ev.replace === true);
+            const parsedLine = parseNibuxStreamEvent(ev.line);
+            if (parsedLine.kind === "needs_consent") {
+              stdoutConsentReason = parsedLine.why ?? "";
+            }
+            this.applyNibuxOutput("stdout", formatNibuxLine(ev.line), ev.replace === true);
+            this.applyNibuxChatEvent(assistantId, ev.line);
           } else if (ev.event === "stderr") {
-            this.applyNibuxOutput("stderr", ev.line, ev.replace === true);
+            this.applyNibuxOutput("stderr", formatNibuxLine(ev.line), ev.replace === true);
+            const cleaned = cleanNibuxStderrLine(ev.line);
+            if (cleaned) {
+              this.updateCodeAssistant(assistantId, (msg) => {
+                const prev = msg.warnings ?? [];
+                if (prev.at(-1) === cleaned) return msg;
+                return { ...msg, warnings: [...prev, cleaned] };
+              });
+            }
+          } else if (ev.event === "needs_consent") {
+            openSlowPlanConsent(ev.reason);
           } else if (ev.event === "exited") {
             this.nibuxStreamLastId = {};
-            const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
-            const notDone =
-              refused.length > 0
-                ? `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`
-                : ev.exit_code === 0
-                  ? null
-                  : i18n.t.workspace.codeNotDone;
-            this.nibuxLogs = [
-              ...this.nibuxLogs,
-              {
-                id: makeId("log"),
-                stream: notDone === null ? "system" : "stderr",
-                text: notDone === null ? exited : `${exited} ${notDone}`,
-              },
-            ];
+            if (!consentRequested && ev.exit_code === 75 && stdoutConsentReason !== null) {
+              openSlowPlanConsent(stdoutConsentReason);
+              return;
+            }
+            if (!consentRequested) {
+              const exited = `[exited: ${ev.exit_code ?? "signal"}]`;
+              const notDone =
+                refused.length > 0
+                  ? `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`
+                  : ev.exit_code === 0
+                    ? null
+                    : i18n.t.workspace.codeNotDone;
+              this.nibuxLogs = [
+                ...this.nibuxLogs,
+                {
+                  id: makeId("log"),
+                  stream: notDone === null ? "system" : "stderr",
+                  text: notDone === null ? exited : `${exited} ${notDone}`,
+                },
+              ];
+              this.updateCodeAssistant(assistantId, (msg) => {
+                if (refused.length > 0) {
+                  const note = `${i18n.t.workspace.codeRefused} ${refused.join(", ")}`;
+                  const warnings = msg.warnings ?? [];
+                  return {
+                    ...msg,
+                    status: "refused",
+                    warnings: warnings.includes(note) ? warnings : [...warnings, note],
+                  };
+                }
+                if (ev.exit_code !== 0) {
+                  const warnings = msg.warnings ?? [];
+                  const note = i18n.t.workspace.codeNotDone;
+                  return {
+                    ...msg,
+                    status: "error",
+                    warnings: warnings.length === 0 && !msg.content.trim() ? [note] : warnings,
+                  };
+                }
+                return { ...msg, status: msg.status === "running" ? "done" : msg.status };
+              });
+            }
             this.nibuxRunning = false;
           } else if (ev.event === "error") {
             this.nibuxStreamLastId = {};
+            const cleaned = formatUserError(ev.message);
             this.nibuxLogs = [
               ...this.nibuxLogs,
-              { id: makeId("log"), stream: "stderr", text: ev.message },
+              { id: makeId("log"), stream: "stderr", text: cleaned },
             ];
+            this.updateCodeAssistant(assistantId, (msg) => ({
+              ...msg,
+              status: "error",
+              warnings: [...(msg.warnings ?? []), cleaned],
+            }));
             this.nibuxRunning = false;
           }
         },
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUserError(err);
       this.inferenceError = msg;
       this.nibuxLogs = [
         ...this.nibuxLogs,
@@ -1567,6 +2015,11 @@ export class StudioState {
           text: msg,
         },
       ];
+      this.updateCodeAssistant(assistantId, (m) => ({
+        ...m,
+        status: "error",
+        warnings: [...(m.warnings ?? []), msg],
+      }));
       this.nibuxRunning = false;
     }
   }

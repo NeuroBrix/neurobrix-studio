@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n } from "#lib/i18n/index.svelte.js";
   import type { EngineAvailability } from "#lib/services/engine-discovery.js";
 
   interface Props {
@@ -9,21 +10,22 @@
   let { availability, refresh }: Props = $props();
 </script>
 
-<!-- Placeholder until the workspace design is defined; the six states must stay distinguishable. -->
 {#if availability.state === "compatible"}
-  <p>NeuroBrix engine ready - version {availability.engine_version}.</p>
+  <p>{i18n.t.engineStatus.ready.replace("{version}", availability.engine_version)}</p>
 {:else if availability.state === "incompatible"}
   <p>
-    Engine {availability.engine_version} is outside the tested range ({availability.supported_range}).
+    {i18n.t.engineStatus.incompatible
+      .replace("{version}", availability.engine_version)
+      .replace("{range}", availability.supported_range)}
   </p>
 {:else if availability.state === "absent"}
-  <p>No NeuroBrix engine found on this computer.</p>
+  <p>{i18n.t.engineStatus.absent}</p>
 {:else if availability.state === "unsupported"}
   <p>{availability.reason}</p>
 {:else if availability.state === "unavailable"}
-  <p>Engine status unavailable: {availability.reason}</p>
-  <button type="button" onclick={refresh}>Check again</button>
+  <p>{i18n.t.engineStatus.unavailable.replace("{reason}", availability.reason)}</p>
+  <button type="button" onclick={refresh}>{i18n.t.engineStatus.checkAgain}</button>
 {:else}
-  <p>Engine sent an unrecognized status: {availability.reason}</p>
-  <button type="button" onclick={refresh}>Check again</button>
+  <p>{i18n.t.engineStatus.unrecognized.replace("{reason}", availability.reason)}</p>
+  <button type="button" onclick={refresh}>{i18n.t.engineStatus.checkAgain}</button>
 {/if}

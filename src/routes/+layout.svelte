@@ -34,9 +34,9 @@
 
   const pageName = $derived(
     page.status === 404
-      ? "Page not found"
+      ? i18n.t.errorPage.notFoundTitle
       : page.error
-        ? "Unable to open page"
+        ? i18n.t.errorPage.genericTitle
         : activePage
           ? navLabel(activePage.href)
           : undefined,
@@ -145,6 +145,38 @@
   </header>
 
   <main id="main-content" tabindex="-1" class="flex min-w-0 flex-col space-y-6 p-6 md:p-8">
+    {#if studio.studioReleaseCheck?.updateAvailable && studio.studioReleaseCheck.latestVersion && !studio.studioUpdateDismissed}
+      <div
+        role="status"
+        data-testid="studio-update-banner"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/10 px-4 py-2.5 text-xs"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium">
+            {i18n.t.settings.studioUpdateBanner.replace(
+              "{version}",
+              studio.studioReleaseCheck.latestVersion,
+            )}
+          </span>
+          <a
+            href={studio.studioReleaseCheck.downloadUrl || "https://neurobrix.org/studio"}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="font-semibold text-primary underline underline-offset-2"
+          >
+            {i18n.t.settings.studioUpdateLink}
+          </a>
+        </div>
+        <button
+          type="button"
+          onclick={() => studio.dismissStudioUpdate()}
+          class="rounded border px-2 py-0.5 text-[11px] hover:bg-background/60"
+        >
+          {i18n.t.settings.engineNoticeDismiss}
+        </button>
+      </div>
+    {/if}
+
     {#if studio.engineMaintenance}
       <EngineMaintenanceNotice
         notice={studio.engineMaintenance}
@@ -154,7 +186,7 @@
 
     {#if titleError}
       <p role="alert" class="rounded-md border border-destructive p-3 text-sm">
-        The window title could not be updated. Reopen Studio to try again.
+        {i18n.t.errorPage.windowTitleError}
       </p>
     {/if}
 

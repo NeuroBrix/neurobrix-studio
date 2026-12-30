@@ -208,6 +208,17 @@
   {/if}
 
   <div class="space-y-6">
+    {#if filteredFamilies.length === 0 && !studio.catalogLoading}
+      <p
+        role="status"
+        data-testid="models-empty-state"
+        class="rounded-xl border bg-muted/20 p-6 text-center text-sm text-muted-foreground"
+      >
+        {studio.catalog.families.length > 0
+          ? i18n.t.models.noMatchingModels
+          : i18n.t.models.hubOffline}
+      </p>
+    {/if}
     {#each filteredFamilies as group (group.id)}
       <div class="space-y-3">
         <h2 class="text-lg font-semibold">

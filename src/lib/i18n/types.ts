@@ -55,6 +55,9 @@ export interface Messages {
     stopped: string;
     modelError: string;
     modelLoadedOther: string;
+    notLoaded: string;
+    workspaceModeLabel: string;
+    closeModelMenu: string;
     loadingLine: string;
     unloadingLine: string;
     promptLabel: string;
@@ -75,6 +78,7 @@ export interface Messages {
     engineNoteLabel: string;
     statelessNotice: string;
     mediaPending: string;
+    speechPending: string;
     codeAgentBanner: string;
     nibuxMissing: string;
     nibuxInstall: string;
@@ -84,6 +88,15 @@ export interface Messages {
     codeNeedsProject: string;
     codeNotDone: string;
     codeRefused: string;
+    codeUnsupportedModel: string;
+    codeNewSession: string;
+    codeSessionActive: string;
+    codeEmptyHint: string;
+    codeToolStepRunning: string;
+    codeToolStepDone: string;
+    codeToolStepError: string;
+    codeToolStepRefused: string;
+    codePlanTitle: string;
     projectLabel: string;
     noProject: string;
     editMemory: string;
@@ -95,6 +108,8 @@ export interface Messages {
     torchPreflightMissingUnknownExpected: string;
     torchPreflightSwitchTriton: string;
     torchPreflightSwitchedNotice: string;
+    torchPreflightInstallPyTorch: string;
+    torchPreflightInstallingPyTorch: string;
     torchPreflightInstallHint: string;
     torchPreflightDismiss: string;
     thinkingToggle: string;
@@ -105,6 +120,7 @@ export interface Messages {
   };
   media: {
     attach: string;
+    attachUnsupported: string;
     remove: string;
     options: string;
     advanced: string;
@@ -196,8 +212,6 @@ export interface Messages {
       cliTaskFailed: string;
     };
     licenseLabel: string;
-    formGatedLicenseNotice: string;
-    formGatedLicenseCheckbox: string;
     confirmDownload: string;
     cancel: string;
     done: string;
@@ -226,6 +240,7 @@ export interface Messages {
     strategyLabel: string;
     estimateLabel: string;
     noEstimate: string;
+    settingsHint: string;
     accept: string;
     cancel: string;
   };
@@ -255,8 +270,10 @@ export interface Messages {
     "formal-math": string;
     medical: string;
     "text-to-image": string;
+    "image-editing": string;
     "text-to-video": string;
     "image-to-video": string;
+    "video-to-video": string;
     "video-editing": string;
     "photo-restoration": string;
     "super-resolution": string;
@@ -385,6 +402,19 @@ export interface Messages {
     ssdStreamBudgetPlaceholder: string;
     chunkedPrefillLabel: string;
     chunkedPrefillPlaceholder: string;
+    ropeFactorLabel: string;
+    ropeFactorPlaceholder: string;
+    hicacheL2Label: string;
+    hicacheL2Placeholder: string;
+    hicacheL3Label: string;
+    hicacheL3Placeholder: string;
+    maxConcurrentLabel: string;
+    maxConcurrentPlaceholder: string;
+    noCompactLabel: string;
+    restartRequiredBanner: string;
+    restartNow: string;
+    studioUpdateBanner: string;
+    studioUpdateLink: string;
     generationSection: string;
     temperatureLabel: string;
     maxTokensLabel: string;
@@ -448,5 +478,34 @@ export interface Messages {
     keepArchiveLabel: string;
     keepArchiveHelp: string;
     reading: string;
+  };
+  engineStatus: {
+    ready: string;
+    incompatible: string;
+    absent: string;
+    unavailable: string;
+    unrecognized: string;
+    checkAgain: string;
+  };
+  appInfo: {
+    heading: string;
+    subtitle: string;
+    loading: string;
+    refreshing: string;
+    loaded: string;
+    version: string;
+    os: string;
+    architecture: string;
+    lastResult: string;
+    refresh: string;
+    tryAgain: string;
+  };
+  errorPage: {
+    notFoundTitle: string;
+    notFoundBody: string;
+    genericTitle: string;
+    genericBody: string;
+    returnToWorkspace: string;
+    windowTitleError: string;
   };
 }

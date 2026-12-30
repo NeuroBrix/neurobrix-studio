@@ -192,57 +192,6 @@ export type ServeStatus =
     }
   | { state: "failed"; reason: string; diagnostics?: string };
 
-const FORM_GATED_LICENSE_PATTERNS = [
-  "gemma",
-  "medgemma",
-  "llama",
-  "flux-1-dev",
-  "flux.1-dev",
-  "flux-dev",
-  "health-ai",
-  "hai-def",
-  "stability ai",
-  "stability-ai",
-  "stabilityai",
-];
-
-const LICENSE_ACCEPTANCE_STORAGE_KEY = "neurobrix.studio.formGatedLicenses.v1";
-
-/** Return true when a model license requires explicit tier-2 form-gated confirmation. */
-export function isFormGatedLicense(license: string | null | undefined): boolean {
-  const norm = (license ?? "").trim().toLowerCase();
-  if (!norm) return false;
-  return FORM_GATED_LICENSE_PATTERNS.some((pat) => norm.includes(pat));
-}
-
-function licenseAcceptanceKey(slug: string, license: string): string {
-  return `${slug.trim().toLowerCase()}::${license.trim().toLowerCase()}`;
-}
-
-export function hasAcceptedFormGatedLicense(slug: string, license: string): boolean {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    const raw = localStorage.getItem(LICENSE_ACCEPTANCE_STORAGE_KEY);
-    if (!raw) return false;
-    const map = JSON.parse(raw) as Record<string, number>;
-    return typeof map[licenseAcceptanceKey(slug, license)] === "number";
-  } catch {
-    return false;
-  }
-}
-
-export function recordFormGatedLicenseAcceptance(slug: string, license: string): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    const raw = localStorage.getItem(LICENSE_ACCEPTANCE_STORAGE_KEY);
-    const map: Record<string, number> = raw ? (JSON.parse(raw) as Record<string, number>) : {};
-    map[licenseAcceptanceKey(slug, license)] = Date.now();
-    localStorage.setItem(LICENSE_ACCEPTANCE_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore storage quota errors in restricted webview environments.
-  }
-}
-
 export interface UpgradeOutcome {
   success: boolean;
   message: string;
@@ -399,8 +348,774 @@ export type NibuxStreamEvent =
   | { event: "started"; task_id: string }
   | { event: "stdout"; task_id: string; line: string; replace?: boolean }
   | { event: "stderr"; task_id: string; line: string; replace?: boolean }
+  | { event: "needs_consent"; task_id: string; reason: string }
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
+
+export interface CodePlanStep {
+  text: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+export interface CodeToolStep {
+  id: string;
+  tool: string;
+  title: string;
+  details?: string;
+  output?: string;
+  status: "running" | "done" | "error" | "refused";
+  statusReason?: string;
+  planSteps?: CodePlanStep[];
+}
+
+export interface CodeChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  reasoning?: string;
+  steps?: CodeToolStep[];
+  warnings?: string[];
+  status?: "running" | "done" | "error" | "refused";
+  createdAt: number;
+}
+
+export type ParsedNibuxEvent =
+  | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string }
+  | { kind: "call"; tool: string; title: string; details?: string }
+  | { kind: "decision"; tool: string; verdict: "allow" | "ask" | "deny"; reason?: string }
+  | { kind: "result"; tool: string; ok: boolean; output?: string }
+  | { kind: "plan"; title: string; steps: CodePlanStep[]; details?: string; fromCall?: boolean }
+  | { kind: "warning"; message: string }
+  | { kind: "mcp"; server: string; message: string; ok: boolean }
+  | { kind: "compacted"; summaryTokens?: number }
+  | { kind: "end"; answer?: string; outcome?: string; why?: string; session?: string }
+  | { kind: "error"; message: string }
+  | { kind: "needs_consent"; why?: string }
+  | { kind: "ignore" }
+  | { kind: "plain"; text: string };
+
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, "g");
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE_RE, "");
+}
+
+function parseToolArgs(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function formatToolActionTitle(tool: string, argsObj: Record<string, unknown> | null): string {
+  const normalized = tool.trim().toLowerCase();
+  const strArg = (...keys: string[]): string | null => {
+    if (!argsObj) return null;
+    for (const k of keys) {
+      const val = argsObj[k];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    return null;
+  };
+  const target = strArg("path", "file", "file_path", "filepath", "target", "dir", "directory");
+  const cmd = strArg("command", "cmd");
+  const query = strArg("pattern", "query", "glob", "search", "regex");
+  const clip = (s: string, max = 72) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+  if (normalized === "read" || normalized === "read_file" || normalized === "view") {
+    return target ? `Read ${clip(target)}` : "Read file";
+  }
+  if (normalized === "create" || normalized === "create_file") {
+    return target ? `Create ${clip(target)}` : "Create file";
+  }
+  if (normalized === "write" || normalized === "write_file") {
+    return target ? `Write ${clip(target)}` : "Write file";
+  }
+  if (
+    normalized === "edit" ||
+    normalized === "edit_file" ||
+    normalized === "replace" ||
+    normalized === "patch"
+  ) {
+    return target ? `Edit ${clip(target)}` : "Edit file";
+  }
+  if (normalized === "delete" || normalized === "delete_file" || normalized === "remove") {
+    return target ? `Delete ${clip(target)}` : "Delete file";
+  }
+  if (
+    normalized === "shell" ||
+    normalized === "bash" ||
+    normalized === "run" ||
+    normalized === "exec" ||
+    normalized === "command" ||
+    normalized === "run_command"
+  ) {
+    return cmd ? `Run command: ${clip(cmd)}` : "Run command";
+  }
+  if (
+    normalized === "search" ||
+    normalized === "grep" ||
+    normalized === "ripgrep" ||
+    normalized === "find" ||
+    normalized === "glob"
+  ) {
+    const what = query ?? target;
+    return what ? `Search ${clip(what)}` : "Search workspace";
+  }
+  if (normalized === "list" || normalized === "ls" || normalized === "list_dir") {
+    return target ? `List ${clip(target)}` : "List files";
+  }
+  const label = tool
+    .trim()
+    .replace(/[_-]+/g, " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+  const hint = target ?? cmd ?? query;
+  return hint ? `${label}: ${clip(hint)}` : label || "Tool step";
+}
+
+function formatToolArgsDetails(
+  raw: unknown,
+  argsObj: Record<string, unknown> | null,
+): string | undefined {
+  if (argsObj) {
+    const lines: string[] = [];
+    for (const [k, val] of Object.entries(argsObj)) {
+      if (val === undefined || val === null) continue;
+      if (typeof val === "string") {
+        const clean = val.trim();
+        if (!clean) continue;
+        lines.push(`${k}: ${clean.length > 240 ? `${clean.slice(0, 239)}…` : clean}`);
+      } else if (typeof val === "number" || typeof val === "boolean") {
+        lines.push(`${k}: ${String(val)}`);
+      } else if (Array.isArray(val)) {
+        const parts = val
+          .map((item) => {
+            if (typeof item === "string") return item.trim();
+            if (typeof item === "number" || typeof item === "boolean") return String(item);
+            if (item && typeof item === "object" && !Array.isArray(item)) {
+              const obj = item as Record<string, unknown>;
+              const text =
+                (typeof obj.text === "string" && obj.text.trim()) ||
+                (typeof obj.title === "string" && obj.title.trim()) ||
+                (typeof obj.name === "string" && obj.name.trim()) ||
+                (typeof obj.path === "string" && obj.path.trim()) ||
+                "";
+              if (text) return text;
+            }
+            return "";
+          })
+          .filter(Boolean);
+        const joined = parts.join(", ");
+        if (joined) {
+          lines.push(`${k}: ${joined.length > 200 ? `${joined.slice(0, 199)}…` : joined}`);
+        }
+      }
+    }
+    return lines.length > 0 ? lines.join("\n") : undefined;
+  }
+  if (typeof raw === "string") {
+    const clean = raw.trim();
+    if (clean && !clean.startsWith("{")) {
+      return clean.length > 240 ? `${clean.slice(0, 239)}…` : clean;
+    }
+  }
+  return undefined;
+}
+
+function parsePlanSteps(raw: unknown): CodePlanStep[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CodePlanStep[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      out.push({ text: item.trim(), status: "pending" });
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      const text =
+        (typeof obj.text === "string" && obj.text.trim()) ||
+        (typeof obj.step === "string" && obj.step.trim()) ||
+        (typeof obj.title === "string" && obj.title.trim()) ||
+        (typeof obj.description === "string" && obj.description.trim()) ||
+        (typeof obj.content === "string" && obj.content.trim()) ||
+        "";
+      if (!text) continue;
+      const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+      let status: CodePlanStep["status"] = "pending";
+      if (
+        obj.done === true ||
+        obj.completed === true ||
+        rawStatus === "done" ||
+        rawStatus === "completed"
+      ) {
+        status = "done";
+      } else if (
+        rawStatus === "doing" ||
+        rawStatus === "in_progress" ||
+        rawStatus === "running" ||
+        rawStatus === "active"
+      ) {
+        status = "in_progress";
+      }
+      out.push({ text, status });
+    }
+  }
+  return out;
+}
+
+/**
+ * Parse one `nibux exec --output stream-json` stdout line into a structured conversational event.
+ * Never returns raw JSON or raw OpenAI payloads as visible user text.
+ */
+export function parseNibuxStreamEvent(line: string): ParsedNibuxEvent {
+  const clean = stripAnsi(line);
+  const trimmed = clean.trim();
+  if (!trimmed) return { kind: "ignore" };
+  if (trimmed.startsWith("{")) {
+    if (!trimmed.endsWith("}")) {
+      // Partial JSON chunk while a line is still streaming: never show raw JSON to the user.
+      return { kind: "ignore" };
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { kind: "ignore" };
+      }
+      const ev = typeof parsed.event === "string" ? parsed.event.trim().toLowerCase() : null;
+      const outcome = typeof parsed.outcome === "string" ? parsed.outcome.trim() : undefined;
+      const why =
+        typeof parsed.why === "string" && parsed.why.trim() ? parsed.why.trim() : undefined;
+
+      if (outcome === "needs_consent") {
+        return { kind: "needs_consent", why };
+      }
+      if (ev === "text" || ev === "assistant" || ev === "message" || ev === "final") {
+        const text =
+          typeof parsed.text === "string"
+            ? parsed.text
+            : typeof parsed.content === "string"
+              ? parsed.content
+              : typeof parsed.delta === "string"
+                ? parsed.delta
+                : "";
+        return text ? { kind: "text", text } : { kind: "ignore" };
+      }
+      if (ev === "thought" || ev === "thinking" || ev === "reasoning") {
+        const text =
+          typeof parsed.text === "string"
+            ? parsed.text
+            : typeof parsed.content === "string"
+              ? parsed.content
+              : "";
+        return text ? { kind: "reasoning", text } : { kind: "ignore" };
+      }
+      if (ev === "call") {
+        const tool =
+          (typeof parsed.tool === "string" && parsed.tool.trim()) ||
+          (typeof parsed.name === "string" && parsed.name.trim()) ||
+          "tool";
+        const rawArgs = parsed.args ?? parsed.arguments ?? parsed.input;
+        const argsObj = parseToolArgs(rawArgs);
+        if (tool.toLowerCase() === "plan") {
+          const steps = parsePlanSteps(
+            argsObj?.items ?? argsObj?.steps ?? argsObj?.tasks ?? argsObj?.plan ?? [],
+          );
+          const doneCount = steps.filter((s) => s.status === "done").length;
+          const title = steps.length > 0 ? `Plan (${doneCount}/${steps.length})` : "Plan updated";
+          return {
+            kind: "plan",
+            title,
+            steps,
+            fromCall: true,
+          };
+        }
+        return {
+          kind: "call",
+          tool,
+          title: formatToolActionTitle(tool, argsObj),
+          details: formatToolArgsDetails(rawArgs, argsObj),
+        };
+      }
+      if (ev === "decision") {
+        const tool =
+          (typeof parsed.tool === "string" && parsed.tool.trim()) ||
+          (typeof parsed.name === "string" && parsed.name.trim()) ||
+          "tool";
+        const rawVerdict =
+          typeof parsed.verdict === "string" ? parsed.verdict.trim().toLowerCase() : "allow";
+        const verdict: "allow" | "ask" | "deny" =
+          rawVerdict === "deny" ? "deny" : rawVerdict === "ask" ? "ask" : "allow";
+        const reason =
+          (typeof parsed.note === "string" && parsed.note.trim()) ||
+          (typeof parsed.reason === "string" && parsed.reason.trim()) ||
+          (typeof parsed.why === "string" && parsed.why.trim()) ||
+          (typeof parsed.rule === "string" && parsed.rule.trim()) ||
+          undefined;
+        return { kind: "decision", tool, verdict, reason };
+      }
+      if (ev === "result" || ev === "tool_result") {
+        const tool =
+          (typeof parsed.tool === "string" && parsed.tool.trim()) ||
+          (typeof parsed.name === "string" && parsed.name.trim()) ||
+          "tool";
+        const ok = !(
+          parsed.is_error === true ||
+          parsed.ok === false ||
+          typeof parsed.error === "string"
+        );
+        const rawOut =
+          typeof parsed.error === "string"
+            ? parsed.error
+            : typeof parsed.output === "string"
+              ? parsed.output
+              : typeof parsed.summary === "string"
+                ? parsed.summary
+                : typeof parsed.result === "string"
+                  ? parsed.result
+                  : typeof parsed.content === "string"
+                    ? parsed.content
+                    : "";
+        const cleanedOut = stripAnsi(rawOut).trim();
+        return {
+          kind: "result",
+          tool,
+          ok,
+          output: cleanedOut || undefined,
+        };
+      }
+      if (ev === "warning") {
+        const message =
+          (typeof parsed.text === "string" && parsed.text.trim()) ||
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          "";
+        return message ? { kind: "warning", message: stripAnsi(message) } : { kind: "ignore" };
+      }
+      if (ev === "mcp") {
+        const server = (typeof parsed.server === "string" && parsed.server.trim()) || "mcp";
+        const refused =
+          (typeof parsed.refused === "string" && parsed.refused.trim()) ||
+          (typeof parsed.error === "string" && parsed.error.trim()) ||
+          "";
+        const status =
+          refused ||
+          (typeof parsed.status === "string" && parsed.status.trim()) ||
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          "connected";
+        return {
+          kind: "mcp",
+          server,
+          message: stripAnsi(status),
+          ok: !refused,
+        };
+      }
+      if (ev === "compacted") {
+        const tokens =
+          typeof parsed.summary_tokens === "number" && Number.isFinite(parsed.summary_tokens)
+            ? parsed.summary_tokens
+            : undefined;
+        return { kind: "compacted", summaryTokens: tokens };
+      }
+      if (ev === "plan") {
+        const steps = parsePlanSteps(
+          parsed.steps ??
+            parsed.items ??
+            parsed.tasks ??
+            (Array.isArray(parsed.plan) ? parsed.plan : []),
+        );
+        const rawText =
+          typeof parsed.summary === "string"
+            ? parsed.summary.trim()
+            : typeof parsed.plan === "string"
+              ? parsed.plan.trim()
+              : typeof parsed.text === "string"
+                ? parsed.text.trim()
+                : "";
+        const doneCount = steps.filter((s) => s.status === "done").length;
+        const title = steps.length > 0 ? `Plan (${doneCount}/${steps.length})` : "Plan updated";
+        return {
+          kind: "plan",
+          title,
+          steps,
+          details: rawText || undefined,
+        };
+      }
+      if (ev === "end") {
+        const answer =
+          typeof parsed.answer === "string" && parsed.answer.trim()
+            ? stripAnsi(parsed.answer).trim()
+            : undefined;
+        const session =
+          typeof parsed.session === "string" && parsed.session.trim()
+            ? parsed.session.trim()
+            : undefined;
+        return { kind: "end", answer, outcome, why, session };
+      }
+      if (ev === "error") {
+        const msg =
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          (typeof parsed.error === "string" && parsed.error.trim()) ||
+          (typeof parsed.detail === "string" && parsed.detail.trim()) ||
+          "";
+        return msg ? { kind: "error", message: formatUserError(msg) } : { kind: "ignore" };
+      }
+      // OpenAI-style chunk fallback if ever emitted: extract only human text, never raw JSON.
+      if (Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+        const first = parsed.choices[0] as Record<string, unknown> | undefined;
+        const delta = first?.delta as Record<string, unknown> | undefined;
+        const message = first?.message as Record<string, unknown> | undefined;
+        const content =
+          typeof delta?.content === "string"
+            ? delta.content
+            : typeof message?.content === "string"
+              ? message.content
+              : "";
+        return content ? { kind: "text", text: content } : { kind: "ignore" };
+      }
+      return { kind: "ignore" };
+    } catch {
+      return { kind: "ignore" };
+    }
+  }
+  return { kind: "plain", text: trimmed };
+}
+
+/** Clean a `nibux` stderr line for human display (strips ANSI noise and raw JSON envelopes). */
+export function cleanNibuxStderrLine(line: string): string {
+  const cleaned = stripAnsi(line).trim();
+  if (!cleaned) return "";
+  if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
+    const parsed = parseNibuxStreamEvent(cleaned);
+    if (parsed.kind === "error") return parsed.message;
+    if (parsed.kind === "needs_consent") return "";
+    const extracted = formatUserError(cleaned);
+    return extracted !== cleaned ? extracted : "";
+  }
+  return formatUserError(cleaned);
+}
+
+const NON_TOOL_MODEL_CATEGORIES = new Set([
+  "IMAGE",
+  "VIDEO",
+  "TTS",
+  "STT",
+  "MUSIC",
+  "UPSCALER",
+  "AUDIO",
+  "EMBEDDING",
+]);
+
+/**
+ * Determine whether the selected/loaded model supports chat + tool calling required by NBX Code.
+ * Accepts all general, code, reasoning, medical, scientific LLMs and frontier multimodal models
+ * (VLM, MULTIMODAL, AUDIO_LLM); refuses pure media models or models explicitly declaring no tool support.
+ */
+export function checkCodeTabSupport(
+  model: CatalogModel | null,
+  capabilities: ModelCapabilities | null,
+): { supported: boolean; reason: string | null } {
+  if (model && !model.conversational) {
+    return { supported: false, reason: null };
+  }
+  if (capabilities) {
+    const familyUpper = capabilities.family.trim().toUpperCase();
+    if (NON_TOOL_MODEL_CATEGORIES.has(familyUpper)) {
+      return { supported: false, reason: null };
+    }
+    const toolChoice = capabilities.tool_choice ?? capabilities.toolChoice;
+    if (Array.isArray(toolChoice) && toolChoice.length === 0) {
+      return { supported: false, reason: null };
+    }
+    if (
+      capabilities.tools === false ||
+      capabilities.tool_calling === false ||
+      capabilities.toolCalling === false
+    ) {
+      return { supported: false, reason: null };
+    }
+    const reqOpts = getRequestOptions(capabilities);
+    if (reqOpts?.tools && !reqOpts.tools.supported) {
+      return { supported: false, reason: reqOpts.tools.reason ?? null };
+    }
+    if (reqOpts?.tool_choice && !reqOpts.tool_choice.supported) {
+      return { supported: false, reason: reqOpts.tool_choice.reason ?? null };
+    }
+    return { supported: true, reason: null };
+  }
+  if (!model) return { supported: true, reason: null };
+  const categoryUpper = model.category.trim().toUpperCase();
+  if (NON_TOOL_MODEL_CATEGORIES.has(categoryUpper) || !model.conversational) {
+    return { supported: false, reason: null };
+  }
+  return { supported: true, reason: null };
+}
+
+/** Format a JSON stream event line from `nibux` into a human-readable line. */
+export function formatNibuxLine(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return line;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return line;
+    const ev = typeof parsed.event === "string" ? parsed.event : null;
+    const outcome = typeof parsed.outcome === "string" ? parsed.outcome : null;
+    if (outcome === "needs_consent") {
+      const why = typeof parsed.why === "string" && parsed.why.trim() ? parsed.why.trim() : "";
+      return why ? `[consent required] ${why}` : "[consent required]";
+    }
+    if (ev === "call") {
+      const tool =
+        typeof parsed.tool === "string"
+          ? parsed.tool
+          : typeof parsed.name === "string"
+            ? parsed.name
+            : "tool";
+      const args = parsed.args ?? parsed.arguments ?? parsed.input;
+      const summary =
+        typeof args === "string"
+          ? args
+          : args && typeof args === "object"
+            ? Object.entries(args as Record<string, unknown>)
+                .slice(0, 3)
+                .map(([k, val]) => `${k}=${typeof val === "string" ? val : JSON.stringify(val)}`)
+                .join(", ")
+            : "";
+      return summary ? `> ${tool}(${summary})` : `> ${tool}()`;
+    }
+    if (ev === "result" || ev === "tool_result") {
+      const tool =
+        typeof parsed.tool === "string"
+          ? parsed.tool
+          : typeof parsed.name === "string"
+            ? parsed.name
+            : "result";
+      const ok = parsed.ok === false || parsed.error ? "error" : "ok";
+      const detail =
+        typeof parsed.error === "string"
+          ? parsed.error
+          : typeof parsed.output === "string"
+            ? parsed.output.slice(0, 160)
+            : typeof parsed.summary === "string"
+              ? parsed.summary
+              : "";
+      return detail ? `< ${tool} [${ok}]: ${detail}` : `< ${tool} [${ok}]`;
+    }
+    if (ev === "thought" || ev === "thinking" || ev === "reasoning") {
+      const text =
+        typeof parsed.text === "string"
+          ? parsed.text
+          : typeof parsed.content === "string"
+            ? parsed.content
+            : "";
+      return text ? `[thinking] ${text}` : line;
+    }
+    if (ev === "message" || ev === "assistant" || ev === "text" || ev === "final") {
+      const text =
+        typeof parsed.text === "string"
+          ? parsed.text
+          : typeof parsed.content === "string"
+            ? parsed.content
+            : "";
+      return text || line;
+    }
+    if (ev === "error") {
+      const msg =
+        typeof parsed.message === "string"
+          ? parsed.message
+          : typeof parsed.error === "string"
+            ? parsed.error
+            : "";
+      return msg ? `[error] ${msg}` : line;
+    }
+    if (ev === "refused") {
+      const tool = typeof parsed.tool === "string" ? parsed.tool : "";
+      const why = typeof parsed.reason === "string" ? parsed.reason : "";
+      return tool ? `[refused] ${tool}${why ? `: ${why}` : ""}` : line;
+    }
+    if (ev) {
+      const msg =
+        typeof parsed.message === "string"
+          ? parsed.message
+          : typeof parsed.detail === "string"
+            ? parsed.detail
+            : "";
+      return msg ? `[${ev}] ${msg}` : `[${ev}]`;
+    }
+  } catch {
+    // Not valid JSON, return as-is.
+  }
+  return line;
+}
+
+/** Extract a clean human-readable message from raw error strings that may embed JSON payloads. */
+export function formatUserError(raw: unknown): string {
+  const text = raw instanceof Error ? raw.message : String(raw ?? "");
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  const jsonStart = trimmed.indexOf("{");
+  const jsonEnd = trimmed.lastIndexOf("}");
+  if (jsonStart !== -1 && jsonEnd > jsonStart) {
+    const prefix = trimmed
+      .slice(0, jsonStart)
+      .replace(/[:\s]+$/, "")
+      .trim();
+    const candidate = trimmed.slice(jsonStart, jsonEnd + 1);
+    try {
+      const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      const nestedError =
+        parsed.error && typeof parsed.error === "object" && !Array.isArray(parsed.error)
+          ? (parsed.error as Record<string, unknown>)
+          : null;
+      const extracted =
+        (typeof nestedError?.message === "string" && nestedError.message.trim()) ||
+        (typeof parsed.detail === "string" && parsed.detail.trim()) ||
+        (typeof parsed.message === "string" && parsed.message.trim()) ||
+        (typeof parsed.error === "string" && parsed.error.trim()) ||
+        null;
+      if (extracted) {
+        return prefix ? `${prefix}: ${extracted}` : extracted;
+      }
+    } catch {
+      // Keep original text if JSON is incomplete or malformed.
+    }
+  }
+  return trimmed;
+}
+
+/** Filter out internal or auto-generated machine-hash hardware profiles from user-facing lists. */
+export function filterHardwareProfiles(profiles: readonly string[]): string[] {
+  return profiles.filter((p) => {
+    const trimmed = p.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith("_")) return false;
+    if (/^default-[0-9a-f]{6,}$/i.test(trimmed)) return false;
+    return true;
+  });
+}
+
+export interface ExtraServeTuning {
+  ropeFactor: number | null;
+  hicacheL2Mb: number | null;
+  hicacheL3Dir: string;
+  maxConcurrent: number | null;
+  noCompact: boolean;
+}
+
+const MANAGED_EXTRA_VALUE_FLAGS = new Set([
+  "--rope-factor",
+  "--hicache-l2-mb",
+  "--hicache-l3-dir",
+  "--max-concurrent",
+]);
+
+function splitFlagTokens(raw: string): string[] {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Parse dedicated serve tuning flags out of `extraServeFlags`. */
+export function parseExtraServeTuning(extraServeFlags: string): ExtraServeTuning {
+  const tokens = splitFlagTokens(extraServeFlags);
+  let ropeFactor: number | null = null;
+  let hicacheL2Mb: number | null = null;
+  let hicacheL3Dir = "";
+  let maxConcurrent: number | null = null;
+  let noCompact = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "--no-compact") {
+      noCompact = true;
+      continue;
+    }
+    let name = tok;
+    let value: string | undefined;
+    const eq = tok.indexOf("=");
+    if (eq > 0) {
+      name = tok.slice(0, eq);
+      value = tok.slice(eq + 1);
+    } else if (MANAGED_EXTRA_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+      value = tokens[i + 1];
+      i += 1;
+    }
+    if (value === undefined) continue;
+    if (name === "--rope-factor") {
+      const n = Number.parseFloat(value);
+      if (Number.isFinite(n) && n > 0) ropeFactor = n;
+    } else if (name === "--hicache-l2-mb") {
+      const n = Number.parseInt(value, 10);
+      if (Number.isFinite(n) && n >= 0) hicacheL2Mb = n;
+    } else if (name === "--hicache-l3-dir") {
+      hicacheL3Dir = value;
+    } else if (name === "--max-concurrent") {
+      const n = Number.parseInt(value, 10);
+      if (Number.isFinite(n) && n >= 1) maxConcurrent = n;
+    }
+  }
+
+  return { ropeFactor, hicacheL2Mb, hicacheL3Dir, maxConcurrent, noCompact };
+}
+
+/** Update dedicated serve tuning flags inside `extraServeFlags`, preserving other user tokens. */
+export function updateExtraServeTuning(
+  extraServeFlags: string,
+  patch: Partial<ExtraServeTuning>,
+): string {
+  const current = parseExtraServeTuning(extraServeFlags);
+  const next: ExtraServeTuning = { ...current, ...patch };
+  const tokens = splitFlagTokens(extraServeFlags);
+  const preserved: string[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "--no-compact") continue;
+    const eq = tok.indexOf("=");
+    if (eq > 0 && MANAGED_EXTRA_VALUE_FLAGS.has(tok.slice(0, eq))) continue;
+    if (MANAGED_EXTRA_VALUE_FLAGS.has(tok)) {
+      if (i + 1 < tokens.length && !tokens[i + 1].startsWith("--")) {
+        i += 1;
+      }
+      continue;
+    }
+    preserved.push(tok);
+  }
+
+  if (next.ropeFactor !== null && Number.isFinite(next.ropeFactor) && next.ropeFactor > 0) {
+    preserved.push(`--rope-factor=${next.ropeFactor}`);
+  }
+  if (next.hicacheL2Mb !== null && Number.isFinite(next.hicacheL2Mb) && next.hicacheL2Mb >= 0) {
+    preserved.push(`--hicache-l2-mb=${Math.floor(next.hicacheL2Mb)}`);
+  }
+  if (next.hicacheL3Dir.trim()) {
+    preserved.push(`--hicache-l3-dir=${next.hicacheL3Dir.trim()}`);
+  }
+  if (
+    next.maxConcurrent !== null &&
+    Number.isFinite(next.maxConcurrent) &&
+    next.maxConcurrent >= 1
+  ) {
+    preserved.push(`--max-concurrent=${Math.floor(next.maxConcurrent)}`);
+  }
+  if (next.noCompact) {
+    preserved.push("--no-compact");
+  }
+
+  return preserved.join(" ");
+}
 
 export const HUB_ORIGIN = "https://neurobrix.org";
 
@@ -661,6 +1376,41 @@ const optionalFact = <T extends v.GenericSchema>(schema: T) => v.optional(v.null
 const names = v.optional(v.array(v.string()), []);
 const flag = v.optional(v.boolean(), false);
 
+export const requestOptionSpecSchema = v.object({
+  cli_flag: v.optional(v.string()),
+  cliFlag: v.optional(v.string()),
+  api_field: optionalFact(v.string()),
+  apiField: optionalFact(v.string()),
+  kind: v.optional(v.string(), "str"),
+  supported: v.boolean(),
+  conditional: v.optional(v.boolean(), false),
+  condition: optionalFact(v.string()),
+  reason: optionalFact(v.string()),
+  modes: names,
+  default: v.optional(v.unknown()),
+  choices: optionalFact(v.array(v.unknown())),
+});
+
+export type RequestOptionSpec = v.InferOutput<typeof requestOptionSpecSchema>;
+
+export const serveOptionBranchSchema = v.object({
+  choices: v.optional(v.array(v.string())),
+  unavailable: v.optional(v.record(v.string(), v.string())),
+});
+
+export type ServeOptionBranch = v.InferOutput<typeof serveOptionBranchSchema>;
+
+export const serveOptionGroupSchema = v.object({
+  supported: v.boolean(),
+  reason: optionalFact(v.string()),
+  flags: names,
+  choices: v.optional(v.array(v.string())),
+  unavailable: v.optional(v.record(v.string(), v.string())),
+  branches: v.optional(v.record(v.string(), serveOptionBranchSchema)),
+});
+
+export type ServeOptionGroup = v.InferOutput<typeof serveOptionGroupSchema>;
+
 /** What `/v1/capabilities` announces; a part an older engine does not announce reads as "not supported". */
 export const modelCapabilitiesSchema = v.object({
   family: v.string(),
@@ -732,9 +1482,127 @@ export const modelCapabilitiesSchema = v.object({
     ),
   }),
   defaults: v.optional(v.record(v.string(), v.unknown()), {}),
+  request_options: v.optional(v.record(v.string(), requestOptionSpecSchema)),
+  requestOptions: v.optional(v.record(v.string(), requestOptionSpecSchema)),
+  serve_options: v.optional(v.record(v.string(), serveOptionGroupSchema)),
+  serveOptions: v.optional(v.record(v.string(), serveOptionGroupSchema)),
+  tool_choice: optionalFact(v.array(v.string())),
+  toolChoice: optionalFact(v.array(v.string())),
+  tool_calling: optionalFact(v.boolean()),
+  toolCalling: optionalFact(v.boolean()),
+  tools: optionalFact(v.boolean()),
 });
 
 export type ModelCapabilities = v.InferOutput<typeof modelCapabilitiesSchema>;
+
+/** Read declarative `request_options` from capabilities (supports snake_case and camelCase). */
+export function getRequestOptions(
+  capabilities: ModelCapabilities | null | undefined,
+): Record<string, RequestOptionSpec> | null {
+  if (!capabilities) return null;
+  const map = capabilities.request_options ?? capabilities.requestOptions;
+  return map && Object.keys(map).length > 0 ? map : null;
+}
+
+/** Read declarative `serve_options` from capabilities (supports snake_case and camelCase). */
+export function getServeOptions(
+  capabilities: ModelCapabilities | null | undefined,
+): Record<string, ServeOptionGroup> | null {
+  if (!capabilities) return null;
+  const map = capabilities.serve_options ?? capabilities.serveOptions;
+  return map && Object.keys(map).length > 0 ? map : null;
+}
+
+/** Return whether a CLI serve flag is supported by the loaded model, with its explicit reason if not. */
+export function findServeFlagStatus(
+  capabilities: ModelCapabilities | null | undefined,
+  cliFlag: string,
+): { supported: boolean; reason: string | null } {
+  const groups = getServeOptions(capabilities);
+  if (!groups) return { supported: true, reason: null };
+  for (const group of Object.values(groups)) {
+    if (group.flags.includes(cliFlag)) {
+      return {
+        supported: group.supported,
+        reason: group.supported ? null : (group.reason ?? null),
+      };
+    }
+  }
+  return { supported: true, reason: null };
+}
+
+/**
+ * Resolve declarative `serve_options.weight_quant` mode availability for the active model
+ * and selected execution branch (`pytorch` for `"compiled"`/`"pytorch"`, `"triton"` for `"triton"`).
+ */
+export function resolveWeightQuantCapabilities(
+  capabilities: ModelCapabilities | null | undefined,
+  backend: string,
+): {
+  supported: boolean;
+  reason: string | null;
+  allowedModes: string[] | null;
+  unavailable: Record<string, string>;
+} {
+  const groups = getServeOptions(capabilities);
+  const wq = groups?.weight_quant;
+  if (!wq) {
+    return { supported: true, reason: null, allowedModes: null, unavailable: {} };
+  }
+  if (!wq.supported) {
+    return {
+      supported: false,
+      reason: wq.reason ?? null,
+      allowedModes: [],
+      unavailable: wq.unavailable ?? {},
+    };
+  }
+  const normalized = backend.trim().toLowerCase();
+  const branchKey =
+    normalized === "compiled" || normalized === "pytorch"
+      ? "pytorch"
+      : normalized === "triton"
+        ? "triton"
+        : null;
+  const branchInfo = branchKey && wq.branches ? wq.branches[branchKey] : undefined;
+  const choices = branchInfo?.choices ?? wq.choices ?? [];
+  const unavailable = branchInfo?.unavailable ?? wq.unavailable ?? {};
+  const hasExplicitModes = choices.length > 0 || Object.keys(unavailable).length > 0;
+  return {
+    supported: true,
+    reason: null,
+    allowedModes: hasExplicitModes ? choices : null,
+    unavailable,
+  };
+}
+
+/** Return whether a request option (by key or api_field) is supported by the loaded model, with its reason. */
+export function findRequestOptionStatus(
+  capabilities: ModelCapabilities | null | undefined,
+  key: string,
+): { supported: boolean; reason: string | null; defaultValue: unknown } {
+  const opts = getRequestOptions(capabilities);
+  if (!opts) return { supported: true, reason: null, defaultValue: undefined };
+  const direct = opts[key];
+  if (direct) {
+    return {
+      supported: direct.supported,
+      reason: direct.supported ? null : (direct.reason ?? null),
+      defaultValue: direct.default,
+    };
+  }
+  for (const spec of Object.values(opts)) {
+    const field = spec.api_field ?? spec.apiField;
+    if (field === key) {
+      return {
+        supported: spec.supported,
+        reason: spec.supported ? null : (spec.reason ?? null),
+        defaultValue: spec.default,
+      };
+    }
+  }
+  return { supported: true, reason: null, defaultValue: undefined };
+}
 
 export const serveStatusSchema = v.variant("state", [
   v.object({ state: v.literal("stopped"), port: v.number() }),
@@ -841,19 +1709,44 @@ export async function checkEngineRelease(currentVersion: string | null): Promise
   return parseReply(releaseCheckSchema, "engine release check", raw);
 }
 
+export const studioReleaseCheckSchema = v.object({
+  updateAvailable: v.boolean(),
+  currentVersion: v.string(),
+  latestVersion: v.nullable(v.string()),
+  downloadUrl: v.string(),
+  error: v.optional(v.nullable(v.string())),
+});
+
+export type StudioReleaseCheck = v.InferOutput<typeof studioReleaseCheckSchema>;
+
+/** Ask the native backend whether a newer NeuroBrix Studio release is available. Non-blocking; returns null if unavailable. */
+export async function checkStudioUpdate(): Promise<StudioReleaseCheck | null> {
+  if (!isTauri()) return null;
+  try {
+    const raw = await invoke<unknown>("check_studio_update");
+    return parseReply(studioReleaseCheckSchema, "studio release check", raw);
+  } catch {
+    return null;
+  }
+}
+
 /** A step of an engine install or update, told by the native side as it starts. */
 /** "python": no Python of the machine can run the engine, Studio installs one (uv); "setup": `neurobrix setup`. */
 export type EngineMaintenanceStep = "python" | "setup";
 
 export async function upgradeEngine(
   onStep: (step: EngineMaintenanceStep) => void = () => {},
+  branch?: "pytorch" | "triton",
 ): Promise<UpgradeOutcome> {
   if (!isTauri()) {
     return { success: false, message: "Native Tauri runtime required." };
   }
   const channel = new Channel<EngineMaintenanceStep>();
   channel.onmessage = onStep;
-  return invoke<UpgradeOutcome>("engine_upgrade", { onStep: channel });
+  return invoke<UpgradeOutcome>("engine_upgrade", {
+    onStep: channel,
+    ...(branch ? { branch } : {}),
+  });
 }
 
 export async function streamChat(
@@ -1014,6 +1907,8 @@ export async function runNibuxTask(
     workingDir: string;
     sandbox: string;
     approve: string;
+    acceptSlow?: boolean;
+    resume?: string;
   },
   onEvent: (ev: NibuxStreamEvent) => void,
 ): Promise<void> {

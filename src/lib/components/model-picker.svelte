@@ -103,7 +103,7 @@
       type="button"
       class="fixed inset-0 z-30 cursor-default bg-transparent"
       onclick={closeMenu}
-      aria-label="Close model menu"
+      aria-label={i18n.t.workspace.closeModelMenu}
       tabindex="-1"
     ></button>
 

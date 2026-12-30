@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { i18n } from "#lib/i18n/index.svelte.js";
+import { announced } from "#lib/services/capabilities.fixture.js";
 import { DEFAULT_SETTINGS, migrateSettings } from "#lib/services/studio.js";
 import { studio } from "#lib/states/studio.svelte.js";
 import SettingsPage from "./+page.svelte";
@@ -10,7 +11,7 @@ import SettingsPage from "./+page.svelte";
 function setupSettingsIPC() {
   mockIPC((command) => {
     if (command === "engine_discovery") {
-      return { state: "compatible", engine_version: "0.8.2" };
+      return { state: "compatible", engine_version: "0.8.3" };
     }
     if (command === "engine_serve_flags") {
       return {
@@ -21,10 +22,16 @@ function setupSettingsIPC() {
     }
     if (command === "engine_check_release") {
       return {
-        currentVersion: "0.8.2",
-        latestVersion: "0.8.2",
+        currentVersion: "0.8.3",
+        latestVersion: "0.8.3",
         updateAvailable: false,
       };
+    }
+    if (command === "settings_save") {
+      return null;
+    }
+    if (command === "catalog_fetch") {
+      return { families: [], totalModels: 0, hubReachable: true };
     }
     if (command === "storage_report") {
       return {
@@ -59,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   clearMocks();
   vi.unstubAllGlobals();
+  studio.serveStatus = { state: "stopped", port: DEFAULT_SETTINGS.servePort };
   studio.releaseCheck = null;
   studio.upgradeOutcome = null;
   i18n.setLocale("en");
@@ -91,3 +99,93 @@ for (const backend of ["auto", "compiled"] as const) {
     await expect.element(int4HadamardBtn).toHaveAttribute("aria-pressed", "true");
   });
 }
+
+test("disables unsupported serve_options, request_options, and per-branch weight_quant modes with explicit reasons and shows Restart banner on save", async () => {
+  studio.settings = { ...DEFAULT_SETTINGS, backend: "compiled", weightQuant: "none" };
+  studio.serveStatus = {
+    state: "running_owned",
+    model: "org/image-model",
+    baseUrl: "http://127.0.0.1:8765/v1",
+    port: DEFAULT_SETTINGS.servePort,
+    capabilities: {
+      ...announced("image"),
+      serve_options: {
+        decode_session: {
+          supported: false,
+          reason: "Flow 'diffusion' has no KV decode session.",
+          flags: [
+            "--max-context",
+            "--kv-quant",
+            "--hicache-l2-mb",
+            "--hicache-l3-dir",
+            "--no-compact",
+          ],
+          choices: [],
+          unavailable: {},
+        },
+        weight_quant: {
+          supported: true,
+          reason: null,
+          flags: ["--quantize-weights"],
+          choices: ["none", "int8", "int4", "int4_hadamard"],
+          unavailable: {},
+          branches: {
+            pytorch: {
+              choices: ["none", "int8"],
+              unavailable: {
+                int4: "Requires cc >= 7.5 on PyTorch branch.",
+                int4_hadamard: "Requires cc >= 7.5 on PyTorch branch.",
+              },
+            },
+          },
+        },
+      },
+      request_options: {
+        temperature: {
+          cli_flag: "--temperature",
+          api_field: "temperature",
+          kind: "number",
+          supported: false,
+          conditional: false,
+          condition: null,
+          reason: "Image diffusion ignores sampling temperature.",
+          modes: [],
+          default: null,
+          choices: null,
+        },
+      },
+    },
+  };
+  setupSettingsIPC();
+
+  const screen = await render(SettingsPage);
+
+  await expect.element(screen.getByTestId("setting-kv-quant")).toBeDisabled();
+  await expect
+    .element(screen.getByTestId("reason-kv-quant"))
+    .toHaveTextContent("Flow 'diffusion' has no KV decode session.");
+  await expect.element(screen.getByTestId("setting-max-context")).toBeDisabled();
+  await expect.element(screen.getByTestId("setting-temperature")).toBeDisabled();
+  await expect
+    .element(screen.getByTestId("reason-temperature"))
+    .toHaveTextContent("Image diffusion ignores sampling temperature.");
+
+  // Per-branch weight_quant unavailable modes are disabled with explicit reason
+  await expect
+    .element(screen.getByTestId("weight-quant-option-int4"))
+    .toHaveAttribute("aria-disabled", "true");
+  await expect.element(screen.getByTestId("weight-quant-unavailable-reasons")).toBeVisible();
+  expect(screen.getByTestId("weight-quant-unavailable-reasons").element().textContent).toContain(
+    "Requires cc >= 7.5 on PyTorch branch.",
+  );
+
+  // Changing a serve setting and saving shows the Restart banner
+  const portInput = screen.getByLabelText(i18n.t.settings.portLabel);
+  await userEvent.clear(portInput.element());
+  await userEvent.type(portInput.element(), "8766");
+  await userEvent.click(
+    screen.getByRole("button", { name: i18n.t.settings.saveSettings }).element(),
+  );
+
+  await expect.element(screen.getByTestId("settings-restart-banner")).toBeVisible();
+});

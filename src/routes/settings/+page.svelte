@@ -25,16 +25,25 @@
     getEngineAvailability,
   } from "#lib/services/engine-discovery.js";
   import {
+    type ExtraServeTuning,
+    filterHardwareProfiles,
+    findRequestOptionStatus,
+    findServeFlagStatus,
     formatBytes,
     type GpuSelectionMode,
     getEngineServeFlags,
+    parseExtraServeTuning,
+    resolveWeightQuantCapabilities,
     type StudioSettings,
     type StudioTheme,
+    updateExtraServeTuning,
   } from "#lib/services/studio.js";
   import { studio } from "#lib/states/studio.svelte.js";
 
   let draft = $state<StudioSettings>({ ...studio.settings });
   let savedNotice = $state(false);
+  let restartRequired = $state(false);
+  let restarting = $state(false);
   let engineAvailability = $state.raw<EngineAvailability | null>(null);
   let supportedServeFlags = $state.raw<Set<string>>(new Set());
   let supportedWeightQuantModes = $state.raw<string[]>([]);
@@ -45,9 +54,100 @@
     return supportedServeFlags.has(flag);
   }
 
+  /** Combine engine CLI flag availability with the loaded model's declarative `serve_options`. */
+  function serveFlagState(
+    flag: string,
+    requireEngineProbe = true,
+  ): { disabled: boolean; reason: string | null } {
+    if (requireEngineProbe && !isFlagSupported(flag)) {
+      return { disabled: true, reason: i18n.t.settings.flagUnsupportedByEngine };
+    }
+    const modelStatus = findServeFlagStatus(studio.activeCapabilities, flag);
+    if (!modelStatus.supported) {
+      return { disabled: true, reason: modelStatus.reason };
+    }
+    return { disabled: false, reason: null };
+  }
+
+  /** Check whether the loaded model's declarative `request_options` reads a generation parameter. */
+  function requestOptState(key: string): { disabled: boolean; reason: string | null } {
+    const status = findRequestOptionStatus(studio.activeCapabilities, key);
+    if (!status.supported) {
+      return { disabled: true, reason: status.reason };
+    }
+    return { disabled: false, reason: null };
+  }
+
+  const extraTuning = $derived(parseExtraServeTuning(draft.extraServeFlags));
+
+  function updateTuning(patch: Partial<ExtraServeTuning>): void {
+    draft = {
+      ...draft,
+      extraServeFlags: updateExtraServeTuning(draft.extraServeFlags, patch),
+    };
+  }
+
+  const maxContextState = $derived(serveFlagState("--max-context", false));
+  const kvQuantState = $derived(serveFlagState("--kv-quant", true));
+  const speculativeState = $derived(serveFlagState("--speculative", true));
+  const ssdBudgetState = $derived(serveFlagState("--ssd-stream-budget-mb", true));
+  const chunkedPrefillState = $derived(serveFlagState("--chunked-prefill-tokens", true));
+  const ropeFactorState = $derived(serveFlagState("--rope-factor", false));
+  const hicacheL2State = $derived(serveFlagState("--hicache-l2-mb", false));
+  const hicacheL3State = $derived(serveFlagState("--hicache-l3-dir", false));
+  const noCompactState = $derived(serveFlagState("--no-compact", false));
+  const weightQuantModelState = $derived(
+    resolveWeightQuantCapabilities(studio.activeCapabilities, draft.backend),
+  );
+
+  const tempOptState = $derived(requestOptState("temperature"));
+  const maxTokensOptState = $derived(requestOptState("max_tokens"));
+  const topPOptState = $derived(requestOptState("top_p"));
+  const topKOptState = $derived(requestOptState("top_k"));
+  const repPenaltyOptState = $derived(requestOptState("repetition_penalty"));
+  const seedOptState = $derived(requestOptState("seed"));
+  const sizeOptState = $derived(requestOptState("size"));
+  const stepsOptState = $derived(requestOptState("steps"));
+  const guidanceOptState = $derived(requestOptState("guidance_scale"));
+
+  const SERVE_SETTING_KEYS: readonly (keyof StudioSettings)[] = [
+    "engineExecutablePath",
+    "serveHost",
+    "servePort",
+    "backend",
+    "hardwareProfile",
+    "gpuSelectionMode",
+    "selectedGpuIndices",
+    "keepAlive",
+    "maxContext",
+    "serveTimeout",
+    "apiKeyFile",
+    "verbosity",
+    "certifiedOnly",
+    "acceptSlowDefault",
+    "extraServeFlags",
+    "weightQuant",
+    "dropOriginalWeights",
+    "kvQuant",
+    "ssdStreamBudgetMb",
+    "chunkedPrefillTokens",
+    "speculative",
+  ];
+
+  function serveSettingsChanged(prev: StudioSettings, next: StudioSettings): boolean {
+    return SERVE_SETTING_KEYS.some(
+      (key) => JSON.stringify(prev[key]) !== JSON.stringify(next[key]),
+    );
+  }
+
   const effectiveWeightQuantModes = $derived.by<string[]>(() => {
     if (!isFlagSupported("--quantize-weights")) {
       return [];
+    }
+    if (weightQuantModelState.allowedModes !== null) {
+      return supportedWeightQuantModes.filter((m) =>
+        weightQuantModelState.allowedModes?.includes(m),
+      );
     }
     return supportedWeightQuantModes;
   });
@@ -80,7 +180,9 @@
   );
 
   const hardwareProfiles = $derived<string[]>(
-    engineAvailability?.state === "compatible" ? (engineAvailability.hardware_profiles ?? []) : [],
+    engineAvailability?.state === "compatible"
+      ? filterHardwareProfiles(engineAvailability.hardware_profiles ?? [])
+      : [],
   );
 
   const detectedGpus = $derived<DetectedGpu[]>(
@@ -184,9 +286,25 @@
 
   async function handleSave(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    const serveChanged =
+      studio.serveStatus.state === "running_owned" && serveSettingsChanged(studio.settings, draft);
     await studio.updateSettings(draft);
     savedNotice = true;
+    if (serveChanged) {
+      restartRequired = true;
+    }
     await Promise.all([refreshEngine(), studio.refreshCatalog()]);
+  }
+
+  async function handleRestartNow(): Promise<void> {
+    if (restarting) return;
+    restarting = true;
+    try {
+      await studio.restartLoadedModel();
+      restartRequired = false;
+    } finally {
+      restarting = false;
+    }
   }
 </script>
 
@@ -571,12 +689,14 @@
         >
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={maxContextState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.maxContextLabel}</span>
         <input
           type="number"
           min="128"
           step="128"
+          disabled={maxContextState.disabled}
+          data-testid="setting-max-context"
           value={draft.maxContext ?? ""}
           oninput={(e) => {
             draft = {
@@ -585,8 +705,13 @@
             };
           }}
           placeholder={i18n.t.settings.maxContextPlaceholder}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if maxContextState.disabled && maxContextState.reason}
+          <span class="block text-[11px] text-muted-foreground" data-testid="reason-max-context">
+            {maxContextState.reason}
+          </span>
+        {/if}
       </label>
 
       <label class="space-y-1 text-sm">
@@ -675,7 +800,9 @@
           dropOriginalWeights={draft.dropOriginalWeights}
           quantSupported={isFlagSupported("--quantize-weights")}
           dropFlagSupported={isFlagSupported("--drop-original-weights")}
+          modelUnsupportedReason={weightQuantModelState.supported ? null : weightQuantModelState.reason}
           supportedModes={effectiveWeightQuantModes}
+          unavailableModes={weightQuantModelState.unavailable}
           onSelectWeightQuant={(mode) => {
             draft = { ...draft, weightQuant: mode };
           }}
@@ -684,51 +811,51 @@
           }}
         />
 
-        <label class="space-y-1 text-sm">
+        <label class="space-y-1 text-sm" title={kvQuantState.reason ?? undefined}>
           <span class="font-medium">{i18n.t.settings.kvQuantLabel}</span>
           <select
             bind:value={draft.kvQuant}
-            disabled={!isFlagSupported("--kv-quant")}
+            disabled={kvQuantState.disabled}
             data-testid="setting-kv-quant"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
           >
             <option value="none">{i18n.t.settings.kvQuantNone}</option>
             <option value="int8">{i18n.t.settings.kvQuantInt8}</option>
             <option value="fp8">{i18n.t.settings.kvQuantFp8}</option>
             <option value="int4_asymmetric">{i18n.t.settings.kvQuantInt4Asymmetric}</option>
           </select>
-          {#if !isFlagSupported("--kv-quant")}
-            <span class="block text-[11px] text-muted-foreground">
-              {i18n.t.settings.flagUnsupportedByEngine}
+          {#if kvQuantState.disabled && kvQuantState.reason}
+            <span class="block text-[11px] text-muted-foreground" data-testid="reason-kv-quant">
+              {kvQuantState.reason}
             </span>
           {/if}
         </label>
 
-        <label class="space-y-1 text-sm">
+        <label class="space-y-1 text-sm" title={speculativeState.reason ?? undefined}>
           <span class="font-medium">{i18n.t.settings.speculativeLabel}</span>
           <select
             bind:value={draft.speculative}
-            disabled={!isFlagSupported("--speculative")}
+            disabled={speculativeState.disabled}
             data-testid="setting-speculative"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
           >
             <option value="none">{i18n.t.settings.speculativeNone}</option>
             <option value="ngram">{i18n.t.settings.speculativeNgram}</option>
           </select>
-          {#if !isFlagSupported("--speculative")}
-            <span class="block text-[11px] text-muted-foreground">
-              {i18n.t.settings.flagUnsupportedByEngine}
+          {#if speculativeState.disabled && speculativeState.reason}
+            <span class="block text-[11px] text-muted-foreground" data-testid="reason-speculative">
+              {speculativeState.reason}
             </span>
           {/if}
         </label>
 
-        <label class="space-y-1 text-sm">
+        <label class="space-y-1 text-sm" title={ssdBudgetState.reason ?? undefined}>
           <span class="font-medium">{i18n.t.settings.ssdStreamBudgetLabel}</span>
           <input
             type="number"
             min="0"
             step="64"
-            disabled={!isFlagSupported("--ssd-stream-budget-mb")}
+            disabled={ssdBudgetState.disabled}
             value={draft.ssdStreamBudgetMb ?? ""}
             oninput={(e) => {
               draft = {
@@ -738,22 +865,25 @@
             }}
             placeholder={i18n.t.settings.ssdStreamBudgetPlaceholder}
             data-testid="setting-ssd-stream-budget"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
           >
-          {#if !isFlagSupported("--ssd-stream-budget-mb")}
-            <span class="block text-[11px] text-muted-foreground">
-              {i18n.t.settings.flagUnsupportedByEngine}
+          {#if ssdBudgetState.disabled && ssdBudgetState.reason}
+            <span
+              class="block text-[11px] text-muted-foreground"
+              data-testid="reason-ssd-stream-budget"
+            >
+              {ssdBudgetState.reason}
             </span>
           {/if}
         </label>
 
-        <label class="space-y-1 text-sm">
+        <label class="space-y-1 text-sm" title={chunkedPrefillState.reason ?? undefined}>
           <span class="font-medium">{i18n.t.settings.chunkedPrefillLabel}</span>
           <input
             type="number"
             min="0"
             step="64"
-            disabled={!isFlagSupported("--chunked-prefill-tokens")}
+            disabled={chunkedPrefillState.disabled}
             value={draft.chunkedPrefillTokens ?? ""}
             oninput={(e) => {
               draft = {
@@ -763,13 +893,126 @@
             }}
             placeholder={i18n.t.settings.chunkedPrefillPlaceholder}
             data-testid="setting-chunked-prefill"
-            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-50"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
           >
-          {#if !isFlagSupported("--chunked-prefill-tokens")}
-            <span class="block text-[11px] text-muted-foreground">
-              {i18n.t.settings.flagUnsupportedByEngine}
+          {#if chunkedPrefillState.disabled && chunkedPrefillState.reason}
+            <span
+              class="block text-[11px] text-muted-foreground"
+              data-testid="reason-chunked-prefill"
+            >
+              {chunkedPrefillState.reason}
             </span>
           {/if}
+        </label>
+
+        <label class="space-y-1 text-sm" title={ropeFactorState.reason ?? undefined}>
+          <span class="font-medium">{i18n.t.settings.ropeFactorLabel}</span>
+          <input
+            type="number"
+            min="1"
+            step="0.5"
+            disabled={ropeFactorState.disabled}
+            value={extraTuning.ropeFactor ?? ""}
+            oninput={(e) => {
+              updateTuning({
+                ropeFactor: parseOptionalFloat((e.currentTarget as HTMLInputElement).value),
+              });
+            }}
+            placeholder={i18n.t.settings.ropeFactorPlaceholder}
+            data-testid="setting-rope-factor"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+          >
+          {#if ropeFactorState.disabled && ropeFactorState.reason}
+            <span class="block text-[11px] text-muted-foreground" data-testid="reason-rope-factor">
+              {ropeFactorState.reason}
+            </span>
+          {/if}
+        </label>
+
+        <label class="space-y-1 text-sm" title={hicacheL2State.reason ?? undefined}>
+          <span class="font-medium">{i18n.t.settings.hicacheL2Label}</span>
+          <input
+            type="number"
+            min="0"
+            step="256"
+            disabled={hicacheL2State.disabled}
+            value={extraTuning.hicacheL2Mb ?? ""}
+            oninput={(e) => {
+              updateTuning({
+                hicacheL2Mb: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+              });
+            }}
+            placeholder={i18n.t.settings.hicacheL2Placeholder}
+            data-testid="setting-hicache-l2"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+          >
+          {#if hicacheL2State.disabled && hicacheL2State.reason}
+            <span class="block text-[11px] text-muted-foreground" data-testid="reason-hicache-l2">
+              {hicacheL2State.reason}
+            </span>
+          {/if}
+        </label>
+
+        <label class="space-y-1 text-sm" title={hicacheL3State.reason ?? undefined}>
+          <span class="font-medium">{i18n.t.settings.hicacheL3Label}</span>
+          <input
+            type="text"
+            disabled={hicacheL3State.disabled}
+            value={extraTuning.hicacheL3Dir}
+            oninput={(e) => {
+              updateTuning({ hicacheL3Dir: (e.currentTarget as HTMLInputElement).value });
+            }}
+            placeholder={i18n.t.settings.hicacheL3Placeholder}
+            data-testid="setting-hicache-l3"
+            class="block w-full rounded-md border bg-background px-3 py-2 font-mono text-xs disabled:cursor-not-allowed disabled:opacity-50"
+          >
+          {#if hicacheL3State.disabled && hicacheL3State.reason}
+            <span class="block text-[11px] text-muted-foreground" data-testid="reason-hicache-l3">
+              {hicacheL3State.reason}
+            </span>
+          {/if}
+        </label>
+
+        <label class="space-y-1 text-sm">
+          <span class="font-medium">{i18n.t.settings.maxConcurrentLabel}</span>
+          <input
+            type="number"
+            min="1"
+            step="1"
+            value={extraTuning.maxConcurrent ?? ""}
+            oninput={(e) => {
+              updateTuning({
+                maxConcurrent: parseOptionalInt((e.currentTarget as HTMLInputElement).value),
+              });
+            }}
+            placeholder={i18n.t.settings.maxConcurrentPlaceholder}
+            data-testid="setting-max-concurrent"
+            class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+        </label>
+
+        <label
+          class="flex cursor-pointer items-start gap-2.5 pt-1 text-xs md:col-span-2"
+          title={noCompactState.reason ?? undefined}
+        >
+          <input
+            type="checkbox"
+            disabled={noCompactState.disabled}
+            checked={extraTuning.noCompact}
+            onchange={(e) => {
+              updateTuning({ noCompact: (e.currentTarget as HTMLInputElement).checked });
+            }}
+            data-testid="setting-no-compact"
+            class="mt-0.5 size-4 accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+          <span class="space-y-0.5">
+            <span class="block font-medium">{i18n.t.settings.noCompactLabel}</span>
+            {#if noCompactState.disabled && noCompactState.reason}
+              <span class="block text-[11px] text-muted-foreground" data-testid="reason-no-compact">
+                {noCompactState.reason}
+              </span>
+            {/if}
+          </span>
         </label>
       </div>
     </div>
@@ -780,24 +1023,32 @@
     <h3 class="text-sm font-semibold">{i18n.t.settings.generationSection}</h3>
 
     <div class="grid gap-4 md:grid-cols-3">
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={tempOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.temperatureLabel}</span>
         <input
           type="number"
           step="0.05"
           min="0"
           max="2"
+          disabled={tempOptState.disabled}
+          data-testid="setting-temperature"
           bind:value={draft.temperature}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if tempOptState.disabled && tempOptState.reason}
+          <span class="block text-[11px] text-muted-foreground" data-testid="reason-temperature"
+            >{tempOptState.reason}</span
+          >
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={maxTokensOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.maxTokensLabel}</span>
         <input
           type="number"
           min="1"
           step="1"
+          disabled={maxTokensOptState.disabled}
           value={draft.maxTokens ?? ""}
           oninput={(e) => {
             draft = {
@@ -806,28 +1057,36 @@
             };
           }}
           placeholder={i18n.t.settings.maxTokensPlaceholder}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if maxTokensOptState.disabled && maxTokensOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{maxTokensOptState.reason}</span>
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={topPOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.topPLabel}</span>
         <input
           type="number"
           step="0.05"
           min="0"
           max="1"
+          disabled={topPOptState.disabled}
           bind:value={draft.topP}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if topPOptState.disabled && topPOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{topPOptState.reason}</span>
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={topKOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.topKLabel}</span>
         <input
           type="number"
           min="0"
           step="1"
+          disabled={topKOptState.disabled}
           value={draft.topK ?? ""}
           oninput={(e) => {
             draft = {
@@ -836,17 +1095,21 @@
             };
           }}
           placeholder={i18n.t.settings.topKPlaceholder}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if topKOptState.disabled && topKOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{topKOptState.reason}</span>
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={repPenaltyOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.repetitionPenaltyLabel}</span>
         <input
           type="number"
           step="0.05"
           min="0.5"
           max="3"
+          disabled={repPenaltyOptState.disabled}
           value={draft.repetitionPenalty ?? ""}
           oninput={(e) => {
             draft = {
@@ -855,15 +1118,19 @@
             };
           }}
           placeholder={i18n.t.settings.repetitionPenaltyPlaceholder}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if repPenaltyOptState.disabled && repPenaltyOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{repPenaltyOptState.reason}</span>
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={seedOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.seedLabel}</span>
         <input
           type="number"
           step="1"
+          disabled={seedOptState.disabled}
           value={draft.seed ?? ""}
           oninput={(e) => {
             draft = {
@@ -872,8 +1139,11 @@
             };
           }}
           placeholder={i18n.t.settings.seedPlaceholder}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if seedOptState.disabled && seedOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{seedOptState.reason}</span>
+        {/if}
       </label>
     </div>
   </div>
@@ -883,34 +1153,44 @@
     <h3 class="text-sm font-semibold">{i18n.t.settings.mediaSection}</h3>
 
     <div class="grid gap-4 md:grid-cols-3">
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={sizeOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.imageSizeLabel}</span>
         <input
           type="text"
+          disabled={sizeOptState.disabled}
           bind:value={draft.imageSize}
           placeholder="1024x1024"
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if sizeOptState.disabled && sizeOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{sizeOptState.reason}</span>
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={stepsOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.imageStepsLabel}</span>
         <input
           type="number"
           min="1"
           max="150"
+          disabled={stepsOptState.disabled}
           bind:value={draft.imageSteps}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if stepsOptState.disabled && stepsOptState.reason}
+          <span class="block text-[11px] text-muted-foreground">{stepsOptState.reason}</span>
+        {/if}
       </label>
 
-      <label class="space-y-1 text-sm">
+      <label class="space-y-1 text-sm" title={guidanceOptState.reason ?? undefined}>
         <span class="font-medium">{i18n.t.settings.guidanceScaleLabel}</span>
         <input
           type="number"
           step="0.5"
           min="0"
           max="30"
+          disabled={guidanceOptState.disabled}
+          data-testid="setting-guidance-scale"
           value={draft.imageGuidanceScale ?? ""}
           oninput={(e) => {
             draft = {
@@ -919,8 +1199,13 @@
             };
           }}
           placeholder={i18n.t.settings.guidanceScalePlaceholder}
-          class="block w-full rounded-md border bg-background px-3 py-2 text-sm"
+          class="block w-full rounded-md border bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
+        {#if guidanceOptState.disabled && guidanceOptState.reason}
+          <span class="block text-[11px] text-muted-foreground" data-testid="reason-guidance-scale">
+            {guidanceOptState.reason}
+          </span>
+        {/if}
       </label>
     </div>
   </div>
@@ -961,6 +1246,25 @@
       <span>{i18n.t.settings.disableUpdateCheckLabel}</span>
     </label>
   </div>
+
+  {#if restartRequired && studio.serveStatus.state === "running_owned"}
+    <div
+      role="status"
+      data-testid="settings-restart-banner"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:text-amber-100"
+    >
+      <span class="font-medium">{i18n.t.settings.restartRequiredBanner}</span>
+      <button
+        type="button"
+        data-testid="settings-restart-now-btn"
+        disabled={restarting}
+        onclick={() => void handleRestartNow()}
+        class="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+      >
+        {i18n.t.settings.restartNow}
+      </button>
+    </div>
+  {/if}
 
   <div class="flex items-center justify-between pt-2">
     {#if savedNotice}

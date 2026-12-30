@@ -56,39 +56,106 @@ describe("the files a chat message may carry", () => {
   });
 });
 
+const spec = (
+  apiField: string,
+  kind: string,
+  more: Partial<{
+    supported: boolean;
+    reason: string | null;
+    default: unknown;
+    choices: unknown[] | null;
+    modes: string[];
+  }> = {},
+) => ({
+  cli_flag: `--${apiField.replaceAll("_", "-")}`,
+  api_field: apiField,
+  kind,
+  supported: more.supported ?? true,
+  conditional: false,
+  condition: null,
+  reason: more.reason ?? null,
+  modes: more.modes ?? [],
+  default: more.default ?? null,
+  choices: more.choices ?? null,
+});
+
 describe("the options offered follow the announcement", () => {
   test("a video model offers the start image only when it reads one", () => {
     expect(keys(announced("video", { modes: ["t2v"] }))).not.toContain("input_image");
     expect(keys(announced("video", { modes: ["t2v"] }))).not.toContain("input_video");
     expect(keys(announced("video", { modes: ["i2v"] }))).toContain("input_image");
     expect(keys(announced("video", { inputs: { image: true } }))).toContain("input_image");
-    expect(keys(announced("video", { modes: ["v2v"] }))).toEqual(
-      expect.arrayContaining(["input_video", "input_video_at", "input_video_frames"]),
-    );
+    expect(
+      keys({
+        ...announced("video", { modes: ["v2v"] }),
+        request_options: {
+          input_video: spec("input_video", "path"),
+          input_video_at: spec("input_video_at", "str", { choices: ["start", "end"] }),
+          input_video_frames: spec("input_video_frames", "int"),
+        },
+      }),
+    ).toEqual(expect.arrayContaining(["input_video", "input_video_at", "input_video_frames"]));
   });
 
   test("an image model offers its input image and mask only when it reads them", () => {
-    const plain = keys(announced("image"));
+    const plain = keys({
+      ...announced("image"),
+      request_options: {
+        size: spec("size", "str"),
+        steps: spec("steps", "int"),
+        seed: spec("seed", "int"),
+        n: spec("n", "int"),
+        input_image: spec("input_image", "path", {
+          supported: false,
+          reason: "No supported mode reads --input-image.",
+        }),
+      },
+    });
     expect(plain).toEqual(expect.arrayContaining(["size", "steps", "seed", "n"]));
-    for (const key of ["input_image", "reference_image", "mask_image", "strength"]) {
-      expect(plain).not.toContain(key);
-    }
-    const editing = keys(
-      announced("image", {
+    const plainSupported = mediaOptions({
+      ...announced("image"),
+      request_options: {
+        size: spec("size", "str"),
+        steps: spec("steps", "int"),
+        input_image: spec("input_image", "path", {
+          supported: false,
+          reason: "No supported mode reads --input-image.",
+        }),
+      },
+    })
+      .filter((o) => o.supported !== false)
+      .map((o) => o.key);
+    expect(plainSupported).not.toContain("input_image");
+
+    const editing = keys({
+      ...announced("image", {
         modes: ["inpainting"],
         inputs: { image: true },
         controls: { strength: { supported: true } },
       }),
-    );
+      request_options: {
+        input_image: spec("input_image", "path"),
+        reference_image: spec("reference_image", "path"),
+        mask_image: spec("mask_image", "path"),
+        strength: spec("strength", "float"),
+      },
+    });
     expect(editing).toEqual(
       expect.arrayContaining(["input_image", "reference_image", "mask_image", "strength"]),
     );
   });
 
   test("an upscaler offers its image, and its video only when it reads one", () => {
-    expect(keys(announced("upscaler", { inputs: { image: true } }))).toEqual(
-      expect.arrayContaining(["input_image", "outscale", "tile"]),
-    );
+    expect(
+      keys({
+        ...announced("upscaler", { inputs: { image: true } }),
+        request_options: {
+          input_image: spec("input_image", "path"),
+          outscale: spec("outscale", "float"),
+          tile: spec("tile", "int"),
+        },
+      }),
+    ).toEqual(expect.arrayContaining(["input_image", "outscale", "tile"]));
     expect(keys(announced("upscaler", { inputs: { image: true } }))).not.toContain("input_video");
     expect(keys(announced("upscaler", { inputs: { video: true } }))).toContain("input_video");
   });
@@ -190,7 +257,18 @@ describe("the options offered follow the announcement", () => {
 
 describe("the request that leaves", () => {
   test("carries what the user set, under the engine's names and types, and nothing else", () => {
-    const capabilities = announced("video", { modes: ["i2v", "v2v"] });
+    const capabilities = {
+      ...announced("video", { modes: ["i2v", "v2v"] }),
+      request_options: {
+        input_image: spec("input_image", "path"),
+        reference_images: spec("reference_images", "path"),
+        num_frames: spec("num_frames", "int"),
+        guidance_scale: spec("guidance_scale", "float"),
+        motion_score: spec("motion_score", "str"),
+        input_video_at: spec("input_video_at", "str", { choices: ["start", "end"] }),
+        fps: spec("fps", "int"),
+      },
+    };
     expect(
       buildMediaRequest(capabilities, "videos", "A fox", {
         input_image: [picture],
@@ -247,7 +325,13 @@ describe("the request that leaves", () => {
   });
 
   test("a transcription sends its sound beside its options, with or without a text", () => {
-    const capabilities = announced("stt", { inputs: { required: ["audio"] } });
+    const capabilities = {
+      ...announced("stt", { inputs: { required: ["audio"] } }),
+      request_options: {
+        file: spec("file", "path"),
+        response_format: spec("response_format", "str", { choices: ["json", "text", "srt"] }),
+      },
+    };
     expect(
       buildMediaRequest(capabilities, "transcriptions", "", {
         file: [sound],
@@ -282,7 +366,10 @@ describe("the request that leaves", () => {
     ],
     [
       "a number that is not one",
-      announced("image"),
+      {
+        ...announced("image"),
+        request_options: { guidance_scale: spec("guidance_scale", "float") },
+      },
       "images",
       { guidance_scale: "high" },
       "invalid",
@@ -290,7 +377,10 @@ describe("the request that leaves", () => {
     ],
     [
       "a whole number that is not whole",
-      announced("image"),
+      {
+        ...announced("image"),
+        request_options: { steps: spec("steps", "int") },
+      },
       "images",
       { steps: "2.5" },
       "invalid",
@@ -399,11 +489,24 @@ describe("a reply drawn as an image", () => {
     expect(mediaRoute(announced("vlm", { modes: ["text"] }), undefined, drawn)).toBeNull();
     expect(mediaRoute(announced("tts", { modes: ["image"] }), undefined, drawn)).toBe("speech");
     expect(mediaOptions(announced("vlm", { modes: ["text"] }))).toEqual([]);
-    expect(mediaOptions(announced("image", { modes: ["text", "image"] }))[0].key).toBe("size");
+    expect(
+      mediaOptions({
+        ...announced("image", { modes: ["text", "image"] }),
+        request_options: { size: spec("size", "str") },
+      })[0].key,
+    ).toBe("size");
   });
 
   test("shows the image options in place of the chat's", () => {
-    const keys = mediaOptions(both, drawn).map((option) => option.key);
+    const bothDeclared = {
+      ...both,
+      request_options: {
+        input_image: spec("input_image", "path"),
+        reference_image: spec("reference_image", "path"),
+        size: spec("size", "str"),
+      },
+    };
+    const keys = mediaOptions(bothDeclared, drawn).map((option) => option.key);
     expect(keys.slice(0, 4)).toEqual(["reply_as_image", "input_image", "reference_image", "size"]);
     expect(keys).not.toContain("reply_aloud");
     expect(keys).not.toContain("input_video");
@@ -463,4 +566,64 @@ test("a file's kind and the name it is saved under", () => {
   expect(mediaFileName("m1", "/out/video_1.mp4", "video/mp4")).toBe("video_1.mp4");
   expect(mediaFileName("m1", "C:\\out\\s.wav")).toBe("s.wav");
   expect(mediaFileName("m1", undefined, "image/png")).toBe("neurobrix-m1.png");
+});
+
+describe("declarative request_options from /v1/capabilities (#4222)", () => {
+  test("drives options directly from request_options, marks unsupported with reason, and omits unsupported from buildMediaRequest", () => {
+    const caps = {
+      ...announced("image", { modes: ["t2i"] }),
+      request_options: {
+        steps: {
+          cli_flag: "--steps",
+          api_field: "steps",
+          kind: "int",
+          supported: true,
+          conditional: false,
+          condition: null,
+          reason: null,
+          modes: ["t2i"],
+          default: 28,
+          choices: null,
+        },
+        strength: {
+          cli_flag: "--strength",
+          api_field: "strength",
+          kind: "float",
+          supported: false,
+          conditional: false,
+          condition: null,
+          reason: "No supported mode of this container reads --strength.",
+          modes: [],
+          default: null,
+          choices: null,
+        },
+      },
+    };
+
+    const opts = mediaOptions(caps);
+    const byKey = Object.fromEntries(opts.map((o) => [o.key, o]));
+    expect(byKey.steps).toMatchObject({
+      key: "steps",
+      kind: "integer",
+      main: true,
+      supported: true,
+      placeholder: "28",
+      reason: null,
+    });
+    expect(byKey.strength).toMatchObject({
+      key: "strength",
+      kind: "number",
+      main: false,
+      supported: false,
+      reason: "No supported mode of this container reads --strength.",
+    });
+
+    // Unsupported options are never sent even if present in draft
+    expect(
+      buildMediaRequest(caps, "images", "a mountain", { steps: "30", strength: "0.7" }).fields,
+    ).toEqual({
+      prompt: "a mountain",
+      steps: 30,
+    });
+  });
 });

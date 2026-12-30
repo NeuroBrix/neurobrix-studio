@@ -20,7 +20,9 @@
     dropOriginalWeights: boolean;
     quantSupported: boolean;
     dropFlagSupported: boolean;
+    modelUnsupportedReason?: string | null;
     supportedModes?: readonly string[];
+    unavailableModes?: Readonly<Record<string, string>>;
     onSelectWeightQuant: (mode: WeightQuantMode) => void;
     onToggleDropOriginalWeights: (value: boolean) => void;
   }
@@ -30,7 +32,9 @@
     dropOriginalWeights,
     quantSupported,
     dropFlagSupported,
+    modelUnsupportedReason = null,
     supportedModes = WEIGHT_QUANT_MODES,
+    unavailableModes = {},
     onSelectWeightQuant,
     onToggleDropOriginalWeights,
   }: Props = $props();
@@ -140,10 +144,15 @@
   });
 
   function isModeSupported(mode: WeightQuantMode): boolean {
-    if (!quantSupported) return false;
+    if (!quantSupported || modelUnsupportedReason) return false;
     if (mode === "none") return true;
+    if (mode in unavailableModes) return false;
     return supportedModes.includes(mode);
   }
+
+  const unavailableModeEntries = $derived(
+    Object.entries(unavailableModes).filter(([, reason]) => reason.trim().length > 0),
+  );
 
   function handleModeClick(mode: WeightQuantMode): void {
     if (!isModeSupported(mode) || isInspectionUnresolved) return;
@@ -252,12 +261,14 @@
     {#each WEIGHT_QUANT_MODES as mode (mode)}
       {@const locked = isQuantModeLocked(mode, cacheStatus)}
       {@const modeSupported = isModeSupported(mode)}
+      {@const unavailableReason = unavailableModes[mode] ?? null}
       {@const selected = weightQuant === mode}
       {@const disabled = locked || !modeSupported || isInspectionUnresolved}
       <button
         type="button"
         aria-pressed={selected}
         aria-disabled={disabled}
+        title={unavailableReason ?? undefined}
         data-testid="weight-quant-option-{mode}"
         onclick={() => handleModeClick(mode)}
         onmouseenter={() => handleModeHover(mode)}
@@ -276,10 +287,23 @@
     {/each}
   </fieldset>
 
-  {#if !quantSupported}
+  {#if modelUnsupportedReason}
+    <span class="block text-[11px] text-muted-foreground" data-testid="weight-quant-model-reason">
+      {modelUnsupportedReason}
+    </span>
+  {:else if !quantSupported}
     <span class="block text-[11px] text-muted-foreground">
       {i18n.t.settings.flagUnsupportedByEngine}
     </span>
+  {:else if unavailableModeEntries.length > 0}
+    <ul
+      class="space-y-0.5 text-[11px] text-muted-foreground"
+      data-testid="weight-quant-unavailable-reasons"
+    >
+      {#each unavailableModeEntries as [mode, reason] (mode)}
+        <li>{mode}: {reason}</li>
+      {/each}
+    </ul>
   {/if}
 
   {#if cacheStatus}
@@ -411,7 +435,7 @@
       type="checkbox"
       data-testid="setting-drop-original-weights"
       checked={dropOriginalWeights}
-      disabled={!quantSupported || !dropFlagSupported || weightQuant === "none"}
+      disabled={!quantSupported || !dropFlagSupported || Boolean(modelUnsupportedReason) || weightQuant === "none"}
       onchange={(e) => {
         onToggleDropOriginalWeights((e.currentTarget as HTMLInputElement).checked);
       }}

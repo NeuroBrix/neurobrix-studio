@@ -1,6 +1,6 @@
 import type { CatalogModel, FamilyGroup } from "./studio.js";
 
-/** Canonical 14-slug closed vocabulary for NeuroBrix container specialties. */
+/** Canonical closed vocabulary for NeuroBrix container specialties. */
 export const CANONICAL_SPECIALTIES = [
   "general",
   "code",
@@ -8,8 +8,10 @@ export const CANONICAL_SPECIALTIES = [
   "formal-math",
   "medical",
   "text-to-image",
+  "image-editing",
   "text-to-video",
   "image-to-video",
+  "video-to-video",
   "video-editing",
   "photo-restoration",
   "super-resolution",
@@ -49,19 +51,19 @@ export function matchesModelQuery(
   query: string,
   specialtyLabel: (slug: string) => string,
 ): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  if (
-    model.name.toLowerCase().includes(q) ||
-    model.slug.toLowerCase().includes(q) ||
-    model.org.toLowerCase().includes(q) ||
-    familyId.toLowerCase().includes(q)
-  ) {
-    return true;
-  }
-  return (model.specialties ?? []).some(
-    (spec) => spec.toLowerCase().includes(q) || specialtyLabel(spec).toLowerCase().includes(q),
-  );
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystacks = [
+    model.name.toLowerCase(),
+    model.slug.toLowerCase(),
+    model.org.toLowerCase(),
+    familyId.toLowerCase(),
+    ...(model.specialties ?? []).flatMap((spec) => [
+      spec.toLowerCase(),
+      specialtyLabel(spec).toLowerCase(),
+    ]),
+  ];
+  return tokens.every((token) => haystacks.some((field) => field.includes(token)));
 }
 
 export function filterCatalogFamilies(
