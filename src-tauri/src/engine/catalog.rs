@@ -656,6 +656,7 @@ impl ImportManager {
         accept_license: bool,
         force: bool,
         configured_path: Option<&std::path::Path>,
+        session_key: &str,
         on_event: &Channel<ImportProgressEvent>,
     ) -> Result<(), String> {
         if !accept_license {
@@ -692,6 +693,7 @@ impl ImportManager {
 
         let mut cmd = hidden_command(&executable);
         cmd.args(import_args(trimmed, force))
+            .envs(import_env(session_key))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -769,6 +771,15 @@ impl ImportManager {
 
         match import_ending(status.success(), cancelled) {
             ImportEnding::Completed => {
+                if let Err(reason) =
+                    confirm_installed(trimmed, list_installed(&executable).as_deref())
+                {
+                    let _ = on_event.send(ImportProgressEvent::Failed {
+                        slug: trimmed.to_owned(),
+                        reason: reason.clone(),
+                    });
+                    return Err(reason);
+                }
                 let _ = on_event.send(ImportProgressEvent::Completed {
                     slug: trimmed.to_owned(),
                 });
@@ -838,6 +849,47 @@ fn import_args(slug: &str, force: bool) -> Vec<&str> {
     }
     args.push(slug);
     args
+}
+
+/// The environment of `neurobrix import`: the NeuroBrix session key and the
+/// client header. They travel in the environment, never as arguments, so no
+/// process listing and no log shows the key.
+fn import_env(session_key: &str) -> [(&'static str, String); 2] {
+    [
+        ("NEUROBRIX_TOKEN", session_key.to_owned()),
+        ("NEUROBRIX_CLIENT_HEADER", crate::auth::client_header()),
+    ]
+}
+
+/// `neurobrix list --json` as the engine prints it, None when it cannot be read.
+fn list_installed(executable: &std::path::Path) -> Option<String> {
+    SystemProcessRunner
+        .run(
+            executable,
+            &["list", "--json"],
+            &[],
+            Duration::from_secs(30),
+        )
+        .ok()
+        .filter(|outcome| outcome.exit_code == Some(0))
+        .map(|outcome| outcome.stdout)
+}
+
+/// An import that exited 0 is finished only when its model is in the engine's
+/// local cache; otherwise the reason says what is missing.
+fn confirm_installed(slug: &str, list_stdout: Option<&str>) -> Result<(), String> {
+    let Some(stdout) = list_stdout else {
+        return Err(format!(
+            "The download ended but the installed models could not be read to confirm {slug} is in the local cache."
+        ));
+    };
+    if parse_local_list_json(stdout).contains(slug) {
+        Ok(())
+    } else {
+        Err(format!(
+            "The download ended but {slug} is not in the local cache. Try the download again."
+        ))
+    }
 }
 
 impl Drop for ImportManager {
@@ -1483,6 +1535,44 @@ mod tests {
         assert!(!is_conversational_category("IMAGE"));
         assert!(!is_conversational_category("VIDEO"));
         assert!(!is_conversational_category("UPSCALER"));
+    }
+
+    #[test]
+    fn the_session_key_and_client_header_travel_in_the_environment_only() {
+        let env = import_env("fake-session-key");
+        assert_eq!(env[0], ("NEUROBRIX_TOKEN", "fake-session-key".to_owned()));
+        assert_eq!(
+            env[1],
+            (
+                "NEUROBRIX_CLIENT_HEADER",
+                format!("neurobrix-studio/{}", env!("CARGO_PKG_VERSION"))
+            )
+        );
+        for force in [false, true] {
+            let args = import_args("org/model", force);
+            assert!(args.iter().all(|a| !a.contains("fake-session-key")));
+            assert!(args
+                .iter()
+                .all(|a| !a.to_ascii_lowercase().contains("neurobrix_")));
+        }
+        let mut cmd = hidden_command("neurobrix");
+        cmd.args(import_args("org/model", false))
+            .envs(import_env("fake-session-key"));
+        assert!(cmd.get_args().all(|a| a != "fake-session-key"));
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == "NEUROBRIX_TOKEN"
+                && v == Some(std::ffi::OsStr::new("fake-session-key"))));
+    }
+
+    #[test]
+    fn a_finished_import_is_completed_only_when_the_model_is_in_the_cache() {
+        let list = r#"[{"slug":"org/model"},{"name":"other"}]"#;
+        assert_eq!(confirm_installed("org/model", Some(list)), Ok(()));
+        let missing = confirm_installed("org/absent", Some(list)).unwrap_err();
+        assert!(missing.contains("org/absent") && missing.contains("not in the local cache"));
+        let unread = confirm_installed("org/model", None).unwrap_err();
+        assert!(unread.contains("could not be read"));
     }
 
     #[test]

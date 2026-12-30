@@ -129,7 +129,11 @@ async fn serve_start(
     app: AppHandle,
     manager: State<'_, ServeManager>,
 ) -> Result<ServeStatus, String> {
+    signed_in(&app)?;
     let configured = configured_engine_path(&app);
+    if let Ok(dir) = app.path().app_data_dir() {
+        manager.keep_log_in(dir);
+    }
     Ok(manager.start(config, configured).await)
 }
 
@@ -281,6 +285,7 @@ async fn catalog_import_model(
     on_event: Channel<ImportProgressEvent>,
     manager: State<'_, Arc<ImportManager>>,
 ) -> Result<(), String> {
+    let session_key = signed_in(&app)?;
     let configured = configured_engine_path(&app);
     let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
@@ -289,6 +294,7 @@ async fn catalog_import_model(
             accept_license,
             force.unwrap_or(false),
             configured.as_deref(),
+            &session_key,
             &on_event,
         )
     })
@@ -405,6 +411,16 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The owner's rule: downloading, serving and running a model need a stored
+/// NeuroBrix session (a cached one counts offline). Gives the session key.
+fn signed_in(app: &AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    auth::require_signed_in(&dir)
+}
+
 /// Where the files the engine makes are saved.
 fn outputs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     app.path()
@@ -421,6 +437,7 @@ async fn inference_chat_stream(
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
+    signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
     manager.chat_stream(request, &access, &dir, on_event).await
@@ -438,6 +455,7 @@ async fn inference_generate_media(
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
 ) -> Result<MediaReply, String> {
+    signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
     manager.generate_media(request, &access, &dir).await
@@ -615,11 +633,19 @@ async fn nibux_run(
     manager: State<'_, Arc<NibuxManager>>,
     serve_manager: State<'_, ServeManager>,
 ) -> Result<(), String> {
+    signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
+    let accept_slow_default = current_settings(&app).accept_slow_default;
     let mgr = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let tool_bin = nbx_code_tool_bin(&app);
-        mgr.run_task(request, &access, on_event, tool_bin.as_deref())
+        mgr.run_task(
+            request,
+            &access,
+            on_event,
+            tool_bin.as_deref(),
+            accept_slow_default,
+        )
     })
     .await
     .map_err(|e| format!("nibux task join error: {e}"))?
@@ -789,6 +815,7 @@ pub fn run() {
                 app_handle.state::<DaemonManager>().stop_owned_sync();
                 app_handle.state::<Arc<ImportManager>>().stop_all();
                 app_handle.state::<Arc<NibuxManager>>().stop_all();
+                engine::process::RUNNING_CHILDREN.stop_all();
             }
         });
 }
@@ -796,6 +823,27 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The packages of the three systems carry the app's own metadata: a `.desktop` file without a
+    /// space and with a category, a license and descriptions for `.deb`/`.rpm`, the macOS release the
+    /// Metal wheels need, and the publisher's name as written.
+    #[test]
+    fn the_packages_carry_their_metadata_on_every_system() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let binary = conf["mainBinaryName"].as_str().expect("mainBinaryName");
+        assert!(!binary.contains(' '), "{binary}");
+        let bundle = &conf["bundle"];
+        assert_eq!(bundle["publisher"], "NeuroBrix");
+        assert_eq!(bundle["license"], "Apache-2.0");
+        assert!(!bundle["category"].as_str().unwrap_or("").is_empty());
+        assert!(!bundle["shortDescription"].as_str().unwrap_or("").is_empty());
+        assert!(!bundle["longDescription"].as_str().unwrap_or("").is_empty());
+        assert_eq!(bundle["macOS"]["minimumSystemVersion"], "14.0");
+        let license = bundle["licenseFile"].as_str().expect("licenseFile");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(license);
+        assert!(path.is_file(), "{}", path.display());
+    }
 
     #[test]
     fn resolve_configured_engine_path_prefers_managed_env_when_setting_empty_and_respects_override()

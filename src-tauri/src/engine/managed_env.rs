@@ -247,6 +247,9 @@ fn build_tries(env_dir: &Path, tools: &Tools) -> Executed {
         let Some(parts) = interpreters::parse_version(&version) else {
             continue;
         };
+        if interpreters::is_pre_release(&version) {
+            continue;
+        }
         if known.skip(parts, &version).is_some() {
             continue;
         }
@@ -328,7 +331,8 @@ fn attempt(
             Next::TryAnother
         }
         Err(Stop::Setup { reason, full_log }) => {
-            known.refused_releases.push(interpreter.release.clone());
+            // A failed setup belongs to this interpreter, not to its release: a
+            // healthy Studio-managed interpreter of the same version is still tried.
             known.setup_log = full_log;
             refuse(refusals, reason);
             Next::TryAnother
@@ -952,7 +956,16 @@ mod tests {
         let msg = &executed.outcome.message;
         assert!(executed.outcome.success, "{msg}");
         assert!(msg.contains("Python 3.11.14"), "{msg}");
-        assert!(msg.contains("Not used: Python 3.11.0rc1"), "{msg}");
+        // the pre-release is set aside at discovery: no environment is ever built with it
+        assert!(msg.contains("Not used: /usr/bin/python3.11"), "{msg}");
+        assert!(
+            !script
+                .calls()
+                .iter()
+                .any(|c| c.starts_with(RC) && c.contains("-m venv")),
+            "{:#?}",
+            script.calls()
+        );
         assert!(script
             .calls()
             .iter()
@@ -1402,6 +1415,98 @@ mod tests {
             "an unread clause refuses nothing"
         );
         assert!(!outside_requires("3.9.6", None));
+    }
+
+    #[test]
+    fn a_failed_setup_does_not_rule_out_a_healthy_managed_python_of_the_same_release() {
+        // the machine's 3.12.3 builds its environment but its setup fails (a distro build
+        // missing a module); uv offers the same release 3.12.3, which must still be tried
+        const SYS: &str = "/usr/bin/python3.12";
+        const UV_312: &str = "/data/python/cpython-3.12.3/bin/python3.12";
+        static BUILT_WITH_SYS: Mutex<bool> = Mutex::new(false);
+        let script = Script::new()
+            .on(
+                |p, a| p == SYS && a.len() > 1 && a[1].contains("python_version"),
+                0,
+                "3.12.3\n",
+                "",
+            )
+            .on(
+                |p, a| {
+                    if a.len() > 1 && a[0] == "-m" && a[1] == "venv" {
+                        *BUILT_WITH_SYS.lock().unwrap() = p == SYS;
+                        return true;
+                    }
+                    false
+                },
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a.contains(&"install".to_string()),
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| p == ENV_PY && a[1].contains("Requires-Python"),
+                0,
+                ">=3.10\n",
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a.contains(&"--plan-only".to_string()),
+                0,
+                r#"{"refusal_reason": null}"#,
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a == ["setup", "-y"] && *BUILT_WITH_SYS.lock().unwrap(),
+                1,
+                "ModuleNotFoundError: No module named '_ctypes'",
+                "",
+            )
+            .on(
+                |p, a| p == ENGINE && a == ["setup", "-y"],
+                0,
+                "Setup complete and verified.",
+                "",
+            )
+            .on(
+                |p, a| p == "/data/uv/uv" && a[..2] == ["python", "list"],
+                0,
+                r#"[{"version":"3.12.3","implementation":"cpython","variant":"default"}]"#,
+                "",
+            )
+            .on(
+                |p, a| p == "/data/uv/uv" && a[..2] == ["python", "install"],
+                0,
+                "",
+                "",
+            )
+            .on(
+                |p, a| {
+                    p == "/data/uv/uv"
+                        && a[..2] == ["python", "find"]
+                        && a.contains(&"3.12.3".to_string())
+                },
+                0,
+                "/data/python/cpython-3.12.3/bin/python3.12\n",
+                "",
+            );
+        let machine =
+            FakeMachine::with_files(&[SYS, UV_312, ENGINE, "/data/uv/uv"]).var("PATH", "/usr/bin");
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &str| None;
+        let executed = build(Path::new(ENV), &tools(&machine, &script, &steps, &none));
+        let msg = &executed.outcome.message;
+        assert!(executed.outcome.success, "{msg}");
+        assert!(msg.contains(UV_312), "{msg}");
+        assert!(script
+            .calls()
+            .iter()
+            .any(|c| c.contains("python install --no-bin 3.12.3")));
     }
 }
 

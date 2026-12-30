@@ -512,6 +512,32 @@ fn auth_file_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("auth.json")
 }
 
+/// The message every guarded command returns while no session is stored.
+pub const SIGN_IN_REQUIRED: &str =
+    "Sign in to NeuroBrix to download, serve or run models (Account, Sign in).";
+
+/// The stored NeuroBrix session key, if a session is stored. A session kept
+/// from an earlier sign-in counts while offline, exactly as
+/// [`AuthManager::status_with_base`] keeps it when the Hub cannot be reached;
+/// a session the Hub refused is cleared there and is absent here.
+pub fn stored_session_token(app_data_dir: &Path) -> Option<String> {
+    load_stored_auth(app_data_dir)
+        .map(|stored| stored.token)
+        .filter(|key| !key.trim().is_empty())
+}
+
+/// Guard of the commands that download, serve or run a model: a stored
+/// NeuroBrix session is required in every build, the automation (`e2e`)
+/// build included. Returns the session key for the commands that pass it on.
+pub fn require_signed_in(app_data_dir: &Path) -> Result<String, String> {
+    stored_session_token(app_data_dir).ok_or_else(|| SIGN_IN_REQUIRED.to_string())
+}
+
+/// The client header Studio sends with each engine download.
+pub fn client_header() -> String {
+    USER_AGENT.to_string()
+}
+
 fn load_stored_auth(app_data_dir: &Path) -> Option<StoredAuth> {
     let text = fs::read_to_string(auth_file_path(app_data_dir)).ok()?;
     serde_json::from_str::<StoredAuth>(&text).ok()
@@ -1076,5 +1102,62 @@ mod tests {
             "credentials must still be removed when avatar cleanup fails"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_guard_refuses_without_a_stored_session_and_passes_with_one() {
+        let dir = std::env::temp_dir().join(format!("studio-auth-guard-{}", random_base64url(6)));
+        assert_eq!(require_signed_in(&dir), Err(SIGN_IN_REQUIRED.to_string()));
+        let stored = StoredAuth {
+            token: "fake-session-key".into(),
+            expires_at: None,
+            user: user("u1"),
+        };
+        save_stored_auth(&dir, &stored).expect("save");
+        assert_eq!(require_signed_in(&dir).as_deref(), Ok("fake-session-key"));
+        assert_eq!(
+            stored_session_token(&dir).as_deref(),
+            Some("fake-session-key")
+        );
+        let _ = clear_stored_auth(&dir);
+        assert!(require_signed_in(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_stored_key_is_no_session() {
+        let dir = std::env::temp_dir().join(format!("studio-auth-empty-{}", random_base64url(6)));
+        let stored = StoredAuth {
+            token: "  ".into(),
+            expires_at: None,
+            user: user("u1"),
+        };
+        save_stored_auth(&dir, &stored).expect("save");
+        assert!(require_signed_in(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_guard_has_no_automation_bypass() {
+        let source = include_str!("auth.rs");
+        let start = source.find("pub fn require_signed_in").expect("guard");
+        let end = source[start..].find("\n}\n").expect("guard end") + start;
+        let body = &source[start..end];
+        assert!(
+            !body.contains("cfg("),
+            "the sign-in guard must hold in every build"
+        );
+        assert!(
+            !body.contains("env::var"),
+            "no variable may open the sign-in guard"
+        );
+    }
+
+    #[test]
+    fn the_client_header_names_studio_and_its_version() {
+        assert_eq!(
+            client_header(),
+            format!("neurobrix-studio/{}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

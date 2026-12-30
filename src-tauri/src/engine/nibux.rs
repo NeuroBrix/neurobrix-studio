@@ -69,6 +69,9 @@ pub struct NibuxRunRequest {
     pub working_dir: Option<String>,
     pub sandbox: Option<String>,
     pub approve: Option<String>,
+    /// Let a slow plan run (`--accept-slow`) for this task, after the person agreed to it.
+    #[serde(default)]
+    pub accept_slow: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,10 +90,50 @@ pub enum NibuxStreamEvent {
         line: String,
         replace: bool,
     },
+    /// nibux stopped with exit code 75: the plan is slow and needs the person's
+    /// agreement. The frontend asks, then runs the task again with `acceptSlow`.
+    NeedsConsent {
+        task_id: String,
+        reason: String,
+    },
     Exited {
         task_id: String,
         exit_code: Option<i32>,
     },
+}
+
+/// The exit code nibux uses when a slow plan needs the person's agreement.
+pub const NIBUX_NEEDS_CONSENT: i32 = 75;
+
+/// The reason of a `{"outcome":"needs_consent","why":...}` line, if `line` is one.
+pub fn needs_consent_reason(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if value.get("outcome").and_then(serde_json::Value::as_str) != Some("needs_consent") {
+        return None;
+    }
+    Some(
+        value
+            .get("why")
+            .map(|why| match why {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// What a finished task reports beyond its exit: the consent request on exit 75.
+fn consent_event(
+    task_id: &str,
+    exit_code: Option<i32>,
+    reason: Option<String>,
+) -> Option<NibuxStreamEvent> {
+    (exit_code == Some(NIBUX_NEEDS_CONSENT)).then(|| NibuxStreamEvent::NeedsConsent {
+        task_id: task_id.to_owned(),
+        reason: reason.unwrap_or_else(|| {
+            "The model's plan on this machine is slow. Allow the slow plan to run it.".to_owned()
+        }),
+    })
 }
 
 #[derive(Default)]
@@ -130,7 +173,11 @@ impl NibuxManager {
         })
     }
 
-    pub fn build_args(req: &NibuxRunRequest, access: &EngineAccess) -> Result<Vec<String>, String> {
+    pub fn build_args(
+        req: &NibuxRunRequest,
+        access: &EngineAccess,
+        accept_slow_default: bool,
+    ) -> Result<Vec<String>, String> {
         if req.prompt.trim().is_empty() {
             return Err("Task prompt must not be empty.".into());
         }
@@ -168,6 +215,9 @@ impl NibuxManager {
             args.push("--approve".to_owned());
             args.push(approve.to_owned());
         }
+        if req.accept_slow || accept_slow_default {
+            args.push("--accept-slow".to_owned());
+        }
         args.push("--".to_owned());
         args.push(req.prompt.clone());
         Ok(args)
@@ -195,8 +245,9 @@ impl NibuxManager {
         access: &EngineAccess,
         on_event: Channel<NibuxStreamEvent>,
         tool_bin: Option<&std::path::Path>,
+        accept_slow_default: bool,
     ) -> Result<(), String> {
-        let args = Self::build_args(&req, access)?;
+        let args = Self::build_args(&req, access, accept_slow_default)?;
         let executable = Self::program(tool_bin).ok_or_else(|| {
             "NBX Code (nibux) is not installed. Install it from the Code panel.".to_owned()
         })?;
@@ -244,9 +295,13 @@ impl NibuxManager {
         let out_id = task_id.clone();
         let stdout_handle = std::thread::spawn(move || {
             let mut out_buf = TerminalLogBuffer::with_max_lines(1);
+            let mut consent = None;
             if let Some(pipe) = stdout {
                 stream_terminal_chunks(pipe, |chunk| {
                     for update in out_buf.push_chunk_events(&chunk) {
+                        if let Some(reason) = needs_consent_reason(&update.text) {
+                            consent = Some(reason);
+                        }
                         let _ = out_event.send(NibuxStreamEvent::Stdout {
                             task_id: out_id.clone(),
                             line: update.text,
@@ -255,15 +310,20 @@ impl NibuxManager {
                     }
                 });
             }
+            consent
         });
 
         let err_event = on_event.clone();
         let err_id = task_id.clone();
         let stderr_handle = std::thread::spawn(move || {
             let mut err_buf = TerminalLogBuffer::with_max_lines(1);
+            let mut consent = None;
             if let Some(pipe) = stderr {
                 stream_terminal_chunks(pipe, |chunk| {
                     for update in err_buf.push_chunk_events(&chunk) {
+                        if let Some(reason) = needs_consent_reason(&update.text) {
+                            consent = Some(reason);
+                        }
                         let _ = err_event.send(NibuxStreamEvent::Stderr {
                             task_id: err_id.clone(),
                             line: update.text,
@@ -272,10 +332,11 @@ impl NibuxManager {
                     }
                 });
             }
+            consent
         });
 
-        let _ = stdout_handle.join();
-        let _ = stderr_handle.join();
+        let out_consent = stdout_handle.join().ok().flatten();
+        let err_consent = stderr_handle.join().ok().flatten();
 
         let exit_code = {
             let mut guard = self.state.lock().expect("nibux manager lock");
@@ -287,6 +348,9 @@ impl NibuxManager {
             }
         };
 
+        if let Some(event) = consent_event(&task_id, exit_code, out_consent.or(err_consent)) {
+            let _ = on_event.send(event);
+        }
         let _ = on_event.send(NibuxStreamEvent::Exited { task_id, exit_code });
         Ok(())
     }
@@ -377,8 +441,10 @@ mod tests {
             working_dir: None,
             sandbox: Some("project".into()),
             approve: Some("default".into()),
+            accept_slow: false,
         };
-        let args = NibuxManager::build_args(&req, &EngineAccess::default()).expect("valid args");
+        let args =
+            NibuxManager::build_args(&req, &EngineAccess::default(), false).expect("valid args");
         assert_eq!(
             args,
             vec![
@@ -407,8 +473,9 @@ mod tests {
             working_dir: None,
             sandbox: Some("read-only".into()),
             approve: Some("free".into()),
+            accept_slow: false,
         };
-        let args = NibuxManager::build_args(&req, &EngineAccess::default())
+        let args = NibuxManager::build_args(&req, &EngineAccess::default(), false)
             .expect("valid args with dash prompt");
         let sep_idx = args
             .iter()
@@ -430,9 +497,10 @@ mod tests {
                     working_dir: None,
                     sandbox: Some(sandbox.into()),
                     approve: Some(approve.into()),
+                    accept_slow: false,
                 };
                 assert!(
-                    NibuxManager::build_args(&req, &EngineAccess::default()).is_ok(),
+                    NibuxManager::build_args(&req, &EngineAccess::default(), false).is_ok(),
                     "expected sandbox='{sandbox}' approve='{approve}' to be accepted"
                 );
             }
@@ -454,9 +522,10 @@ mod tests {
                 working_dir: None,
                 sandbox: Some(bad_sandbox.into()),
                 approve: None,
+                accept_slow: false,
             };
             assert!(
-                NibuxManager::build_args(&req, &EngineAccess::default()).is_err(),
+                NibuxManager::build_args(&req, &EngineAccess::default(), false).is_err(),
                 "expected sandbox='{bad_sandbox}' to be rejected"
             );
         }
@@ -478,9 +547,10 @@ mod tests {
                 working_dir: None,
                 sandbox: None,
                 approve: Some(bad_approve.into()),
+                accept_slow: false,
             };
             assert!(
-                NibuxManager::build_args(&req, &EngineAccess::default()).is_err(),
+                NibuxManager::build_args(&req, &EngineAccess::default(), false).is_err(),
                 "expected approve='{bad_approve}' to be rejected"
             );
         }
@@ -528,5 +598,71 @@ mod tests {
             .map(|s| s.success())
             .unwrap_or(false);
         assert!(!alive, "nibux child (PID {pid}) outlived stop_all");
+    }
+
+    fn slow_request(accept_slow: bool) -> NibuxRunRequest {
+        NibuxRunRequest {
+            task_id: "t-slow".into(),
+            prompt: "Inspect repo".into(),
+            base_url: "http://127.0.0.1:8765/v1".into(),
+            model: "Qwen/Qwen2.5-Coder-7B".into(),
+            working_dir: None,
+            sandbox: None,
+            approve: None,
+            accept_slow,
+        }
+    }
+
+    #[test]
+    fn the_consent_line_is_read_and_other_lines_are_not() {
+        assert_eq!(
+            needs_consent_reason(r#"{"outcome":"needs_consent","why":"plan is slow"}"#).as_deref(),
+            Some("plan is slow")
+        );
+        assert_eq!(
+            needs_consent_reason(r#"{"outcome":"needs_consent","why":{"tok_s":0.4}}"#).as_deref(),
+            Some(r#"{"tok_s":0.4}"#)
+        );
+        assert_eq!(needs_consent_reason(r#"{"outcome":"done"}"#), None);
+        assert_eq!(needs_consent_reason("plain text"), None);
+    }
+
+    #[test]
+    fn exit_75_alone_asks_for_consent() {
+        match consent_event("t1", Some(NIBUX_NEEDS_CONSENT), Some("slow".into())) {
+            Some(NibuxStreamEvent::NeedsConsent { task_id, reason }) => {
+                assert_eq!(task_id, "t1");
+                assert_eq!(reason, "slow");
+            }
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        }
+        assert!(matches!(
+            consent_event("t1", Some(75), None),
+            Some(NibuxStreamEvent::NeedsConsent { .. })
+        ));
+        assert!(consent_event("t1", Some(0), Some("slow".into())).is_none());
+        assert!(consent_event("t1", Some(1), None).is_none());
+        assert!(consent_event("t1", None, None).is_none());
+    }
+
+    #[test]
+    fn accept_slow_comes_from_the_request_or_the_settings_before_the_separator() {
+        let access = EngineAccess::default();
+        let none = NibuxManager::build_args(&slow_request(false), &access, false).unwrap();
+        assert!(!none.iter().any(|a| a == "--accept-slow"));
+        for (req_flag, settings_flag) in [(true, false), (false, true), (true, true)] {
+            let args =
+                NibuxManager::build_args(&slow_request(req_flag), &access, settings_flag).unwrap();
+            let slow = args
+                .iter()
+                .position(|a| a == "--accept-slow")
+                .expect("flag present");
+            let sep = args
+                .iter()
+                .position(|a| a == "--")
+                .expect("separator present");
+            assert!(slow < sep, "--accept-slow must come before --: {args:?}");
+            assert_eq!(args.iter().filter(|a| *a == "--accept-slow").count(), 1);
+        }
     }
 }

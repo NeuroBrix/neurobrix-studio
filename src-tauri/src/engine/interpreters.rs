@@ -189,6 +189,10 @@ pub fn discover(
         }
         seen.push(real);
         match probe_version(runner, &path) {
+            Ok((_, release)) if is_pre_release(&release) => found.unusable.push((
+                path,
+                format!("it is a pre-release ({release}); only a released Python is used"),
+            )),
             Ok((version, release)) => found.usable.push(Interpreter {
                 path,
                 version,
@@ -242,6 +246,20 @@ pub(crate) fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
             .len();
     let micro = micro_text[..digits].parse().ok()?;
     Some((major, minor, micro))
+}
+
+/// `3.11.0rc1`, `3.13.0b2`, `3.14.0a1`, `3.12.0.dev0`: a release still in test, which the
+/// engine refuses; it is set aside before any environment is built with it.
+pub(crate) fn is_pre_release(release: &str) -> bool {
+    let Some(micro) = release.trim().splitn(3, '.').nth(2) else {
+        return false;
+    };
+    let suffix = micro
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .to_ascii_lowercase();
+    ["a", "b", "rc", "c", ".dev", "dev"]
+        .iter()
+        .any(|tag| suffix.starts_with(tag))
 }
 
 /// Every candidate path, in the order of the module contract (duplicates kept).
@@ -862,5 +880,38 @@ pub(crate) mod tests {
         assert_eq!(release, "3.11.0rc1");
         assert_eq!(parse_version("3.13.9"), Some((3, 13, 9)));
         assert_eq!(parse_version("3.14"), None);
+    }
+
+    #[test]
+    fn pre_releases_are_set_aside_with_their_reason() {
+        for release in [
+            "3.11.0rc1",
+            "3.13.0b2",
+            "3.14.0a1",
+            "3.12.0.dev0",
+            "3.12.0RC2",
+        ] {
+            assert!(is_pre_release(release), "{release}");
+        }
+        for release in ["3.11.0", "3.13.9", "3.12.1+", "3.14"] {
+            assert!(!is_pre_release(release), "{release}");
+        }
+        let machine = FakeMachine::with_files(&["/usr/bin/python3.11", "/usr/bin/python3.12"])
+            .var("PATH", "/usr/bin");
+        let runner = FakeRunner::default()
+            .version("/usr/bin/python3.11", "3.11.0rc1")
+            .version("/usr/bin/python3.12", "3.12.3");
+        let found = discover(Platform::Linux, &machine, &runner, Path::new("/nbx/env"));
+        assert_eq!(
+            found
+                .usable
+                .iter()
+                .map(|i| i.release.as_str())
+                .collect::<Vec<_>>(),
+            vec!["3.12.3"]
+        );
+        let (path, reason) = &found.unusable[0];
+        assert!(path.ends_with("python3.11"), "{path:?}");
+        assert!(reason.contains("pre-release (3.11.0rc1)"), "{reason}");
     }
 }

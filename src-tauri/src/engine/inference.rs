@@ -20,11 +20,12 @@ pub const ACCEPT_SLOW_HEADER_VALUE: &str = "1";
 /// The engine's informational note on a reply (a max_tokens trimmed to the context end).
 pub const NOTE_HEADER: &str = "X-NeuroBrix-Note";
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-pub const STANDARD_MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
+/// A cold image or video generation on a CPU or Metal plan can take most of an hour.
+pub const STANDARD_MEDIA_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// Return the total HTTP request timeout for a media route.
 ///
-/// Standard requests keep a 10-minute upper bound. Consented slow requests
+/// Standard requests keep a one-hour upper bound. Consented slow requests
 /// (`accept_slow = true`) omit the total request deadline because execution
 /// may legitimately exceed an hour; connection establishment still uses
 /// [`CONNECT_TIMEOUT`] and cancellation is handled via [`InferenceManager::cancel`].
@@ -888,6 +889,7 @@ mod tests {
     #[test]
     fn media_timeout_policy_disables_total_deadline_only_when_accept_slow() {
         assert_eq!(media_request_timeout(false), Some(STANDARD_MEDIA_TIMEOUT));
+        assert_eq!(STANDARD_MEDIA_TIMEOUT, Duration::from_secs(3600));
         assert_eq!(media_request_timeout(true), None);
         assert!(build_media_client(false).is_ok());
         assert!(build_media_client(true).is_ok());
