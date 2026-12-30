@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 (2026-12-30)
+
+- **Multimodal Attachments & Media Outputs**: Added file attachments (images, audio, video) in Chat and dedicated Speech (TTS), Transcription (STT), Video, and Upscaling workflows driven by engine-announced capabilities, including spoken replies and image generation directly inside conversations.
+- **Container Specialties Filtering**: Read, display, search, and filter model specialties from both the NeuroBrix Hub catalog and local container manifests across English, French, Spanish, and Arabic.
+- **Unrestricted Weight & KV Cache Quantization**: Unlocked `int4` and exposed `int4_hadamard` runtime weight quantization (`--quantize-weights`) alongside KV cache quantization (`int8`, `fp8`, `int4_asymmetric`) across all execution backends (`auto`, `triton`, `compiled`) without artificial backend restrictions.
+- **Code Tab Safety & Engine Integration**: Added write-approval prompts, explicit tool-refusal reporting in coding tasks, consistent engine API key propagation, and resilient handling of long-running daemon responses.
+- **Engine Installer & Local Catalog Reliability**: Prevented in-place upgrades of editable or unmanaged external Python virtual environments, preserved Hub conversational classification for bare local cache entries, and kept files, answers, and defaults bound to their model and conversation.
+
 ## 0.1.4
 
 - **NeuroBrix Studio Branding**: Updated the desktop application icon, favicon, and sidebar mark to use the NeuroBrix Studio logo.

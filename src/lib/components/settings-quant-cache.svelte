@@ -92,6 +92,8 @@
         return i18n.t.settings.weightQuantInt8;
       case "int4":
         return i18n.t.settings.weightQuantInt4;
+      case "int4_hadamard":
+        return i18n.t.settings.weightQuantInt4Hadamard;
     }
   }
 
@@ -245,7 +247,7 @@
   <fieldset
     aria-label={i18n.t.settings.weightQuantLabel}
     data-testid="setting-weight-quant"
-    class="grid gap-2 sm:grid-cols-3"
+    class="grid gap-2 sm:grid-cols-2"
   >
     {#each WEIGHT_QUANT_MODES as mode (mode)}
       {@const locked = isQuantModeLocked(mode, cacheStatus)}

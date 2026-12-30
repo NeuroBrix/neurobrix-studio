@@ -357,6 +357,7 @@ export interface Messages {
     weightQuantNone: string;
     weightQuantInt8: string;
     weightQuantInt4: string;
+    weightQuantInt4Hadamard: string;
     dropOriginalWeightsLabel: string;
     dropOriginalWeightsHelp: string;
     quantCacheModelLabel: string;

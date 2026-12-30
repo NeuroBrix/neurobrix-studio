@@ -17,6 +17,7 @@ import {
   type ModelQuantCacheStatus,
   primaryCachedQuantMode,
   purgeModelQuantCache,
+  WEIGHT_QUANT_MODES,
 } from "./quant-cache.js";
 
 describe("quant-cache state machine", () => {
@@ -25,10 +26,15 @@ describe("quant-cache state machine", () => {
     native.isTauri = true;
   });
 
+  test("exposes all four weight quantization modes including int4_hadamard", () => {
+    expect(WEIGHT_QUANT_MODES).toEqual(["none", "int8", "int4", "int4_hadamard"]);
+  });
+
   test("unlocks all modes when cache is null, ready, unknown, or not_installed", () => {
     expect(isQuantModeLocked("none", null)).toBe(false);
     expect(isQuantModeLocked("int8", null)).toBe(false);
     expect(isQuantModeLocked("int4", null)).toBe(false);
+    expect(isQuantModeLocked("int4_hadamard", null)).toBe(false);
 
     const withOriginals: ModelQuantCacheStatus = {
       modelSlug: "Qwen/Qwen3-8B",
@@ -69,6 +75,7 @@ describe("quant-cache state machine", () => {
     expect(isQuantModeLocked("none", droppedOriginals)).toBe(true);
     expect(isQuantModeLocked("int8", droppedOriginals)).toBe(false);
     expect(isQuantModeLocked("int4", droppedOriginals)).toBe(true);
+    expect(isQuantModeLocked("int4_hadamard", droppedOriginals)).toBe(true);
     expect(primaryCachedQuantMode(droppedOriginals)).toBe("int8");
   });
 
@@ -82,6 +89,7 @@ describe("quant-cache state machine", () => {
       variantBytes: { int8: 7_500_000_000 },
     };
     expect(getOtherCachedQuantModes("int4", withOriginalsAndInt8)).toEqual(["int8"]);
+    expect(getOtherCachedQuantModes("int4_hadamard", withOriginalsAndInt8)).toEqual(["int8"]);
     expect(getOtherCachedQuantModes("int8", withOriginalsAndInt8)).toEqual([]);
     expect(getOtherCachedQuantModes("none", withOriginalsAndInt8)).toEqual([]);
 

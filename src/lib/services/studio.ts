@@ -30,7 +30,7 @@ export type StudioTheme = "system" | "light" | "dark";
 export type { ExecutionBackend };
 export type GpuSelectionMode = "all" | "selected" | "cpu_only";
 export type EngineVerbosity = "normal" | "verbose" | "debug";
-export type WeightQuantMode = "none" | "int8" | "int4";
+export type WeightQuantMode = "none" | "int8" | "int4" | "int4_hadamard";
 export type KvQuantMode = "none" | "int8" | "fp8" | "int4_asymmetric";
 export type SpeculativeMode = "none" | "ngram";
 
@@ -530,7 +530,12 @@ export async function signOutFromHub(): Promise<AuthStatus> {
   return parseReply(authStatusSchema, "auth status", raw);
 }
 
-const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>(["none", "int8", "int4"]);
+const VALID_WEIGHT_QUANT_MODES = new Set<WeightQuantMode>([
+  "none",
+  "int8",
+  "int4",
+  "int4_hadamard",
+]);
 const VALID_KV_QUANT_MODES = new Set<KvQuantMode>(["none", "int8", "fp8", "int4_asymmetric"]);
 const VALID_SPECULATIVE_MODES = new Set<SpeculativeMode>(["none", "ngram"]);
 

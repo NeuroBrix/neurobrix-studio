@@ -91,7 +91,7 @@ pub struct ServeStartConfig {
     /// Optional extra CLI flags validated as plain tokens (never passed through a shell).
     #[serde(default)]
     pub extra_args: Vec<String>,
-    /// Runtime 2D linear weight quantization mode: "none", "int8", or "int4".
+    /// Runtime 2D linear weight quantization mode: "none", "int8", "int4", or "int4_hadamard".
     #[serde(default)]
     pub weight_quant: Option<String>,
     /// Remove original precision weights from disk cache after quantization (`--drop-original-weights`).
@@ -813,7 +813,12 @@ impl ServeManager {
     ) -> Result<Vec<String>, String> {
         let caps = supported_flags.map(|flags| {
             let weight_quant_modes = if flags.contains("--quantize-weights") {
-                vec!["none".to_owned(), "int8".to_owned(), "int4".to_owned()]
+                vec![
+                    "none".to_owned(),
+                    "int8".to_owned(),
+                    "int4".to_owned(),
+                    "int4_hadamard".to_owned(),
+                ]
             } else {
                 Vec::new()
             };
@@ -825,7 +830,7 @@ impl ServeManager {
         Self::build_args_with_capabilities(config, caps.as_ref())
     }
 
-    /// Build `neurobrix serve --http` arguments with full capability and per-backend gating.
+    /// Build `neurobrix serve --http` arguments with engine capability gating.
     pub fn build_args_with_capabilities(
         config: &ServeStartConfig,
         caps: Option<&ServeHelpCapabilities>,
@@ -933,14 +938,10 @@ impl ServeManager {
         if let Some(mode) = config.weight_quant.as_deref().map(str::trim) {
             match mode {
                 "" | "none" => {}
-                "int8" | "int4" => {
+                "int8" | "int4" | "int4_hadamard" => {
                     let mode_allowed_by_engine =
                         caps.is_some_and(|c| c.weight_quant_modes.iter().any(|m| m == mode));
-                    let mode_allowed_by_backend = mode != "int4" || backend.is_triton();
-                    if supports("--quantize-weights")
-                        && mode_allowed_by_engine
-                        && mode_allowed_by_backend
-                    {
+                    if supports("--quantize-weights") && mode_allowed_by_engine {
                         args.push("--quantize-weights".to_owned());
                         args.push(mode.to_owned());
                         if config.drop_original_weights && supports("--drop-original-weights") {
@@ -950,7 +951,7 @@ impl ServeManager {
                 }
                 other => {
                     return Err(format!(
-                        "Unsupported weight quantization '{other}'. Expected 'none', 'int8', or 'int4'."
+                        "Unsupported weight quantization '{other}'. Expected 'none', 'int8', 'int4', or 'int4_hadamard'."
                     ));
                 }
             }
@@ -2386,7 +2387,7 @@ mod tests {
         }
 
         // Invalid or unsupported modes fail closed.
-        for bad_wq in ["fp16", "int4_hadamard", "int2"] {
+        for bad_wq in ["fp16", "int2"] {
             let err = ServeManager::build_args(&ServeStartConfig {
                 model: "Qwen/Qwen3-8B".into(),
                 port: 8765,
@@ -2441,7 +2442,7 @@ INFO neurobrix: ready\n";
     }
 
     #[test]
-    fn gates_int4_by_serve_help_capabilities_and_active_backend() {
+    fn gates_weight_quant_by_serve_help_capabilities_across_all_backends() {
         let main_help = "\
   --quantize-weights QUANTIZE_WEIGHTS
                         Runtime 2D linear weight quantization: none or int8 (default: none)
@@ -2451,74 +2452,79 @@ INFO neurobrix: ready\n";
         let main_caps = parse_serve_help_capabilities(main_help);
         assert_eq!(main_caps.weight_quant_modes, vec!["none", "int8"]);
 
-        let int4_triton_cfg = ServeStartConfig {
-            model: "Qwen/Qwen3-8B".into(),
-            port: 8765,
-            backend: Some("triton".into()),
-            weight_quant: Some("int4".into()),
-            drop_original_weights: true,
-            ..Default::default()
-        };
-        let main_args =
-            ServeManager::build_args_with_capabilities(&int4_triton_cfg, Some(&main_caps))
-                .expect("omits unsupported int4");
-        assert!(!main_args.contains(&"--quantize-weights".to_owned()));
-        assert!(!main_args.contains(&"--drop-original-weights".to_owned()));
+        for unsupported_mode in ["int4", "int4_hadamard"] {
+            let cfg = ServeStartConfig {
+                model: "Qwen/Qwen3-8B".into(),
+                port: 8765,
+                backend: Some("triton".into()),
+                weight_quant: Some(unsupported_mode.into()),
+                drop_original_weights: true,
+                ..Default::default()
+            };
+            let main_args = ServeManager::build_args_with_capabilities(&cfg, Some(&main_caps))
+                .expect("omits unsupported mode");
+            assert!(!main_args.contains(&"--quantize-weights".to_owned()));
+            assert!(!main_args.contains(&"--drop-original-weights".to_owned()));
+        }
 
-        let triton_int4_help = "\
+        let full_help = "\
   --quantize-weights QUANTIZE_WEIGHTS
                         Runtime 2D linear weight quantization: none, int8, int4, int4_hadamard
   --drop-original-weights
                         Drop extracted unquantized weight shards
 ";
-        let triton_caps = parse_serve_help_capabilities(triton_int4_help);
+        let full_caps = parse_serve_help_capabilities(full_help);
         assert_eq!(
-            triton_caps.weight_quant_modes,
+            full_caps.weight_quant_modes,
             vec!["none", "int8", "int4", "int4_hadamard"]
         );
 
-        let triton_args =
-            ServeManager::build_args_with_capabilities(&int4_triton_cfg, Some(&triton_caps))
-                .expect("allows int4 on triton");
-        assert!(triton_args
-            .windows(2)
-            .any(|w| w == ["--quantize-weights", "int4"]));
+        // All backends (`None`/`auto`, `compiled`, `triton`, `triton-sequential`) pass
+        // `int4` and `int4_hadamard` (and `--drop-original-weights` when enabled)
+        // whenever advertised by `neurobrix serve --help`.
+        for backend in [
+            None,
+            Some("auto".to_owned()),
+            Some("compiled".to_owned()),
+            Some("triton".to_owned()),
+            Some("triton-sequential".to_owned()),
+        ] {
+            for mode in ["int4", "int4_hadamard"] {
+                let cfg_drop = ServeStartConfig {
+                    model: "Qwen/Qwen3-8B".into(),
+                    port: 8765,
+                    backend: backend.clone(),
+                    weight_quant: Some(mode.into()),
+                    drop_original_weights: true,
+                    ..Default::default()
+                };
+                let args_drop =
+                    ServeManager::build_args_with_capabilities(&cfg_drop, Some(&full_caps))
+                        .expect("allows mode across all backends");
+                assert!(
+                    args_drop
+                        .windows(2)
+                        .any(|w| w == ["--quantize-weights", mode]),
+                    "expected --quantize-weights {mode} for backend={backend:?}, got {args_drop:?}"
+                );
+                assert!(
+                    args_drop.contains(&"--drop-original-weights".to_owned()),
+                    "expected --drop-original-weights for backend={backend:?} mode={mode}"
+                );
 
-        let pytorch_cfg = ServeStartConfig {
-            backend: Some("compiled".into()),
-            ..int4_triton_cfg.clone()
-        };
-        let pytorch_args =
-            ServeManager::build_args_with_capabilities(&pytorch_cfg, Some(&triton_caps))
-                .expect("omits int4 on pytorch backend");
-        assert!(!pytorch_args.contains(&"--quantize-weights".to_owned()));
-        assert!(!pytorch_args.contains(&"--drop-original-weights".to_owned()));
-
-        // `auto` (None or "auto") must also gate out int4 because engine serve without a backend
-        // flag applies PyTorch rules and refuses int4.
-        for auto_backend in [None, Some("auto".to_owned())] {
-            let auto_cfg = ServeStartConfig {
-                backend: auto_backend,
-                ..int4_triton_cfg.clone()
-            };
-            let auto_args =
-                ServeManager::build_args_with_capabilities(&auto_cfg, Some(&triton_caps))
-                    .expect("omits int4 on auto backend");
-            assert!(!auto_args.contains(&"--quantize-weights".to_owned()));
-            assert!(!auto_args.contains(&"--drop-original-weights".to_owned()));
+                let cfg_keep = ServeStartConfig {
+                    drop_original_weights: false,
+                    ..cfg_drop
+                };
+                let args_keep =
+                    ServeManager::build_args_with_capabilities(&cfg_keep, Some(&full_caps))
+                        .expect("allows mode without drop flag");
+                assert!(args_keep
+                    .windows(2)
+                    .any(|w| w == ["--quantize-weights", mode]));
+                assert!(!args_keep.contains(&"--drop-original-weights".to_owned()));
+            }
         }
-
-        // `triton-sequential` allows int4 when the engine reports int4 support.
-        let triton_seq_cfg = ServeStartConfig {
-            backend: Some("triton-sequential".into()),
-            ..int4_triton_cfg
-        };
-        let triton_seq_args =
-            ServeManager::build_args_with_capabilities(&triton_seq_cfg, Some(&triton_caps))
-                .expect("allows int4 on triton-sequential");
-        assert!(triton_seq_args
-            .windows(2)
-            .any(|w| w == ["--quantize-weights", "int4"]));
 
         // No hardcoded [none, int8] fallback when --quantize-weights has no parseable choices.
         let opaque_help =

@@ -363,6 +363,7 @@ export const es: Messages = {
     weightQuantNone: "Original (ninguna)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
     weightQuantInt4: "INT4 (--quantize-weights int4)",
+    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
     dropOriginalWeightsLabel:
       "Eliminar los pesos originales de la caché en disco tras la cuantización",
     dropOriginalWeightsHelp:

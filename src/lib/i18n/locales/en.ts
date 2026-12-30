@@ -361,6 +361,7 @@ export const en: Messages = {
     weightQuantNone: "Original (none)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
     weightQuantInt4: "INT4 (--quantize-weights int4)",
+    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
     dropOriginalWeightsLabel: "Remove original weights from disk cache after quantization",
     dropOriginalWeightsHelp:
       "Deletes the original model weights from your local disk cache after the quantized cache is written.",
