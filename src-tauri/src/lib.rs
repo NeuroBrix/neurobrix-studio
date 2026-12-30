@@ -303,7 +303,7 @@ async fn catalog_import_model(
     manager: State<'_, Arc<ImportManager>>,
     activity: State<'_, updater::Activity>,
 ) -> Result<(), String> {
-    let _importing = activity.begin(updater::ActivityKind::Import);
+    let _importing = activity.begin(updater::ActivityKind::Import)?;
     let session_key = signed_in(&app)?;
     let configured = configured_engine_path(&app);
     let mgr = Arc::clone(manager.inner());
@@ -392,7 +392,17 @@ async fn engine_upgrade(
         }
     };
     let activity = app.state::<updater::Activity>();
-    let _installing = activity.begin(updater::ActivityKind::EngineInstall);
+    let _installing = match activity.begin(updater::ActivityKind::EngineInstall) {
+        Ok(guard) => guard,
+        Err(message) => {
+            return UpgradeOutcome {
+                success: false,
+                message,
+                diagnostics: None,
+                full_log: None,
+            }
+        }
+    };
     let configured = configured_engine_path(&app);
     let Ok(data_dir) = app.path().app_data_dir() else {
         return UpgradeOutcome {
@@ -486,7 +496,7 @@ async fn inference_chat_stream(
     serve_manager: State<'_, ServeManager>,
     activity: State<'_, updater::Activity>,
 ) -> Result<(), String> {
-    let _generating = activity.begin(updater::ActivityKind::Generation);
+    let _generating = activity.begin(updater::ActivityKind::Generation)?;
     signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
@@ -506,7 +516,7 @@ async fn inference_generate_media(
     serve_manager: State<'_, ServeManager>,
     activity: State<'_, updater::Activity>,
 ) -> Result<MediaReply, String> {
-    let _generating = activity.begin(updater::ActivityKind::Generation);
+    let _generating = activity.begin(updater::ActivityKind::Generation)?;
     signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
@@ -646,7 +656,17 @@ async fn nibux_status(app: AppHandle) -> NibuxAvailability {
 #[tauri::command]
 async fn nibux_install(app: AppHandle) -> InstallOutcome {
     let activity = app.state::<updater::Activity>();
-    let _installing = activity.begin(updater::ActivityKind::EngineInstall);
+    let _installing = match activity.begin(updater::ActivityKind::EngineInstall) {
+        Ok(guard) => guard,
+        Err(message) => {
+            return InstallOutcome {
+                success: false,
+                message,
+                diagnostics: None,
+                full_log: None,
+            }
+        }
+    };
     let Ok(data_dir) = app.path().app_data_dir() else {
         return InstallOutcome {
             success: false,
@@ -689,7 +709,7 @@ async fn nibux_run(
     serve_manager: State<'_, ServeManager>,
     activity: State<'_, updater::Activity>,
 ) -> Result<(), String> {
-    let _coding = activity.begin(updater::ActivityKind::CodeTask);
+    let _coding = activity.begin(updater::ActivityKind::CodeTask)?;
     signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let accept_slow_default = current_settings(&app).accept_slow_default;

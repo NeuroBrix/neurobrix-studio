@@ -30,7 +30,7 @@
   );
 </script>
 
-{#if update.status === "ready_to_install" || update.status === "fallback_manual"}
+{#if update.status === "ready_to_install" || update.status === "fallback_manual" || update.status === "check_failed"}
   <div
     role={error ? "alert" : "status"}
     data-testid={testid}
@@ -45,13 +45,18 @@
       {:else}
         {#if error}
           <span class="font-medium">{i18n.t.settings.studioUpdateInstallFailed} {error}</span>
-        {:else if update.version}
-          <span class="font-medium">
-            {i18n.t.settings.studioUpdateBanner.replace("{version}", update.version)}
-          </span>
+        {:else if update.status === "check_failed"}
+          <span class="font-medium">{i18n.t.settings.studioUpdateCheckFailed} {update.reason}</span>
+        {:else}
+          {#if update.version}
+            <span class="font-medium">
+              {i18n.t.settings.studioUpdateBanner.replace("{version}", update.version)}
+            </span>
+          {/if}
+          <span data-testid="studio-update-reason">{update.reason}</span>
         {/if}
         <a
-          href={update.download_url || STUDIO_MANUAL_DOWNLOAD_URL}
+          href={(update.status === "fallback_manual" && update.download_url) || STUDIO_MANUAL_DOWNLOAD_URL}
           target="_blank"
           rel="noopener noreferrer"
           class="font-semibold text-primary underline underline-offset-2"
@@ -75,7 +80,7 @@
           </button>
         </span>
         {#if blockerText}
-          <span id={`${testid}-blocker`} class="sr-only">{blockerText}</span>
+          <span id={`${testid}-blocker`} class="text-muted-foreground">{blockerText}</span>
         {/if}
       {/if}
       {#if later}

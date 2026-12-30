@@ -420,6 +420,7 @@ export const ar: Messages = {
     studioUpdateInstalling: "جارٍ التثبيت…",
     studioUpdateLater: "لاحقًا",
     studioUpdateInstallFailed: "تعذّر تثبيت التحديث.",
+    studioUpdateCheckFailed: "تعذّر على Studio التحقق من وجود تحديثات.",
     studioUpdateBusyGeneration: "متاح عند انتهاء التوليد.",
     studioUpdateBusyCodeTask: "متاح عند انتهاء مهمة Code.",
     studioUpdateBusyImport: "متاح عند انتهاء تنزيل النموذج.",

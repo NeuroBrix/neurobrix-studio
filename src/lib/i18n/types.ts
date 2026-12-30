@@ -420,6 +420,7 @@ export interface Messages {
     studioUpdateInstalling: string;
     studioUpdateLater: string;
     studioUpdateInstallFailed: string;
+    studioUpdateCheckFailed: string;
     studioUpdateBusyGeneration: string;
     studioUpdateBusyCodeTask: string;
     studioUpdateBusyImport: string;

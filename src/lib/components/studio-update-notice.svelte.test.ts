@@ -38,6 +38,7 @@ test("Restart & Install is disabled with its reason while a generation runs", as
   await expect
     .element(screen.getByTestId("studio-update-install"))
     .toHaveAccessibleDescription("Available once the generation finishes.");
+  await expect.element(screen.getByText("Available once the generation finishes.")).toBeVisible();
   expect(screen.container.querySelector("[data-testid=studio-update-later]")).toBeNull();
 });
 
@@ -57,6 +58,47 @@ test("a failed step shows the manual download link", async () => {
     testid: "studio-update-banner",
   });
   await expect.element(screen.getByRole("alert")).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "Download from neurobrix.org/studio" }))
+    .toHaveAttribute("href", "https://neurobrix.org/studio");
+  expect(screen.container.querySelector("[data-testid=studio-update-install]")).toBeNull();
+});
+
+test("a fallback with no install error shows why the download was not automatic", async () => {
+  const screen = await render(StudioUpdateNotice, {
+    update: {
+      status: "fallback_manual",
+      version: "0.1.7",
+      download_url: "https://neurobrix.org/studio",
+      reason: "The update feed could not be read.",
+    },
+    blocker: null,
+    installing: false,
+    error: null,
+    install: () => {},
+    testid: "studio-update-banner",
+  });
+  await expect
+    .element(screen.getByText("A newer version of NeuroBrix Studio (0.1.7) is available."))
+    .toBeVisible();
+  await expect
+    .element(screen.getByTestId("studio-update-reason"))
+    .toHaveTextContent("The update feed could not be read.");
+});
+
+test("a check that failed says so, with its reason and the manual link", async () => {
+  const screen = await render(StudioUpdateNotice, {
+    update: { status: "check_failed", reason: "offline" },
+    blocker: null,
+    installing: false,
+    error: null,
+    install: () => {},
+    later: () => {},
+    testid: "studio-update-banner",
+  });
+  await expect
+    .element(screen.getByText("Studio could not check for updates. offline"))
+    .toBeVisible();
   await expect
     .element(screen.getByRole("link", { name: "Download from neurobrix.org/studio" }))
     .toHaveAttribute("href", "https://neurobrix.org/studio");

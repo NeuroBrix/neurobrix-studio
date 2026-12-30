@@ -428,6 +428,7 @@ export const en: Messages = {
     studioUpdateInstalling: "Installing…",
     studioUpdateLater: "Later",
     studioUpdateInstallFailed: "The update could not be installed.",
+    studioUpdateCheckFailed: "Studio could not check for updates.",
     studioUpdateBusyGeneration: "Available once the generation finishes.",
     studioUpdateBusyCodeTask: "Available once the Code task finishes.",
     studioUpdateBusyImport: "Available once the model download finishes.",

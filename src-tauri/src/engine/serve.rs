@@ -156,13 +156,27 @@ pub struct ModelCapabilities {
     pub defaults: serde_json::Map<String, serde_json::Value>,
     /// The request options the container declares (`request_options` on the wire), kept
     /// whole so the web view reads every option the model takes.
-    #[serde(default, alias = "request_options")]
+    /// An absent map is left out of what the page reads: its schema takes a missing key,
+    /// never a null.
+    #[serde(
+        default,
+        alias = "request_options",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub request_options: Option<serde_json::Map<String, serde_json::Value>>,
     /// The serve options the container declares (`serve_options` on the wire).
-    #[serde(default, alias = "serve_options")]
+    #[serde(
+        default,
+        alias = "serve_options",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub serve_options: Option<serde_json::Map<String, serde_json::Value>>,
     /// The `tool_choice` values the model accepts, as `GET /v1/models` states them.
-    #[serde(default, alias = "tool_choice")]
+    #[serde(
+        default,
+        alias = "tool_choice",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tool_choice: Option<Vec<String>>,
 }
 
@@ -2245,6 +2259,17 @@ mod tests {
         assert_eq!(sent["requestOptions"]["temperature"]["default"], 0.7);
         assert_eq!(sent["serveOptions"]["kv_cache_quant"]["items"][0], "none");
         assert_eq!(sent["toolChoice"][2], "required");
+
+        // a model that declares none of them sends no key at all, never a null
+        let bare = serde_json::from_str::<CapabilitiesEnvelope>(
+            r#"{ "capabilities": { "family": "llm" } }"#,
+        )
+        .expect("parse a bare model")
+        .capabilities;
+        let sent = serde_json::to_value(&bare).expect("serialize");
+        for key in ["requestOptions", "serveOptions", "toolChoice"] {
+            assert!(sent.get(key).is_none(), "{key} left out when absent");
+        }
     }
 
     #[test]

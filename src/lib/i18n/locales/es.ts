@@ -432,6 +432,7 @@ export const es: Messages = {
     studioUpdateInstalling: "Instalando…",
     studioUpdateLater: "Más tarde",
     studioUpdateInstallFailed: "No se pudo instalar la actualización.",
+    studioUpdateCheckFailed: "Studio no pudo buscar actualizaciones.",
     studioUpdateBusyGeneration: "Disponible cuando termine la generación.",
     studioUpdateBusyCodeTask: "Disponible cuando termine la tarea de Code.",
     studioUpdateBusyImport: "Disponible cuando termine la descarga del modelo.",

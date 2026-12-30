@@ -353,10 +353,18 @@ export class StudioState {
     }
   }
 
-  /** In the background: a newer Studio is downloaded and verified, never installed here. */
+  /**
+   * In the background: a newer Studio is downloaded and verified, never installed here.
+   * A check that could not reach either source says so with the manual link; only the
+   * Store build, whose updates come from the Store, shows nothing.
+   */
   async checkStudioUpdates(): Promise<void> {
     const result = await checkAndDownloadStudioUpdate();
-    if (result?.status === "ready_to_install" || result?.status === "fallback_manual") {
+    if (
+      result?.status === "ready_to_install" ||
+      result?.status === "fallback_manual" ||
+      result?.status === "check_failed"
+    ) {
       this.studioUpdate = result;
     } else if (result?.status === "up_to_date") {
       this.studioUpdate = null;

@@ -354,6 +354,10 @@ jobs:
           releaseBody: 'See the attached platform installers and `SHA256SUMS.txt`.'
           releaseDraft: true
           prerelease: false
+          # Each matrix job attaches its installers and their .sig files only. The
+          # updater manifest is written once by the publish job, after every job is
+          # done, so parallel jobs never race to rewrite one latest.json asset.
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       - name: Check the Linux glibc floor
@@ -429,7 +433,7 @@ jobs:
           security delete-keychain "${RUNNER_TEMP}/nbx-dmg-signing.keychain-db" 2>/dev/null || true
 
   publish:
-    name: Generate and attach SHA256SUMS to draft release
+    name: Generate and attach latest.json and SHA256SUMS to draft release
     needs: build
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && startsWith(github.ref, 'refs/tags/v'))
     permissions:
@@ -441,14 +445,43 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
-      - name: Download draft release assets and compute SHA256SUMS.txt
+      - name: Download draft release assets, write latest.json and compute SHA256SUMS.txt
         run: |
+          set -euo pipefail
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
           cd release-assets
+          # The updater manifest is written here from the attached updater artifacts and
+          # their .sig files: one per platform, each url pointing at this tag's asset.
+          rm -f latest.json
+          shopt -s nullglob
+          platforms_json='{}'
+          for entry in darwin-aarch64:_aarch64.app.tar.gz darwin-x86_64:_x64.app.tar.gz linux-x86_64:_amd64.AppImage windows-x86_64:_x64-setup.exe windows-aarch64:_arm64-setup.exe; do
+            platform="${entry%%:*}"
+            suffix="${entry#*:}"
+            matches=(*"${suffix}")
+            if [ "${#matches[@]}" -gt 1 ]; then
+              echo "::error::more than one ${platform} updater artifact ends in ${suffix}: ${matches[*]}"
+              exit 1
+            fi
+            if [ "${#matches[@]}" -eq 0 ] || [ ! -s "${matches[0]}.sig" ]; then
+              echo "${platform}: no signed updater artifact ending in ${suffix}"
+              continue
+            fi
+            name="${matches[0]}"
+            url="https://github.com/${GH_REPO}/releases/download/${TAG}/$(jq -rn --arg n "$name" '$n|@uri')"
+            platforms_json="$(jq -c --arg p "$platform" --arg sig "$(tr -d '[:space:]' < "${name}.sig")" --arg url "$url" '.[$p] = {signature: $sig, url: $url}' <<< "$platforms_json")"
+          done
+          shopt -u nullglob
+          jq -n \
+            --arg version "${TAG#v}" \
+            --arg notes "NeuroBrix Studio ${TAG}" \
+            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson platforms "$platforms_json" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: $platforms}' > latest.json
           # The Studio updater installs only what latest.json names and signs. A release
           # whose manifest is missing, names another version, or leaves a platform unsigned
-          # is refused here, before its checksums are published.
+          # is refused here, before the manifest and its checksums are published.
           if [ ! -s latest.json ]; then
             echo "::error::latest.json is missing from the draft release $TAG."
             exit 1
@@ -502,6 +535,6 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload SHA256SUMS.txt to draft release
+      - name: Upload latest.json and SHA256SUMS.txt to draft release
         run: |
-          gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" release-assets/latest.json release-assets/SHA256SUMS.txt --clobber

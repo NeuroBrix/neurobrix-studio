@@ -34,13 +34,13 @@ describe("Studio update: downloaded in the background, installed on demand", () 
     ]);
   });
 
-  test("a disabled updater (Store build) or a failed check shows nothing", async () => {
+  test("a disabled updater (Store build) shows nothing; a failed check is shown", async () => {
     native.invoke.mockResolvedValueOnce({ status: "disabled" });
     await studio.checkStudioUpdates();
     expect(studio.studioUpdate).toBeNull();
     native.invoke.mockResolvedValueOnce({ status: "check_failed", reason: "offline" });
     await studio.checkStudioUpdates();
-    expect(studio.studioUpdate).toBeNull();
+    expect(studio.studioUpdate).toEqual({ status: "check_failed", reason: "offline" });
   });
 
   test.each([

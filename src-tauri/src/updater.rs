@@ -22,7 +22,6 @@
 use crate::engine::catalog::{StudioReleaseCheck, STUDIO_DOWNLOAD_URL};
 use base64::Engine as _;
 use serde::Serialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Where a person downloads Studio by hand when an automatic step fails.
@@ -88,27 +87,70 @@ impl ActivityKind {
     }
 }
 
-/// Counts the work in flight, one counter per kind. Each command that starts
-/// such work holds an [`ActivityGuard`] for as long as it runs.
+/// Why new work is refused while the update installs.
+pub const INSTALLING_REFUSAL: &str =
+    "Studio is installing its update and restarts in a moment; start this again after the restart.";
+
+#[derive(Default)]
+struct ActivityState {
+    counts: [usize; 4],
+    installing: bool,
+}
+
+impl ActivityState {
+    fn busy(&self) -> Option<ActivityKind> {
+        ActivityKind::ALL
+            .into_iter()
+            .find(|kind| self.counts[kind.index()] > 0)
+    }
+}
+
+/// Counts the work in flight, one counter per kind, and the install reservation.
+/// Each command that starts such work holds an [`ActivityGuard`] for as long as
+/// it runs. The idle check and the reservation are one step under one lock, so no
+/// work starts between them, and no work starts while the reservation is held.
 #[derive(Default)]
 pub struct Activity {
-    counts: [AtomicUsize; 4],
+    state: Mutex<ActivityState>,
 }
 
 impl Activity {
-    pub fn begin(&self, kind: ActivityKind) -> ActivityGuard<'_> {
-        self.counts[kind.index()].fetch_add(1, Ordering::SeqCst);
-        ActivityGuard {
+    fn state(&self) -> std::sync::MutexGuard<'_, ActivityState> {
+        self.state.lock().expect("activity lock")
+    }
+
+    /// Starts work of `kind`; refused while the update installs.
+    pub fn begin(&self, kind: ActivityKind) -> Result<ActivityGuard<'_>, String> {
+        let mut state = self.state();
+        if state.installing {
+            return Err(INSTALLING_REFUSAL.to_owned());
+        }
+        state.counts[kind.index()] += 1;
+        Ok(ActivityGuard {
             activity: self,
             kind,
-        }
+        })
     }
 
     /// The first kind of work still running, if any.
+    #[cfg(test)]
     pub fn busy(&self) -> Option<ActivityKind> {
-        ActivityKind::ALL
-            .into_iter()
-            .find(|kind| self.counts[kind.index()].load(Ordering::SeqCst) > 0)
+        self.state().busy()
+    }
+
+    /// Reserves the install: refused while any work runs or another install holds it.
+    pub fn reserve_install(&self) -> Result<InstallReservation<'_>, String> {
+        let mut state = self.state();
+        if state.installing {
+            return Err("The update is already being installed.".to_owned());
+        }
+        if let Some(kind) = state.busy() {
+            return Err(kind.refusal());
+        }
+        state.installing = true;
+        Ok(InstallReservation {
+            activity: Some(self),
+        })
     }
 }
 
@@ -119,7 +161,27 @@ pub struct ActivityGuard<'a> {
 
 impl Drop for ActivityGuard<'_> {
     fn drop(&mut self) {
-        self.activity.counts[self.kind.index()].fetch_sub(1, Ordering::SeqCst);
+        self.activity.state().counts[self.kind.index()] -= 1;
+    }
+}
+
+/// The install in progress. Dropped on a failed step, it lets work start again;
+/// kept after a successful install, since Studio restarts into the new version.
+pub struct InstallReservation<'a> {
+    activity: Option<&'a Activity>,
+}
+
+impl InstallReservation<'_> {
+    fn keep(mut self) {
+        self.activity = None;
+    }
+}
+
+impl Drop for InstallReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(activity) = self.activity {
+            activity.state().installing = false;
+        }
     }
 }
 
@@ -258,21 +320,20 @@ pub fn install_failure(detail: &str) -> String {
 
 /// The steps of an install, apart so the order is proved without a real app.
 pub(crate) trait InstallSteps<U> {
-    fn busy(&self) -> Option<ActivityKind>;
+    fn activity(&self) -> &Activity;
     fn pubkey(&self) -> Result<String, String>;
     async fn stop_engine(&self) -> Result<(), String>;
     fn install(&self, update: &U, bytes: &[u8]) -> Result<(), String>;
 }
 
 /// Installs the downloaded update: refused while Studio is busy (the download is
-/// kept), the signature checked again, the engine stopped, then the install.
+/// kept), the signature checked again, the engine stopped, then the install. The
+/// reservation taken first keeps new work out until the install ends.
 pub(crate) async fn install_downloaded<U, S: InstallSteps<U>>(
     pending: &PendingUpdate<U>,
     steps: &S,
 ) -> Result<String, String> {
-    if let Some(kind) = steps.busy() {
-        return Err(kind.refusal());
-    }
+    let reservation = steps.activity().reserve_install()?;
     let Some(downloaded) = pending.take() else {
         return Err("No downloaded update is waiting to be installed.".to_owned());
     };
@@ -286,10 +347,6 @@ pub(crate) async fn install_downloaded<U, S: InstallSteps<U>>(
     // A changed byte since the download is refused here: the update is dropped.
     verify_update_signature(&downloaded.bytes, &downloaded.signature, &pubkey)
         .map_err(|e| install_failure(&e))?;
-    if let Some(kind) = steps.busy() {
-        pending.put_back(downloaded);
-        return Err(kind.refusal());
-    }
     if let Err(e) = steps.stop_engine().await {
         pending.put_back(downloaded);
         return Err(install_failure(&e));
@@ -297,6 +354,7 @@ pub(crate) async fn install_downloaded<U, S: InstallSteps<U>>(
     steps
         .install(&downloaded.update, &downloaded.bytes)
         .map_err(|e| install_failure(&e))?;
+    reservation.keep();
     Ok(downloaded.version)
 }
 
@@ -314,7 +372,11 @@ pub async fn check_and_download(app: &tauri::AppHandle) -> UpdateCheckOutcome {
         return UpdateCheckOutcome::Disabled;
     }
     let override_url = std::env::var(ENDPOINT_OVERRIDE_ENV).ok();
-    let mut builder = app.updater_builder();
+    // Every request of the check and the download is https: a redirect to plain
+    // http is refused by the client itself.
+    let mut builder = app
+        .updater_builder()
+        .configure_client(|client| client.https_only(true));
     match endpoint_override(override_url.as_deref()) {
         Ok(Some(url)) => match builder.endpoints(vec![url]) {
             Ok(with_override) => builder = with_override,
@@ -373,9 +435,9 @@ struct AppSteps<'a> {
 }
 
 impl InstallSteps<tauri_plugin_updater::Update> for AppSteps<'_> {
-    fn busy(&self) -> Option<ActivityKind> {
+    fn activity(&self) -> &Activity {
         use tauri::Manager as _;
-        self.app.state::<Activity>().busy()
+        self.app.state::<Activity>().inner()
     }
 
     fn pubkey(&self) -> Result<String, String> {
@@ -619,15 +681,36 @@ mod tests {
     fn the_guards_count_the_work_in_flight() {
         let activity = Activity::default();
         assert_eq!(activity.busy(), None);
-        let generation = activity.begin(ActivityKind::Generation);
-        let second = activity.begin(ActivityKind::Generation);
+        let generation = activity.begin(ActivityKind::Generation).expect("starts");
+        let second = activity.begin(ActivityKind::Generation).expect("starts");
         assert_eq!(activity.busy(), Some(ActivityKind::Generation));
         drop(generation);
         assert_eq!(activity.busy(), Some(ActivityKind::Generation));
         drop(second);
         assert_eq!(activity.busy(), None);
-        let _code = activity.begin(ActivityKind::CodeTask);
+        let _code = activity.begin(ActivityKind::CodeTask).expect("starts");
         assert_eq!(activity.busy(), Some(ActivityKind::CodeTask));
+    }
+
+    #[test]
+    fn no_work_starts_while_the_install_is_reserved() {
+        let activity = Activity::default();
+        let reservation = activity.reserve_install().expect("idle");
+        for kind in ActivityKind::ALL {
+            assert_eq!(
+                activity.begin(kind).err().as_deref(),
+                Some(INSTALLING_REFUSAL),
+                "{kind:?} waits for the install"
+            );
+        }
+        assert!(activity.reserve_install().is_err(), "one install at a time");
+        assert_eq!(activity.busy(), None, "a refused start counts nothing");
+        drop(reservation);
+        let _import = activity.begin(ActivityKind::Import).expect("starts again");
+        assert_eq!(
+            activity.reserve_install().err(),
+            Some(ActivityKind::Import.refusal())
+        );
     }
 
     struct Recorder {
@@ -651,8 +734,8 @@ mod tests {
     }
 
     impl InstallSteps<&'static str> for Recorder {
-        fn busy(&self) -> Option<ActivityKind> {
-            self.activity.busy()
+        fn activity(&self) -> &Activity {
+            &self.activity
         }
         fn pubkey(&self) -> Result<String, String> {
             Ok(self.pubkey.clone())
@@ -692,6 +775,11 @@ mod tests {
             tauri::async_runtime::block_on(install_downloaded(&pending, &steps)).expect("installs");
         assert_eq!(version, "0.1.7");
         assert_eq!(pending.version(), None);
+        assert_eq!(
+            steps.activity.begin(ActivityKind::Import).err().as_deref(),
+            Some(INSTALLING_REFUSAL),
+            "after a successful install no work starts before the restart"
+        );
     }
 
     #[test]
@@ -704,7 +792,7 @@ mod tests {
         ] {
             let pending = pending_with(TEST_PAYLOAD);
             let steps = Recorder::new();
-            let guard = steps.activity.begin(kind);
+            let guard = steps.activity.begin(kind).expect("starts");
             let err = tauri::async_runtime::block_on(install_downloaded(&pending, &steps))
                 .expect_err("busy");
             assert_eq!(err, kind.refusal());
@@ -739,6 +827,10 @@ mod tests {
         assert!(err.contains("https://neurobrix.org/studio"), "{err}");
         assert_eq!(*failing.log.borrow(), vec!["stop_engine"]);
         assert_eq!(pending.version().as_deref(), Some("0.1.7"));
+        assert!(
+            failing.activity.begin(ActivityKind::Import).is_ok(),
+            "a failed install releases its reservation"
+        );
     }
 
     #[test]
