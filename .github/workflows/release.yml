@@ -128,12 +128,22 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          # The updater artifacts are signed with the provisioned Tauri key. A dry-run on a
+          # fork without that secret still builds every installer, only without them.
+          updater_config=()
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "Tauri updater signing key not configured; dry-run builds without updater artifacts."
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            updater_config=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
+          fi
           if [ "${RUNNER_OS}" = "macOS" ] && { [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; }; then
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
-            pnpm tauri build ${{ matrix.args }} --no-sign -- --locked
+            pnpm tauri build ${{ matrix.args }} "${updater_config[@]}" --no-sign -- --locked
           else
-            pnpm tauri build ${{ matrix.args }} -- --locked
+            pnpm tauri build ${{ matrix.args }} "${updater_config[@]}" -- --locked
           fi
 
       - name: Check the Linux glibc floor
@@ -330,6 +340,8 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -434,6 +446,58 @@ jobs:
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
           cd release-assets
+          # The Studio updater installs only what latest.json names and signs. A release
+          # whose manifest is missing, names another version, or leaves a platform unsigned
+          # is refused here, before its checksums are published.
+          if [ ! -s latest.json ]; then
+            echo "::error::latest.json is missing from the draft release $TAG."
+            exit 1
+          fi
+          if ! jq empty latest.json; then
+            echo "::error::latest.json is not valid JSON."
+            exit 1
+          fi
+          expected_version="${TAG#v}"
+          manifest_version="$(jq -r '.version // empty' latest.json)"
+          if [ "${manifest_version#v}" != "$expected_version" ]; then
+            echo "::error::latest.json announces version '${manifest_version}', the tag is ${TAG}."
+            exit 1
+          fi
+          missing=0
+          for platform in darwin-aarch64 darwin-x86_64 linux-x86_64 windows-x86_64 windows-aarch64; do
+            signature="$(jq -r --arg p "$platform" '.platforms[$p].signature // empty' latest.json)"
+            url="$(jq -r --arg p "$platform" '.platforms[$p].url // empty' latest.json)"
+            if [ -z "$signature" ] || [ -z "$url" ]; then
+              echo "::error::latest.json has no signed ${platform} entry (signature and url are both required)."
+              missing=1
+              continue
+            fi
+            case "$url" in
+              https://*) ;;
+              *) echo "::error::the ${platform} url is not https: ${url}"; missing=1; continue ;;
+            esac
+            artifact="$(basename "${url%%\?*}")"
+            artifact="$(printf '%b' "${artifact//%/\\x}")"
+            if [ ! -s "$artifact" ]; then
+              echo "::error::the ${platform} updater artifact ${artifact} is not attached to the release."
+              missing=1
+              continue
+            fi
+            if [ ! -s "${artifact}.sig" ]; then
+              echo "::error::the ${platform} signature file ${artifact}.sig is not attached to the release."
+              missing=1
+              continue
+            fi
+            if [ "$(tr -d '[:space:]' < "${artifact}.sig")" != "$(printf '%s' "$signature" | tr -d '[:space:]')" ]; then
+              echo "::error::the ${platform} signature in latest.json differs from ${artifact}.sig."
+              missing=1
+              continue
+            fi
+            echo "${platform}: ${artifact} signed"
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
           rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt

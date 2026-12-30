@@ -15,7 +15,7 @@ This document holds the submission metadata and store copy for the Microsoft Sto
 | **Architecture** | `x64` |
 | **Minimum OS Version** | Windows 10 version 2004 (`10.0.19041.0`) or later |
 | **Category** | Developer tools |
-| **License** | Apache License, Version 2.0 |
+| **License** | NeuroBrix Studio Source-Available License, version 1.0 (`LicenseRef-NeuroBrix-Studio-1.0`, see `LICENSE`) |
 | **Website** | `https://neurobrix.org` |
 | **Source Repository** | `https://github.com/NeuroBrix/neurobrix-studio` |
 
@@ -47,7 +47,7 @@ NeuroBrix Studio is the official desktop client for the NeuroBrix inference engi
 ### System Requirements
 
 - Windows 10 (version 2004 / build 19041) or Windows 11 (`x64`).
-- Local inference requires the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine (`>=0.8.0,<0.9`), installed via:
+- Local inference requires the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine (`>=0.8.3,<0.9`), installed via:
   `pip install neurobrix` followed by `neurobrix setup`.
 
 ## Release Notes Template

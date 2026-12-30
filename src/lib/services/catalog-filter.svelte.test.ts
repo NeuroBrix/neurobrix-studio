@@ -22,7 +22,7 @@ import {
 } from "./catalog-filter.js";
 import {
   type CatalogModel,
-  checkStudioUpdate,
+  checkAndDownloadStudioUpdate,
   DEFAULT_SETTINGS,
   type FamilyGroup,
   type NibuxStreamEvent,
@@ -308,22 +308,32 @@ describe("StudioState 0.1.6 contracts (Code exit 75 consent, container top_p def
     expect("temperature" in chatRequests[1]).toBe(false);
   });
 
-  it("checks Studio updates non-blockingly and handles missing command gracefully", async () => {
+  it("asks the native side to check and download a Studio update, never throwing", async () => {
     tauriMock.native = true;
     tauriMock.invoke.mockResolvedValueOnce({
-      updateAvailable: true,
-      currentVersion: "0.1.5",
-      latestVersion: "0.1.6",
-      downloadUrl: "https://neurobrix.org/studio",
+      status: "ready_to_install",
+      version: "0.1.7",
+      notes: null,
     });
-    const res = await checkStudioUpdate();
-    expect(res).toMatchObject({
-      updateAvailable: true,
-      latestVersion: "0.1.6",
-      downloadUrl: "https://neurobrix.org/studio",
+    expect(await checkAndDownloadStudioUpdate()).toEqual({
+      status: "ready_to_install",
+      version: "0.1.7",
+      notes: null,
     });
+    expect(tauriMock.invoke).toHaveBeenLastCalledWith("studio_check_and_download_update");
 
-    tauriMock.invoke.mockRejectedValueOnce(new Error("command check_studio_update not found"));
-    expect(await checkStudioUpdate()).toBeNull();
+    tauriMock.invoke.mockResolvedValueOnce({
+      status: "fallback_manual",
+      version: "0.1.7",
+      download_url: "https://neurobrix.org/studio",
+      reason: "signature rejected",
+    });
+    expect(await checkAndDownloadStudioUpdate()).toMatchObject({ status: "fallback_manual" });
+
+    tauriMock.invoke.mockResolvedValueOnce({ status: "installed_somehow" });
+    expect(await checkAndDownloadStudioUpdate()).toBeNull();
+
+    tauriMock.invoke.mockRejectedValueOnce(new Error("command not found"));
+    expect(await checkAndDownloadStudioUpdate()).toBeNull();
   });
 });

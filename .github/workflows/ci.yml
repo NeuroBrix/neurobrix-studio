@@ -227,7 +227,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the .deb package
-        run: pnpm tauri build --bundles deb -- --locked
+        run: pnpm tauri build --bundles deb --no-sign -- --locked
 
       - name: Check the glibc floor
         run: bash scripts/ci/check-glibc-floor.sh "$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)" 2.35

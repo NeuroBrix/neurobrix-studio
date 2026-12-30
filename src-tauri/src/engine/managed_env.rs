@@ -54,6 +54,8 @@ pub struct Tools<'a> {
     pub on_step: &'a dyn Fn(Step),
     /// One line per step of every try (and the end), for Studio's first-run journal.
     pub journal: &'a dyn Fn(&str),
+    /// The compute branch the engine's setup installs (`--branch`), when one was chosen.
+    pub branch: Option<super::installer::EngineBranch>,
 }
 
 /// One interpreter that was not used, and why.
@@ -436,7 +438,7 @@ fn try_interpreter(
     }
     (tools.on_step)(Step::Setup);
     let at = Instant::now();
-    let setup = run_setup(runner, &executable);
+    let setup = run_setup(runner, &executable, tools.branch);
     step(
         "setup",
         setup.success,
@@ -755,6 +757,7 @@ mod tests {
             data_dir: Path::new("/data"),
             on_step: Box::leak(Box::new(move |s| steps.lock().unwrap().push(s))),
             journal: &|_| {},
+            branch: None,
         }
     }
 
@@ -1580,6 +1583,7 @@ mod live {
                 data_dir: &data,
                 on_step: &on_step,
                 journal: &|line| println!("journal: {line}"),
+                branch: None,
             },
         );
         println!("success: {}", executed.outcome.success);

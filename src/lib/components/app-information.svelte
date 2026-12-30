@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import StudioUpdateNotice from "#lib/components/studio-update-notice.svelte";
   import { Button } from "#lib/components/ui/button/index.js";
   import { i18n } from "#lib/i18n/index.svelte.js";
   import { AppInfoResource } from "#lib/states/app-info.svelte.js";
@@ -46,27 +47,15 @@
     </dl>
   {/if}
 
-  {#if studio.studioReleaseCheck?.updateAvailable && studio.studioReleaseCheck.latestVersion}
-    <div
-      role="status"
-      data-testid="app-info-studio-update"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/10 p-3 text-xs"
-    >
-      <span class="font-medium">
-        {i18n.t.settings.studioUpdateBanner.replace(
-          "{version}",
-          studio.studioReleaseCheck.latestVersion,
-        )}
-      </span>
-      <a
-        href={studio.studioReleaseCheck.downloadUrl || "https://neurobrix.org/studio"}
-        target="_blank"
-        rel="noopener noreferrer"
-        class="font-medium text-primary underline underline-offset-2"
-      >
-        {i18n.t.settings.studioUpdateLink}
-      </a>
-    </div>
+  {#if studio.studioUpdate}
+    <StudioUpdateNotice
+      update={studio.studioUpdate}
+      blocker={studio.studioUpdateBlocker}
+      installing={studio.studioUpdateInstalling}
+      error={studio.studioUpdateError}
+      install={() => void studio.installStudioUpdate()}
+      testid="app-info-studio-update"
+    />
   {/if}
 
   {#if info.error}

@@ -415,6 +415,15 @@ export interface Messages {
     restartNow: string;
     studioUpdateBanner: string;
     studioUpdateLink: string;
+    studioUpdateReady: string;
+    studioUpdateInstall: string;
+    studioUpdateInstalling: string;
+    studioUpdateLater: string;
+    studioUpdateInstallFailed: string;
+    studioUpdateBusyGeneration: string;
+    studioUpdateBusyCodeTask: string;
+    studioUpdateBusyImport: string;
+    studioUpdateBusyEngineInstall: string;
     generationSection: string;
     temperatureLabel: string;
     maxTokensLabel: string;

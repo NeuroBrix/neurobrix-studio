@@ -43,6 +43,44 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(3600);
 /// The engine's setup, non-interactive (its documented `-y` / `--yes`).
 pub const SETUP_ARGS: &[&str] = &["setup", "-y"];
 
+/// The compute branch `neurobrix setup --branch` installs: the engine's two branches and
+/// nothing else. No branch chosen leaves the choice to the engine's own setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineBranch {
+    Pytorch,
+    Triton,
+}
+
+impl EngineBranch {
+    /// Reads the branch the web view asked for; any other value is refused by name.
+    pub fn parse(asked: Option<&str>) -> Result<Option<Self>, String> {
+        match asked.map(str::trim) {
+            None | Some("") => Ok(None),
+            Some("pytorch") => Ok(Some(Self::Pytorch)),
+            Some("triton") => Ok(Some(Self::Triton)),
+            Some(other) => Err(format!(
+                "The engine has no branch named \"{other}\". Choose pytorch or triton."
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pytorch => "pytorch",
+            Self::Triton => "triton",
+        }
+    }
+}
+
+/// The arguments of `neurobrix setup -y`, with `--branch <b>` when a branch was chosen.
+pub fn setup_args(branch: Option<EngineBranch>) -> Vec<&'static str> {
+    let mut args = SETUP_ARGS.to_vec();
+    if let Some(branch) = branch {
+        args.extend(["--branch", branch.as_str()]);
+    }
+    args
+}
+
 /// `pip install` arguments that bring the engine and its dependencies to
 /// the newest versions the configured index allows.
 pub(crate) const PIP_UPGRADE_ARGS: &[&str] = &[
@@ -697,6 +735,8 @@ pub struct Host<'a> {
     pub download: &'a dyn Download,
     /// Studio's first-run journal: one line per step, written as it happens.
     pub journal: &'a dyn Fn(&str),
+    /// The compute branch the engine's setup installs (`--branch`), when one was chosen.
+    pub branch: Option<EngineBranch>,
 }
 
 /// [`execute`], then - when the install or update succeeded - the engine's own
@@ -719,6 +759,7 @@ pub fn execute_then_setup(
         platform,
         download,
         journal,
+        branch,
     } = *host;
     if matches!(plan, InstallPlan::EditableUntouched { .. }) {
         return execute(plan, runner, find_tool);
@@ -735,6 +776,7 @@ pub fn execute_then_setup(
             let setup = run_setup(
                 runner,
                 updated.new_engine_path.as_deref().unwrap_or(env_dir),
+                branch,
             );
             if setup.success {
                 return Executed {
@@ -762,6 +804,7 @@ pub fn execute_then_setup(
                 data_dir,
                 on_step,
                 journal,
+                branch,
             },
         );
     }
@@ -782,7 +825,7 @@ pub fn execute_then_setup(
         return executed;
     };
     on_step(Step::Setup);
-    let setup = run_setup(runner, &program);
+    let setup = run_setup(runner, &program, branch);
     if setup.success {
         executed.setup_completed = true;
         executed.outcome.message = format!("{} {}", executed.outcome.message, setup.message);
@@ -792,9 +835,13 @@ pub fn execute_then_setup(
     executed
 }
 
-pub(crate) fn run_setup(runner: &dyn ProcessRunner, program: &Path) -> InstallOutcome {
+pub(crate) fn run_setup(
+    runner: &dyn ProcessRunner,
+    program: &Path,
+    branch: Option<EngineBranch>,
+) -> InstallOutcome {
     const FAILED: &str = "The engine was installed, but its setup (neurobrix setup) failed.";
-    match runner.run(program, SETUP_ARGS, &[], SETUP_TIMEOUT) {
+    match runner.run(program, &setup_args(branch), &[], SETUP_TIMEOUT) {
         Ok(out) if out.exit_code == Some(0) => InstallOutcome {
             success: true,
             message: "Its setup finished (neurobrix setup).".into(),
@@ -967,6 +1014,7 @@ mod tests {
             platform: crate::engine::interpreters::Platform::MacOs,
             download: &NoDownload,
             journal: &|_| {},
+            branch: None,
         }
     }
 
@@ -1218,6 +1266,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(!result.outcome.success);
@@ -1284,6 +1333,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         // pip is probed in the existing environment, found unusable, and the
@@ -1319,7 +1369,7 @@ mod tests {
                 program.to_path_buf(),
                 args.iter().map(|a| (*a).to_owned()).collect(),
             ));
-            let is_setup = args == SETUP_ARGS;
+            let is_setup = args.starts_with(SETUP_ARGS);
             Ok(ProcessOutcome {
                 exit_code: Some(if is_setup {
                     self.setup_exit
@@ -1366,6 +1416,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(result.outcome.success, "{}", result.outcome.message);
@@ -1379,6 +1430,57 @@ mod tests {
             .iter()
             .all(|(_, a)| a != &vec!["setup".to_owned(), "-y".to_owned()]));
         assert_eq!(*seen.lock().unwrap(), vec![Step::Setup]);
+    }
+
+    #[test]
+    fn only_the_engines_two_branches_are_accepted() {
+        assert_eq!(EngineBranch::parse(None), Ok(None));
+        assert_eq!(EngineBranch::parse(Some("")), Ok(None));
+        assert_eq!(
+            EngineBranch::parse(Some("pytorch")),
+            Ok(Some(EngineBranch::Pytorch))
+        );
+        assert_eq!(
+            EngineBranch::parse(Some("triton")),
+            Ok(Some(EngineBranch::Triton))
+        );
+        for refused in ["cuda", "Triton", "pytorch --index-url x", "--branch"] {
+            let err = EngineBranch::parse(Some(refused)).expect_err(refused);
+            assert!(err.contains("pytorch or triton"), "{err}");
+        }
+        assert_eq!(setup_args(None), SETUP_ARGS);
+        assert_eq!(
+            setup_args(Some(EngineBranch::Triton)),
+            ["setup", "-y", "--branch", "triton"]
+        );
+    }
+
+    #[test]
+    fn a_chosen_branch_reaches_the_engines_setup() {
+        let runner = setup_runner(0, 0);
+        let engine = PathBuf::from("/venv/bin/neurobrix");
+        let result = execute_then_setup(
+            InstallPlan::PipUpgrade {
+                python: PathBuf::from("/venv/bin/python3"),
+            },
+            Some(&engine),
+            &runner,
+            &|_| None,
+            &|_| {},
+            &Host {
+                machine: &FakeMachine::default(),
+                platform: Platform::Linux,
+                download: &NoDownload,
+                journal: &|_| {},
+                branch: Some(EngineBranch::Pytorch),
+            },
+        );
+        assert!(result.outcome.success, "{}", result.outcome.message);
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(
+            calls.last().unwrap().1,
+            ["setup", "-y", "--branch", "pytorch"]
+        );
     }
 
     #[test]
@@ -1397,6 +1499,7 @@ mod tests {
                     platform: Platform::Linux,
                     download: &NoDownload,
                     journal: &|_| {},
+                    branch: None,
                 },
             );
             assert!(
@@ -1425,6 +1528,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(!result.outcome.success);
@@ -1509,6 +1613,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(!result.outcome.success);
@@ -1556,6 +1661,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(!result.outcome.success);
@@ -1640,6 +1746,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(!result.outcome.success && !result.setup_completed);
@@ -1666,6 +1773,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         assert!(!result.outcome.success && !result.setup_completed);
@@ -1694,6 +1802,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1801,6 +1910,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         let after = snapshot_tree(&sp);
@@ -1865,6 +1975,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         let after = snapshot_tree(&sp);
@@ -2023,6 +2134,7 @@ mod tests {
                 platform: Platform::Linux,
                 download: &NoDownload,
                 journal: &|_| {},
+                branch: None,
             },
         );
         let _ = std::fs::remove_dir_all(&root);

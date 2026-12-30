@@ -1344,14 +1344,13 @@ export async function fetchCatalog(): Promise<ModelCatalog> {
 
 export async function importHubModel(
   slug: string,
-  acceptLicense: boolean,
   onProgress: (ev: ImportProgressEvent) => void,
   force = false,
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native Tauri runtime required to import models.");
   const channel = new Channel<ImportProgressEvent>();
   channel.onmessage = onProgress;
-  await invoke("catalog_import_model", { slug, acceptLicense, force, onEvent: channel });
+  await invoke("catalog_import_model", { slug, force, onEvent: channel });
 }
 
 /** Stop the running download of `slug`; false when none runs. The engine keeps what it downloaded. */
@@ -1709,25 +1708,51 @@ export async function checkEngineRelease(currentVersion: string | null): Promise
   return parseReply(releaseCheckSchema, "engine release check", raw);
 }
 
-export const studioReleaseCheckSchema = v.object({
-  updateAvailable: v.boolean(),
-  currentVersion: v.string(),
-  latestVersion: v.nullable(v.string()),
-  downloadUrl: v.string(),
-  error: v.optional(v.nullable(v.string())),
-});
+/** Where Studio is downloaded by hand when the automatic update cannot finish. */
+export const STUDIO_MANUAL_DOWNLOAD_URL = "https://neurobrix.org/studio";
 
-export type StudioReleaseCheck = v.InferOutput<typeof studioReleaseCheckSchema>;
+export const studioUpdateOutcomeSchema = v.variant("status", [
+  v.object({
+    status: v.literal("ready_to_install"),
+    version: v.string(),
+    notes: v.optional(v.nullable(v.string())),
+  }),
+  v.object({ status: v.literal("up_to_date") }),
+  v.object({
+    status: v.literal("fallback_manual"),
+    version: v.optional(v.nullable(v.string())),
+    download_url: v.string(),
+    reason: v.string(),
+  }),
+  v.object({ status: v.literal("check_failed"), reason: v.string() }),
+  v.object({ status: v.literal("disabled") }),
+]);
 
-/** Ask the native backend whether a newer NeuroBrix Studio release is available. Non-blocking; returns null if unavailable. */
-export async function checkStudioUpdate(): Promise<StudioReleaseCheck | null> {
+export type StudioUpdateOutcome = v.InferOutput<typeof studioUpdateOutcomeSchema>;
+
+/**
+ * The background half of a Studio update: the native side asks the signed feed and
+ * downloads a newer Studio, its signature verified, without installing it. Never throws:
+ * a missing command or a refused reply reads as a failed check, which shows nothing.
+ */
+export async function checkAndDownloadStudioUpdate(): Promise<StudioUpdateOutcome | null> {
   if (!isTauri()) return null;
   try {
-    const raw = await invoke<unknown>("check_studio_update");
-    return parseReply(studioReleaseCheckSchema, "studio release check", raw);
+    const raw = await invoke<unknown>("studio_check_and_download_update");
+    return parseReply(studioUpdateOutcomeSchema, "studio update check", raw);
   } catch {
     return null;
   }
+}
+
+/**
+ * "Restart & Install": the native side refuses while Studio is busy, stops the engine it
+ * started, checks the signature once more and installs. On success Studio restarts (on
+ * Windows the installer closes it); a refusal or a failure throws its message.
+ */
+export async function installDownloadedStudioUpdate(): Promise<void> {
+  if (!isTauri()) throw new Error("Native Tauri runtime required to install an update.");
+  await invoke<string>("studio_install_downloaded_update");
 }
 
 /** A step of an engine install or update, told by the native side as it starts. */

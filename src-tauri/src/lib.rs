@@ -3,6 +3,7 @@ mod architecture;
 mod auth;
 mod engine;
 mod storage;
+mod updater;
 
 use auth::{AuthManager, AuthStatus};
 use engine::catalog::{
@@ -300,7 +301,9 @@ async fn catalog_import_model(
     app: AppHandle,
     on_event: Channel<ImportProgressEvent>,
     manager: State<'_, Arc<ImportManager>>,
+    activity: State<'_, updater::Activity>,
 ) -> Result<(), String> {
+    let _importing = activity.begin(updater::ActivityKind::Import);
     let session_key = signed_in(&app)?;
     let configured = configured_engine_path(&app);
     let mgr = Arc::clone(manager.inner());
@@ -326,10 +329,17 @@ async fn catalog_cancel_import(
     engine::catalog::cancel_import(Arc::clone(manager.inner()), slug).await
 }
 
-/// Whether a newer Studio is published (GitHub's latest release), never blocking.
+/// The background half of the update: ask the signed feed and download a newer
+/// Studio, verified, into memory. Nothing is installed here.
 #[tauri::command]
-async fn check_studio_update() -> engine::catalog::StudioReleaseCheck {
-    engine::catalog::check_studio_release().await
+async fn studio_check_and_download_update(app: AppHandle) -> updater::UpdateCheckOutcome {
+    updater::check_and_download(&app).await
+}
+
+/// "Restart & Install": refused while Studio is busy, the engine stopped first.
+#[tauri::command]
+async fn studio_install_downloaded_update(app: AppHandle) -> Result<String, String> {
+    updater::install_and_restart(&app).await
 }
 
 #[tauri::command]
@@ -365,8 +375,24 @@ fn apply_engine_install_outcome(
 #[tauri::command]
 async fn engine_upgrade(
     app: AppHandle,
+    branch: Option<String>,
     on_step: Channel<engine::installer::Step>,
 ) -> UpgradeOutcome {
+    // Only the engine's two branches are passed on to its setup; anything else is refused
+    // before anything is installed.
+    let branch = match engine::installer::EngineBranch::parse(branch.as_deref()) {
+        Ok(branch) => branch,
+        Err(message) => {
+            return UpgradeOutcome {
+                success: false,
+                message,
+                diagnostics: None,
+                full_log: None,
+            }
+        }
+    };
+    let activity = app.state::<updater::Activity>();
+    let _installing = activity.begin(updater::ActivityKind::EngineInstall);
     let configured = configured_engine_path(&app);
     let Ok(data_dir) = app.path().app_data_dir() else {
         return UpgradeOutcome {
@@ -382,6 +408,7 @@ async fn engine_upgrade(
             engine::catalog::install_or_upgrade_engine_blocking(
                 configured.as_deref(),
                 &data_dir,
+                branch,
                 &|step| {
                     // the install notice shows the step; a closed channel (window gone) changes nothing
                     let _ = on_step.send(step);
@@ -457,7 +484,9 @@ async fn inference_chat_stream(
     on_event: Channel<StreamEvent>,
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
+    activity: State<'_, updater::Activity>,
 ) -> Result<(), String> {
+    let _generating = activity.begin(updater::ActivityKind::Generation);
     signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
@@ -475,7 +504,9 @@ async fn inference_generate_media(
     app: AppHandle,
     manager: State<'_, InferenceManager>,
     serve_manager: State<'_, ServeManager>,
+    activity: State<'_, updater::Activity>,
 ) -> Result<MediaReply, String> {
+    let _generating = activity.begin(updater::ActivityKind::Generation);
     signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let dir = outputs_dir(&app)?;
@@ -614,6 +645,8 @@ async fn nibux_status(app: AppHandle) -> NibuxAvailability {
 /// "Install NBX Code" action. The engine's environment is never touched.
 #[tauri::command]
 async fn nibux_install(app: AppHandle) -> InstallOutcome {
+    let activity = app.state::<updater::Activity>();
+    let _installing = activity.begin(updater::ActivityKind::EngineInstall);
     let Ok(data_dir) = app.path().app_data_dir() else {
         return InstallOutcome {
             success: false,
@@ -632,6 +665,7 @@ async fn nibux_install(app: AppHandle) -> InstallOutcome {
                 download: &engine::uv_provision::HttpDownload,
                 // not part of the first run: its outcome is shown in the Code panel
                 journal: &|_| {},
+                branch: None,
             },
             &data_dir,
             &|p| p.is_file(),
@@ -653,7 +687,9 @@ async fn nibux_run(
     on_event: Channel<NibuxStreamEvent>,
     manager: State<'_, Arc<NibuxManager>>,
     serve_manager: State<'_, ServeManager>,
+    activity: State<'_, updater::Activity>,
 ) -> Result<(), String> {
+    let _coding = activity.begin(updater::ActivityKind::CodeTask);
     signed_in(&app)?;
     let access = serve_manager.access(&current_settings(&app))?;
     let accept_slow_default = current_settings(&app).accept_slow_default;
@@ -779,7 +815,10 @@ pub fn run() {
         .manage(InferenceManager::new())
         .manage(Arc::new(ImportManager::new()))
         .manage(Arc::new(NibuxManager::new()))
+        .manage(updater::Activity::default())
+        .manage(updater::PendingUpdate::<tauri_plugin_updater::Update>::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // The Studio-named instance lives under the application cache
             // directory - Tauri's path API, never a hand-built location.
@@ -812,7 +851,8 @@ pub fn run() {
             catalog_import_model,
             catalog_cancel_import,
             engine_check_release,
-            check_studio_update,
+            studio_check_and_download_update,
+            studio_install_downloaded_update,
             engine_upgrade,
             inference_chat_stream,
             inference_cancel,

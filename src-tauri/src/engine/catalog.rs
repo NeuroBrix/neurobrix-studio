@@ -649,8 +649,9 @@ impl ImportManager {
     }
 
     /// Download and import a model from the NeuroBrix Hub using `neurobrix import`.
-    /// Studio asks no licence question of its own: `import_args` always passes
-    /// `--accept-license`, so the download proceeds once the person starts it.
+    /// Studio asks no licence question of its own and passes no licence flag: the
+    /// supported engine (0.8.3 and later) needs no acceptance, so the download proceeds
+    /// once the person starts it.
     pub fn import_model_blocking(
         &self,
         slug: &str,
@@ -838,7 +839,7 @@ fn kill_import_tree(child: &mut Child) {
 /// The `neurobrix import` arguments for `slug`; `force` replaces an installed container
 /// (the engine swaps the new one in only once it is extracted).
 fn import_args(slug: &str, force: bool) -> Vec<&str> {
-    let mut args = vec!["import", "--registry", HUB_REGISTRY_URL, "--accept-license"];
+    let mut args = vec!["import", "--registry", HUB_REGISTRY_URL];
     if force {
         args.push("--force");
     }
@@ -1082,6 +1083,7 @@ pub async fn check_studio_release() -> StudioReleaseCheck {
 pub fn install_or_upgrade_engine_blocking(
     configured_path: Option<&std::path::Path>,
     data_dir: &std::path::Path,
+    branch: Option<installer::EngineBranch>,
     on_step: &dyn Fn(installer::Step),
 ) -> installer::Executed {
     let located = locate_executable(EXECUTABLE_NAME, configured_path)
@@ -1111,6 +1113,7 @@ pub fn install_or_upgrade_engine_blocking(
             platform: super::interpreters::Platform::current(),
             download: &super::uv_provision::HttpDownload,
             journal: &write,
+            branch,
         },
     )
 }
@@ -1691,7 +1694,9 @@ mod tests {
         assert!(!err.to_ascii_lowercase().contains("licen"), "{err}");
         assert!(err.contains("neurobrix executable was not found"), "{err}");
         for force in [false, true] {
-            assert!(import_args("org/model", force).contains(&"--accept-license"));
+            assert!(!import_args("org/model", force)
+                .iter()
+                .any(|arg| arg.contains("licen")));
         }
     }
 
@@ -1813,7 +1818,6 @@ mod tests {
                 "import",
                 "--registry",
                 HUB_REGISTRY_URL,
-                "--accept-license",
                 "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
             ]
         );
@@ -1823,7 +1827,6 @@ mod tests {
                 "import",
                 "--registry",
                 HUB_REGISTRY_URL,
-                "--accept-license",
                 "--force",
                 "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
             ]
