@@ -341,7 +341,7 @@ mod tests {
             .await
             .expect("a compliant daemon handshake succeeds");
         assert_eq!(record.model, "TinyLlama-1.1B-Chat-v1.0");
-        assert_eq!(record.engine, "0.8.1");
+        assert_eq!(record.engine, "0.8.3");
         assert_eq!(record.protocol, 1);
         assert!(record.loaded);
         // The handshake sent exactly one status request on that
@@ -357,7 +357,7 @@ mod tests {
     async fn a_shutdown_request_reaches_the_engine_method() {
         let (endpoint, received) = fake_daemon(json!({
             "protocol": 1,
-            "engine": "0.8.1",
+            "engine": "0.8.3",
             "result": {"status": "ok"}
         }))
         .await;
@@ -385,7 +385,7 @@ mod tests {
     async fn a_daemon_error_answer_is_carried_verbatim() {
         let (endpoint, _) = fake_daemon(json!({
             "protocol": 1,
-            "engine": "0.8.1",
+            "engine": "0.8.3",
             "error": "Unknown method: status"
         }))
         .await;
@@ -460,17 +460,17 @@ mod tests {
     #[tokio::test]
     async fn the_stamps_and_the_identity_must_name_the_same_engine() {
         let mut body = status_body();
-        body["engine"] = json!("0.8.0"); // the record says 0.8.0...
+        body["engine"] = json!("0.8.4"); // the record says 0.8.4...
         let (endpoint, _) = fake_daemon(json!({
             "protocol": 1,
-            "engine": "0.8.1", // ...while the stamps say 0.8.1
+            "engine": "0.8.3", // ...while the stamps say 0.8.3
             "result": body
         }))
         .await;
         match connect_and_read_status(&dialable(&endpoint), &test_timeouts()).await {
             Err(DaemonCallError::Contract(reason)) => {
                 assert!(
-                    reason.contains("0.8.1") && reason.contains("0.8.0"),
+                    reason.contains("0.8.3") && reason.contains("0.8.4"),
                     "reason: {reason}"
                 );
             }

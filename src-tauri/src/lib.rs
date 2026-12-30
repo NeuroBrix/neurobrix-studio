@@ -865,7 +865,7 @@ mod tests {
         assert!(!binary.contains(' '), "{binary}");
         let bundle = &conf["bundle"];
         assert_eq!(bundle["publisher"], "NeuroBrix");
-        assert_eq!(bundle["license"], "Apache-2.0");
+        assert_eq!(bundle["license"], "LicenseRef-NeuroBrix-Studio-1.0");
         assert!(!bundle["category"].as_str().unwrap_or("").is_empty());
         assert!(!bundle["shortDescription"].as_str().unwrap_or("").is_empty());
         assert!(!bundle["longDescription"].as_str().unwrap_or("").is_empty());

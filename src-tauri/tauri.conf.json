@@ -29,7 +29,7 @@
     "targets": "all",
     "publisher": "NeuroBrix",
     "category": "DeveloperTool",
-    "license": "Apache-2.0",
+    "license": "LicenseRef-NeuroBrix-Studio-1.0",
     "licenseFile": "../LICENSE",
     "shortDescription": "Run AI models on your own computer with the NeuroBrix engine.",
     "longDescription": "NeuroBrix Studio is the desktop app of the NeuroBrix engine: it installs the engine, downloads models from the NeuroBrix hub and runs them on your own hardware for chat, images, audio and video.",
