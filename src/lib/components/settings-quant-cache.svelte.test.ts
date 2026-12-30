@@ -191,11 +191,47 @@ test("does not false-lock Original (none) when cacheStatus is unknown or not_ins
   await expect
     .element(screen.getByTestId("weight-quant-option-int4"))
     .toHaveAttribute("aria-disabled", "true");
+  await expect
+    .element(screen.getByTestId("weight-quant-option-int4_hadamard"))
+    .toHaveAttribute("aria-disabled", "true");
   await expect.element(screen.getByText(/Disk cache status unavailable/)).toBeVisible();
   expect(screen.getByTestId("quant-originals-locked-banner").query()).toBeNull();
 
   (screen.getByTestId("weight-quant-option-int4").element() as HTMLButtonElement).click();
+  (screen.getByTestId("weight-quant-option-int4_hadamard").element() as HTMLButtonElement).click();
   expect(onSelectWeightQuant).not.toHaveBeenCalled();
+});
+
+test("renders and allows selecting int4_hadamard when supported by the engine", async () => {
+  const readyStatus: ModelQuantCacheStatus = {
+    modelSlug: SAMPLE_MODEL.slug,
+    cacheStatus: "ready",
+    hasOriginalWeights: true,
+    originalBytes: 14_800_000_000,
+    cachedQuantModes: [],
+    variantBytes: {},
+  };
+  mockIPC((cmd) => {
+    if (cmd === "inspect_model_quant_cache") return readyStatus;
+    throw new Error(`Unexpected command: ${cmd}`);
+  });
+
+  const onSelectWeightQuant = vi.fn();
+  const screen = await render(SettingsQuantCache, {
+    weightQuant: "none",
+    dropOriginalWeights: false,
+    quantSupported: true,
+    dropFlagSupported: true,
+    supportedModes: ["none", "int8", "int4", "int4_hadamard"],
+    onSelectWeightQuant,
+    onToggleDropOriginalWeights: vi.fn(),
+  });
+
+  const hadamardBtn = screen.getByTestId("weight-quant-option-int4_hadamard");
+  await expect.element(hadamardBtn).toBeVisible();
+  await expect.element(hadamardBtn).toHaveAttribute("aria-disabled", "false");
+  await userEvent.click(hadamardBtn.element());
+  expect(onSelectWeightQuant).toHaveBeenCalledWith("int4_hadamard");
 });
 
 test("refuses purge in UI when the inspected model is currently being served", async () => {

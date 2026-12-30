@@ -366,6 +366,7 @@ export const fr: Messages = {
     weightQuantNone: "Originale (aucune)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
     weightQuantInt4: "INT4 (--quantize-weights int4)",
+    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
     dropOriginalWeightsLabel: "Supprimer les poids d'origine du cache disque après quantification",
     dropOriginalWeightsHelp:
       "Supprime les poids d'origine du modèle de votre cache disque local une fois le cache quantifié écrit.",

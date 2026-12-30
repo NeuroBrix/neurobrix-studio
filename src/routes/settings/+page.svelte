@@ -18,7 +18,7 @@
   import SettingsQuantCache from "#lib/components/settings-quant-cache.svelte";
   import SettingsStorage from "#lib/components/settings-storage.svelte";
   import { i18n, LOCALE_LABELS, SUPPORTED_LOCALES } from "#lib/i18n/index.svelte.js";
-  import { backendBranch, EXECUTION_BACKENDS } from "#lib/services/backends.js";
+  import { EXECUTION_BACKENDS } from "#lib/services/backends.js";
   import {
     type DetectedGpu,
     type EngineAvailability,
@@ -49,11 +49,7 @@
     if (!isFlagSupported("--quantize-weights")) {
       return [];
     }
-    const base = supportedWeightQuantModes;
-    if (backendBranch(draft.backend) !== "triton") {
-      return base.filter((m) => m !== "int4" && m !== "int4_hadamard");
-    }
-    return base;
+    return supportedWeightQuantModes;
   });
 
   async function refreshServeFlags(): Promise<void> {

@@ -35,10 +35,6 @@ impl Backend {
             Self::Sequential => Some("--sequential"),
         }
     }
-
-    pub fn is_triton(self) -> bool {
-        matches!(self, Self::Triton | Self::TritonSequential)
-    }
 }
 
 #[cfg(test)]
@@ -47,20 +43,19 @@ mod tests {
 
     #[test]
     fn every_spelling_gives_one_branch() {
-        for (raw, flag, triton) in [
-            (None, None, false),
-            (Some(" "), None, false),
-            (Some("auto"), None, false),
-            (Some("triton"), Some("--triton"), true),
-            (Some("triton_sequential"), Some("--triton-sequential"), true),
-            (Some("triton-sequential"), Some("--triton-sequential"), true),
-            (Some("compiled"), Some("--compiled"), false),
-            (Some("pytorch"), Some("--compiled"), false),
-            (Some("sequential"), Some("--sequential"), false),
+        for (raw, flag) in [
+            (None, None),
+            (Some(" "), None),
+            (Some("auto"), None),
+            (Some("triton"), Some("--triton")),
+            (Some("triton_sequential"), Some("--triton-sequential")),
+            (Some("triton-sequential"), Some("--triton-sequential")),
+            (Some("compiled"), Some("--compiled")),
+            (Some("pytorch"), Some("--compiled")),
+            (Some("sequential"), Some("--sequential")),
         ] {
             let backend = Backend::parse(raw).expect("known branch");
             assert_eq!(backend.cli_flag(), flag, "{raw:?}");
-            assert_eq!(backend.is_triton(), triton, "{raw:?}");
         }
         assert!(Backend::parse(Some("vulkan")).is_err());
     }

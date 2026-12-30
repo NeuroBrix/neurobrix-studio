@@ -27,7 +27,7 @@
 
 ---
 
-## Highlights (`v0.1.3`)
+## Highlights (`v0.1.5`)
 
 - **Cross-platform native installers** - built with Tauri 2 (Rust) and Svelte 5 for **macOS** (`.dmg`), **Linux** (`.deb`, `.AppImage`, and `.rpm`, for glibc 2.35 and newer: Ubuntu 22.04+, Debian 12+), and **Windows** (per-user NSIS `.exe` for x86_64 and arm64), published with `SHA256SUMS.txt` on [GitHub Releases](https://github.com/NeuroBrix/neurobrix-studio/releases).
 - **NeuroBrix Hub sign-in** - secure browser-based PKCE authentication (`neurobrix.org`) with local session persistence and one-click sign-out.
@@ -36,7 +36,9 @@
   - **Chat** (LLM, Reasoning, Vision/Multimodal, Audio-LLM) with streaming responses and collapsible reasoning blocks, and with images, sounds, or videos attached to a message when the model reads them, a reply said aloud when the model speaks, and a reply drawn as an image when the model draws.
   - **Code** tab integrating the local `nibux` coding agent with live streaming output and shared project memory (`nibux.md`).
   - **Image, Video, Speech (TTS), Transcription (STT), and Upscaler** families, each with the input files (a start image, a recording, the image to enlarge) and the options the engine announces for the model, and with asset download.
-- **Model control** - **Load** and **Unload** beside the model selector with the model's state; a message loads its model in the conversation, and a model download can be stopped and later continued where it stopped.
+- **Model catalog & specialty filters** - browse locally cached `.nbx` containers alongside the NeuroBrix Model Hub catalog with specialty filters (`specialties`) and search localized across English, French, Spanish, and Arabic.
+- **Model control** - unified **Start**, **Switch & Start**, and **Stop** actions beside the model selector and in the Models library with live serving state; a message starts its model in the conversation, and a model download can be stopped and later resumed where it stopped.
+- **Runtime weight & KV cache quantization** - freely configure runtime weight quantization (`none`, `int8`, `int4`, `int4_hadamard`) with optional original-weight disk cleanup (`--drop-original-weights`) and KV cache quantization (`none`, `int8`, `fp8`, `int4_asymmetric`) across all execution backends (`auto`, `triton`, `compiled`).
 - **Models kept current** - a model in an older container format is offered **Update this model**, and one newer than the engine runs is offered the engine update.
 - **Settings > Storage** - the space taken by downloaded `.nbx` archives and by installed models, **Clear store** and **Clear cache** with a confirmation, and the **Keep downloaded model archives (.nbx)** setting.
 - **NBX Code installed from Studio** - one click in the Code panel installs or updates NBX Code in an environment of its own.

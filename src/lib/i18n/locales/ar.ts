@@ -353,6 +353,7 @@ export const ar: Messages = {
     weightQuantNone: "الأصلية (بدون)",
     weightQuantInt8: "INT8 (--quantize-weights int8)",
     weightQuantInt4: "INT4 (--quantize-weights int4)",
+    weightQuantInt4Hadamard: "INT4 Hadamard (--quantize-weights int4_hadamard)",
     dropOriginalWeightsLabel: "إزالة الأوزان الأصلية من ذاكرة القرص المؤقتة بعد التكميم",
     dropOriginalWeightsHelp:
       "يحذف أوزان النموذج الأصلية من ذاكرة القرص المؤقتة المحلية بعد كتابة الذاكرة المكممة.",

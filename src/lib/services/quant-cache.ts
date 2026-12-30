@@ -1,9 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
 
-export type WeightQuantMode = "none" | "int8" | "int4";
+export type WeightQuantMode = "none" | "int8" | "int4" | "int4_hadamard";
 
-export const WEIGHT_QUANT_MODES: readonly WeightQuantMode[] = ["none", "int8", "int4"];
+export const WEIGHT_QUANT_MODES: readonly WeightQuantMode[] = [
+  "none",
+  "int8",
+  "int4",
+  "int4_hadamard",
+];
 
 export const quantCacheStateSchema = v.picklist([
   "unknown",
