@@ -65,11 +65,16 @@ describe("What a Code task may do", () => {
     };
     studio.activeProjectMemory = PROJECT;
     studio.nibuxLogs = [];
+    studio.codeMessages = [];
+    studio.codeSessionPath = null;
     studio.inferenceError = null;
   });
   afterEach(() => {
     native.invoke.mockReset();
     studio.cancelCodeAccess();
+    studio.cancelSlowPlanConsent();
+    studio.codeMessages = [];
+    studio.codeSessionPath = null;
     studio.selectedModel = null;
     studio.activeProjectMemory = null;
     studio.workspaceMode = "chat";
@@ -165,6 +170,108 @@ describe("What a Code task may do", () => {
     await studio.sendPrompt("write a file");
     expect(studio.pendingCodeAccess).toBeNull();
     expect(studio.inferenceError).toBe(i18n.t.workspace.codeNeedsProject);
+    expect(runs).toEqual([]);
+  });
+
+  test("renders multi-turn Code chat with tool cards, zero raw JSON, and resumes sessionPath", async () => {
+    const runs = nativeCode(0, [
+      { line: '{"event":"call","tool":"read","arguments":"{\\"path\\":\\"villes.txt\\"}"}' },
+      { line: '{"event":"result","tool":"read","is_error":false,"output":"Paris\\nLyon"}' },
+      {
+        line: JSON.stringify({
+          event: "end",
+          outcome: "done",
+          answer: "I read villes.txt and found 2 cities.",
+          session: "/tmp/demo-project/.nibux/session-42.jsonl",
+        }),
+      },
+    ]);
+
+    await studio.sendPrompt("Read villes.txt");
+    await studio.confirmCodeAccess("read");
+
+    expect(studio.codeSessionPath).toBe("/tmp/demo-project/.nibux/session-42.jsonl");
+    expect(studio.codeMessages).toHaveLength(2);
+    expect(studio.codeMessages[0]).toMatchObject({ role: "user", content: "Read villes.txt" });
+    expect(studio.codeMessages[1]).toMatchObject({
+      role: "assistant",
+      content: "I read villes.txt and found 2 cities.",
+      status: "done",
+    });
+    expect(studio.codeMessages[1].steps).toHaveLength(1);
+    expect(studio.codeMessages[1].steps?.[0]).toMatchObject({
+      tool: "read",
+      title: "Read villes.txt",
+      status: "done",
+      output: "Paris\nLyon",
+    });
+    // Zero raw JSON displayed in assistant content
+    expect(studio.codeMessages[1].content).not.toContain('{"event"');
+
+    // Second turn automatically passes resume: codeSessionPath
+    await studio.sendPrompt("Now write total.txt");
+    await studio.confirmCodeAccess("edits");
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).toMatchObject({ resume: "/tmp/demo-project/.nibux/session-42.jsonl" });
+    expect(studio.codeMessages).toHaveLength(4);
+
+    // New session resets codeSessionPath and thread
+    studio.newCodeSession();
+    expect(studio.codeSessionPath).toBeNull();
+    expect(studio.codeMessages).toEqual([]);
+  });
+
+  test("handles exit 75 needs_consent without duplicating turns and retries with acceptSlow", async () => {
+    const runs: Record<string, unknown>[] = [];
+    native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "nibux_run") {
+        const req = args?.request as Record<string, unknown>;
+        runs.push(req);
+        const channel = args?.onEvent as { onmessage: ((ev: NibuxStreamEvent) => void) | null };
+        const taskId = String(req.taskId ?? "t1");
+        if (!req.acceptSlow) {
+          channel.onmessage?.({
+            event: "needs_consent",
+            task_id: taskId,
+            reason: "Layer streaming required on this GPU",
+          });
+          channel.onmessage?.({ event: "exited", task_id: taskId, exit_code: 75 });
+        } else {
+          channel.onmessage?.({
+            event: "stdout",
+            task_id: taskId,
+            line: '{"event":"end","outcome":"done","answer":"Completed after consent."}',
+          });
+          channel.onmessage?.({ event: "exited", task_id: taskId, exit_code: 0 });
+        }
+      }
+      return undefined;
+    });
+
+    await studio.sendPrompt("Refactor module");
+    await studio.confirmCodeAccess("edits");
+    expect(studio.pendingSlowPlanConsent).not.toBeNull();
+    // Turn rolled back while awaiting consent
+    expect(studio.codeMessages).toHaveLength(0);
+
+    await studio.confirmSlowPlanConsent();
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).toMatchObject({ acceptSlow: true });
+    expect(studio.codeMessages).toHaveLength(2);
+    expect(studio.codeMessages[1].content).toBe("Completed after consent.");
+  });
+
+  test("blocks Code send with clear message when model does not support tool calling", async () => {
+    const runs = nativeCode(0);
+    studio.selectedModel = {
+      ...SAMPLE_MODEL,
+      slug: "org/image-gen",
+      category: "IMAGE",
+      conversational: false,
+    };
+    await studio.sendPrompt("Edit main.ts");
+    expect(studio.pendingCodeAccess).toBeNull();
+    expect(studio.inferenceError).toBe(i18n.t.workspace.codeUnsupportedModel);
     expect(runs).toEqual([]);
   });
 });

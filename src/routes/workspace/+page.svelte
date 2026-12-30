@@ -44,9 +44,11 @@
     return () => clearInterval(timer);
   });
   $effect(() => {
-    const count = studio.messages.length;
-    const last = count > 0 ? studio.messages[count - 1] : null;
-    const _track = `${count}:${last?.content.length ?? 0}:${last?.reasoning?.length ?? 0}:${studio.generating}`;
+    const chatCount = studio.messages.length;
+    const chatLast = chatCount > 0 ? studio.messages[chatCount - 1] : null;
+    const codeCount = studio.codeMessages.length;
+    const codeLast = codeCount > 0 ? studio.codeMessages[codeCount - 1] : null;
+    const _track = `${studio.workspaceMode}:${chatCount}:${chatLast?.content.length ?? 0}:${chatLast?.reasoning?.length ?? 0}:${studio.generating}:${codeCount}:${codeLast?.content.length ?? 0}:${codeLast?.steps?.length ?? 0}:${studio.nibuxRunning}`;
     if (chatScrollEl && _track) {
       chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
     }
@@ -87,6 +89,10 @@
 
   // what the served model takes, as the engine announces it
   const inChat = $derived(studio.workspaceMode === "chat");
+  const codeSupport = $derived(studio.codeTabSupport);
+  const codeUnsupportedReason = $derived(
+    codeSupport.reason ?? i18n.t.workspace.codeUnsupportedModel,
+  );
   const route = $derived(
     mediaRoute(studio.activeCapabilities, studio.selectedModel?.category, studio.mediaDraft),
   );
@@ -96,7 +102,10 @@
   const attachable = $derived(
     inChat ? chatInputs(studio.activeCapabilities, studio.mediaDraft) : [],
   );
-  const canSend = $derived(Boolean(promptDraft.trim()) || studio.sendsWithoutText);
+  const canSend = $derived(
+    (studio.workspaceMode !== "code" || codeSupport.supported) &&
+      (Boolean(promptDraft.trim()) || studio.sendsWithoutText),
+  );
 
   async function handleAttach(input: HTMLInputElement): Promise<void> {
     const picked = [...(input.files ?? [])];
@@ -338,13 +347,21 @@
       <button
         type="button"
         role="tab"
+        data-testid="code-tab-btn"
         aria-selected={studio.workspaceMode === "code"}
+        aria-disabled={!codeSupport.supported}
+        disabled={!codeSupport.supported && studio.workspaceMode !== "code"}
+        title={!codeSupport.supported ? codeUnsupportedReason : undefined}
         onclick={() => {
-          studio.workspaceMode = "code";
+          if (codeSupport.supported) {
+            studio.workspaceMode = "code";
+          }
         }}
         class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition {studio.workspaceMode === 'code'
           ? 'bg-background text-foreground shadow-2xs'
-          : 'text-muted-foreground hover:text-foreground'}"
+          : 'text-muted-foreground hover:text-foreground'} {!codeSupport.supported
+          ? 'cursor-not-allowed opacity-45'
+          : ''}"
       >
         <Terminal class="size-3.5" />
         {i18n.t.workspace.codeTab}
@@ -477,21 +494,54 @@
   <!-- Main adaptive canvas -->
   <div bind:this={chatScrollEl} class="flex-1 overflow-y-auto rounded-xl border bg-muted/15 p-4">
     {#if studio.workspaceMode === "code"}
-      <!-- Code Tab: nibux background agent terminal view -->
-      <div class="space-y-3">
-        <div class="flex items-center justify-between rounded-lg border bg-background p-3 text-xs">
-          <div class="flex items-center gap-2">
+      <!-- Code Tab: multi-turn conversational coding chat (zero raw JSON output) -->
+      <div class="space-y-4">
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-3 text-xs"
+        >
+          <div class="flex flex-wrap items-center gap-2">
             <Terminal class="size-4 text-primary" />
             <span class="font-medium">{i18n.t.workspace.codeAgentBanner}</span>
+            {#if studio.codeSessionPath}
+              <span
+                data-testid="code-session-badge"
+                class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+              >
+                {i18n.t.workspace.codeSessionActive}
+              </span>
+            {/if}
           </div>
-          <span
-            class="rounded-full px-2 py-0.5 font-medium {studio.nibuxRunning
-              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-              : 'bg-muted text-muted-foreground'}"
-          >
-            {studio.nibuxRunning ? i18n.t.workspace.nibuxRunning : i18n.t.workspace.nibuxIdle}
-          </span>
+          <div class="flex items-center gap-2">
+            <span
+              class="rounded-full px-2 py-0.5 font-medium {studio.nibuxRunning
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                : 'bg-muted text-muted-foreground'}"
+            >
+              {studio.nibuxRunning ? i18n.t.workspace.nibuxRunning : i18n.t.workspace.nibuxIdle}
+            </span>
+            <button
+              type="button"
+              data-testid="code-new-session-btn"
+              disabled={studio.nibuxRunning ||
+                (studio.codeMessages.length === 0 && !studio.codeSessionPath)}
+              onclick={() => studio.newCodeSession()}
+              class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Plus class="size-3" />
+              {i18n.t.workspace.codeNewSession}
+            </button>
+          </div>
         </div>
+
+        {#if !codeSupport.supported}
+          <div
+            role="alert"
+            data-testid="code-unsupported-banner"
+            class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200"
+          >
+            {codeUnsupportedReason}
+          </div>
+        {/if}
 
         {#if !studio.nibuxStatus.available}
           <div
@@ -517,20 +567,136 @@
           {/if}
         {/if}
 
-        <div class="min-h-72 rounded-lg border bg-zinc-950 p-4 font-mono text-xs text-zinc-100">
-          {#if studio.nibuxLogs.length === 0}
-            <p class="text-zinc-500">$ nibux exec …</p>
+        <div data-testid="code-chat-thread" class="space-y-4">
+          {#if studio.codeMessages.length === 0}
+            <div
+              class="flex min-h-64 flex-col items-center justify-center text-center text-muted-foreground"
+            >
+              <h1 class="text-xl font-semibold text-foreground">{i18n.t.workspace.codeTab}</h1>
+              <p class="mt-1 max-w-md text-sm">
+                {i18n.t.workspace.codeEmptyHint}
+              </p>
+            </div>
           {:else}
-            {#each studio.nibuxLogs as entry (entry.id)}
-              <div
-                class="whitespace-pre-wrap break-words {entry.stream === 'stderr'
-                  ? 'text-red-400'
-                  : entry.stream === 'system'
-                    ? 'text-sky-400'
-                    : 'text-zinc-100'}"
+            {#each studio.codeMessages as msg (msg.id)}
+              <article
+                data-testid={msg.role === "user" ? "code-msg-user" : "code-msg-assistant"}
+                class="rounded-xl border p-4 {msg.role === 'user'
+                  ? 'ms-auto max-w-2xl bg-primary/10'
+                  : 'max-w-3xl bg-background'}"
               >
-                {entry.text}
-              </div>
+                <p
+                  class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+                >
+                  {msg.role}
+                </p>
+
+                {#if msg.reasoning}
+                  <details
+                    class="mb-2 rounded-md border bg-muted/40 p-2 text-xs text-muted-foreground"
+                  >
+                    <summary class="cursor-pointer font-medium">
+                      {i18n.t.workspace.reasoningLabel}
+                    </summary>
+                    <p class="mt-1.5 whitespace-pre-wrap">{msg.reasoning}</p>
+                  </details>
+                {/if}
+
+                {#if msg.steps && msg.steps.length > 0}
+                  <div class="mb-2.5 space-y-1.5">
+                    {#each msg.steps as step (step.id)}
+                      <details
+                        data-testid="code-tool-step"
+                        class="rounded-lg border bg-muted/30 px-3 py-2 text-xs"
+                      >
+                        <summary
+                          class="flex cursor-pointer list-none items-center justify-between gap-2"
+                        >
+                          <span class="font-medium text-foreground">{step.title}</span>
+                          <span
+                            class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium {step.status === 'done'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : step.status === 'refused'
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : step.status === 'error'
+                                  ? 'bg-destructive/15 text-destructive'
+                                  : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'}"
+                          >
+                            {step.status === "done"
+                              ? i18n.t.workspace.codeToolStepDone
+                              : step.status === "refused"
+                                ? i18n.t.workspace.codeToolStepRefused
+                                : step.status === "error"
+                                  ? i18n.t.workspace.codeToolStepError
+                                  : i18n.t.workspace.codeToolStepRunning}
+                          </span>
+                        </summary>
+                        <div class="mt-2 space-y-1.5 border-t pt-2 text-muted-foreground">
+                          {#if step.planSteps && step.planSteps.length > 0}
+                            <ul class="space-y-1">
+                              {#each step.planSteps as item, idx (idx)}
+                                <li class="flex items-start gap-2">
+                                  <span class="font-mono text-[11px]">
+                                    {item.status === "done"
+                                      ? "[x]"
+                                      : item.status === "in_progress"
+                                        ? "[~]"
+                                        : "[ ]"}
+                                  </span>
+                                  <span
+                                    class={item.status === "done"
+                                      ? "line-through opacity-75"
+                                      : "text-foreground"}
+                                  >
+                                    {item.text}
+                                  </span>
+                                </li>
+                              {/each}
+                            </ul>
+                          {/if}
+                          {#if step.details}
+                            <p class="whitespace-pre-wrap break-words text-[11px]">
+                              {step.details}
+                            </p>
+                          {/if}
+                          {#if step.statusReason}
+                            <p class="text-[11px] text-amber-700 dark:text-amber-300">
+                              {step.statusReason}
+                            </p>
+                          {/if}
+                          {#if step.output}
+                            <pre
+                              class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/60 p-2 font-mono text-[11px] text-foreground"
+                            >{step.output}</pre>
+                          {/if}
+                        </div>
+                      </details>
+                    {/each}
+                  </div>
+                {/if}
+
+                {#if msg.content}
+                  <div class="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                    {msg.content}
+                  </div>
+                {:else if msg.role === "assistant" && msg.status === "running"}
+                  <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 class="size-3.5 animate-spin text-primary" />
+                    <span>{i18n.t.workspace.nibuxRunning}</span>
+                  </div>
+                {/if}
+
+                {#if msg.warnings && msg.warnings.length > 0}
+                  <div
+                    role="alert"
+                    class="mt-2.5 space-y-1 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  >
+                    {#each msg.warnings as warning, idx (idx)}
+                      <p class="whitespace-pre-wrap break-words">{warning}</p>
+                    {/each}
+                  </div>
+                {/if}
+              </article>
             {/each}
           {/if}
         </div>

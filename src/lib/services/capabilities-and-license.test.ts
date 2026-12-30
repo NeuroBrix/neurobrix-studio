@@ -6,6 +6,8 @@ import { fr } from "#lib/i18n/locales/fr.js";
 import { announced } from "./capabilities.fixture.js";
 import { formatLanguageOption, mediaOptions } from "./media-options.js";
 import {
+  checkCodeTabSupport,
+  cleanNibuxStderrLine,
   DEFAULT_SETTINGS,
   filterHardwareProfiles,
   findRequestOptionStatus,
@@ -14,6 +16,7 @@ import {
   formatUserError,
   type ModelCapabilities,
   parseExtraServeTuning,
+  parseNibuxStreamEvent,
   updateExtraServeTuning,
 } from "./studio.js";
 
@@ -159,6 +162,107 @@ describe("declarative capabilities request_options and serve_options", () => {
     expect(DEFAULT_SETTINGS.topP).toBe(0.95);
     expect(DEFAULT_SETTINGS.temperature).toBe(0.7);
   });
+
+  it("parses nibux stream-json events into readable chat/tool/plan events with zero raw JSON", () => {
+    expect(
+      parseNibuxStreamEvent(
+        JSON.stringify({ event: "call", tool: "read", arguments: '{"path":"villes.txt"}' }),
+      ),
+    ).toEqual({
+      kind: "call",
+      tool: "read",
+      title: "Read villes.txt",
+      details: "path: villes.txt",
+    });
+
+    expect(
+      parseNibuxStreamEvent(
+        JSON.stringify({ event: "call", tool: "create", args: { path: "total.txt" } }),
+      ),
+    ).toMatchObject({ kind: "call", tool: "create", title: "Create total.txt" });
+
+    expect(
+      parseNibuxStreamEvent(
+        JSON.stringify({
+          event: "plan",
+          steps: [
+            { text: "Read villes.txt", status: "done" },
+            { text: "Write total.txt", status: "in_progress" },
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: "plan",
+      title: "Plan (1/2)",
+      steps: [
+        { text: "Read villes.txt", status: "done" },
+        { text: "Write total.txt", status: "in_progress" },
+      ],
+      details: undefined,
+    });
+
+    expect(
+      parseNibuxStreamEvent(
+        JSON.stringify({
+          event: "end",
+          outcome: "done",
+          answer: "Created total.txt with 5 cities.",
+          session: "/tmp/nibux/session-1.jsonl",
+        }),
+      ),
+    ).toEqual({
+      kind: "end",
+      outcome: "done",
+      answer: "Created total.txt with 5 cities.",
+      why: undefined,
+      session: "/tmp/nibux/session-1.jsonl",
+    });
+
+    // Partial or internal JSON lines are ignored, never shown as raw JSON
+    expect(parseNibuxStreamEvent('{"event":"call","tool":"read"')).toEqual({ kind: "ignore" });
+    expect(parseNibuxStreamEvent('{"event":"usage","prompt_tokens":10}')).toEqual({
+      kind: "ignore",
+    });
+    expect(cleanNibuxStderrLine('\u001b[31m{"error":"Timeout reached"}\u001b[0m')).toBe(
+      "Timeout reached",
+    );
+  });
+
+  it("allows all tool-capable LLMs and frontier multimodal models in Code tab, greying out non-tool models", () => {
+    const mkModel = (category: string, conversational: boolean) => ({
+      slug: `org/${category.toLowerCase()}-model`,
+      name: `${category} Model`,
+      org: "org",
+      category,
+      family: category,
+      description: "Test",
+      license: "Apache-2.0",
+      fileSizeBytes: 1_000_000,
+      installed: true,
+      conversational,
+    });
+
+    // General LLM, Code, Reasoning, VLM, Multimodal, Audio LLM are all accepted
+    for (const cat of ["LLM", "CODE", "REASONING", "MEDICAL", "VLM", "MULTIMODAL", "AUDIO_LLM"]) {
+      expect(checkCodeTabSupport(mkModel(cat, true), null).supported).toBe(true);
+    }
+    expect(checkCodeTabSupport(mkModel("VLM", true), announced("vlm")).supported).toBe(true);
+    expect(checkCodeTabSupport(mkModel("LLM", true), announced("llm")).supported).toBe(true);
+
+    // Pure media / non-chat models are refused
+    for (const cat of ["IMAGE", "VIDEO", "TTS", "STT", "UPSCALER", "MUSIC"]) {
+      expect(checkCodeTabSupport(mkModel(cat, false), null).supported).toBe(false);
+    }
+    expect(checkCodeTabSupport(mkModel("IMAGE", false), announced("image")).supported).toBe(false);
+    expect(checkCodeTabSupport(mkModel("TTS", false), announced("tts")).supported).toBe(false);
+
+    // Explicit tool_choice: [] from /v1/models or /v1/capabilities disables Code tab
+    const noToolsCaps: ModelCapabilities = {
+      ...announced("llm"),
+      tool_choice: [],
+    };
+    expect(checkCodeTabSupport(mkModel("LLM", true), noToolsCaps).supported).toBe(false);
+  });
 });
 
 describe("65-model catalog families and capability strings across all 4 locales", () => {
@@ -243,6 +347,9 @@ describe("65-model catalog families and capability strings across all 4 locales"
       expect(dict.workspace.thinkingToggle.length).toBeGreaterThan(0);
       expect(dict.workspace.thinkingOn.length).toBeGreaterThan(0);
       expect(dict.workspace.thinkingOff.length).toBeGreaterThan(0);
+      expect(dict.workspace.codeUnsupportedModel.length).toBeGreaterThan(0);
+      expect(dict.workspace.codeNewSession.length).toBeGreaterThan(0);
+      expect(dict.workspace.codeEmptyHint.length).toBeGreaterThan(0);
       expect(dict.workspace.negativePromptLabel.length).toBeGreaterThan(0);
       expect(dict.workspace.negativePromptPlaceholder.length).toBeGreaterThan(0);
       expect(dict.workspace.torchPreflightInstallPyTorch.length).toBeGreaterThan(0);

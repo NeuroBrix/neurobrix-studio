@@ -352,6 +352,441 @@ export type NibuxStreamEvent =
   | { event: "exited"; task_id: string; exit_code: number | null }
   | { event: "error"; task_id: string; message: string };
 
+export interface CodePlanStep {
+  text: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+export interface CodeToolStep {
+  id: string;
+  tool: string;
+  title: string;
+  details?: string;
+  output?: string;
+  status: "running" | "done" | "error" | "refused";
+  statusReason?: string;
+  planSteps?: CodePlanStep[];
+}
+
+export interface CodeChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  reasoning?: string;
+  steps?: CodeToolStep[];
+  warnings?: string[];
+  status?: "running" | "done" | "error" | "refused";
+  createdAt: number;
+}
+
+export type ParsedNibuxEvent =
+  | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string }
+  | { kind: "call"; tool: string; title: string; details?: string }
+  | { kind: "decision"; tool: string; verdict: "allow" | "ask" | "deny"; reason?: string }
+  | { kind: "result"; tool: string; ok: boolean; output?: string }
+  | { kind: "plan"; title: string; steps: CodePlanStep[]; details?: string }
+  | { kind: "end"; answer?: string; outcome?: string; why?: string; session?: string }
+  | { kind: "error"; message: string }
+  | { kind: "needs_consent"; why?: string }
+  | { kind: "ignore" }
+  | { kind: "plain"; text: string };
+
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, "g");
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE_RE, "");
+}
+
+function parseToolArgs(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function formatToolActionTitle(tool: string, argsObj: Record<string, unknown> | null): string {
+  const normalized = tool.trim().toLowerCase();
+  const strArg = (...keys: string[]): string | null => {
+    if (!argsObj) return null;
+    for (const k of keys) {
+      const val = argsObj[k];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    return null;
+  };
+  const target = strArg("path", "file", "file_path", "filepath", "target", "dir", "directory");
+  const cmd = strArg("command", "cmd");
+  const query = strArg("pattern", "query", "glob", "search", "regex");
+  const clip = (s: string, max = 72) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+  if (normalized === "read" || normalized === "read_file" || normalized === "view") {
+    return target ? `Read ${clip(target)}` : "Read file";
+  }
+  if (normalized === "create" || normalized === "create_file") {
+    return target ? `Create ${clip(target)}` : "Create file";
+  }
+  if (normalized === "write" || normalized === "write_file") {
+    return target ? `Write ${clip(target)}` : "Write file";
+  }
+  if (
+    normalized === "edit" ||
+    normalized === "edit_file" ||
+    normalized === "replace" ||
+    normalized === "patch"
+  ) {
+    return target ? `Edit ${clip(target)}` : "Edit file";
+  }
+  if (normalized === "delete" || normalized === "delete_file" || normalized === "remove") {
+    return target ? `Delete ${clip(target)}` : "Delete file";
+  }
+  if (
+    normalized === "shell" ||
+    normalized === "bash" ||
+    normalized === "run" ||
+    normalized === "exec" ||
+    normalized === "command" ||
+    normalized === "run_command"
+  ) {
+    return cmd ? `Run command: ${clip(cmd)}` : "Run command";
+  }
+  if (
+    normalized === "search" ||
+    normalized === "grep" ||
+    normalized === "ripgrep" ||
+    normalized === "find" ||
+    normalized === "glob"
+  ) {
+    const what = query ?? target;
+    return what ? `Search ${clip(what)}` : "Search workspace";
+  }
+  if (normalized === "list" || normalized === "ls" || normalized === "list_dir") {
+    return target ? `List ${clip(target)}` : "List files";
+  }
+  const label = tool
+    .trim()
+    .replace(/[_-]+/g, " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+  const hint = target ?? cmd ?? query;
+  return hint ? `${label}: ${clip(hint)}` : label || "Tool step";
+}
+
+function formatToolArgsDetails(
+  raw: unknown,
+  argsObj: Record<string, unknown> | null,
+): string | undefined {
+  if (argsObj) {
+    const lines: string[] = [];
+    for (const [k, val] of Object.entries(argsObj)) {
+      if (val === undefined || val === null) continue;
+      if (typeof val === "string") {
+        const clean = val.trim();
+        if (!clean) continue;
+        lines.push(`${k}: ${clean.length > 240 ? `${clean.slice(0, 239)}…` : clean}`);
+      } else if (typeof val === "number" || typeof val === "boolean") {
+        lines.push(`${k}: ${String(val)}`);
+      } else if (Array.isArray(val)) {
+        const joined = val
+          .map((item) => (typeof item === "string" ? item : String(item)))
+          .join(", ");
+        if (joined)
+          lines.push(`${k}: ${joined.length > 200 ? `${joined.slice(0, 199)}…` : joined}`);
+      }
+    }
+    return lines.length > 0 ? lines.join("\n") : undefined;
+  }
+  if (typeof raw === "string") {
+    const clean = raw.trim();
+    if (clean && !clean.startsWith("{")) {
+      return clean.length > 240 ? `${clean.slice(0, 239)}…` : clean;
+    }
+  }
+  return undefined;
+}
+
+function parsePlanSteps(raw: unknown): CodePlanStep[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CodePlanStep[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      out.push({ text: item.trim(), status: "pending" });
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      const text =
+        (typeof obj.text === "string" && obj.text.trim()) ||
+        (typeof obj.step === "string" && obj.step.trim()) ||
+        (typeof obj.title === "string" && obj.title.trim()) ||
+        (typeof obj.description === "string" && obj.description.trim()) ||
+        (typeof obj.content === "string" && obj.content.trim()) ||
+        "";
+      if (!text) continue;
+      const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+      let status: CodePlanStep["status"] = "pending";
+      if (
+        obj.done === true ||
+        obj.completed === true ||
+        rawStatus === "done" ||
+        rawStatus === "completed"
+      ) {
+        status = "done";
+      } else if (rawStatus === "in_progress" || rawStatus === "running" || rawStatus === "active") {
+        status = "in_progress";
+      }
+      out.push({ text, status });
+    }
+  }
+  return out;
+}
+
+/**
+ * Parse one `nibux exec --output stream-json` stdout line into a structured conversational event.
+ * Never returns raw JSON or raw OpenAI payloads as visible user text.
+ */
+export function parseNibuxStreamEvent(line: string): ParsedNibuxEvent {
+  const clean = stripAnsi(line);
+  const trimmed = clean.trim();
+  if (!trimmed) return { kind: "ignore" };
+  if (trimmed.startsWith("{")) {
+    if (!trimmed.endsWith("}")) {
+      // Partial JSON chunk while a line is still streaming: never show raw JSON to the user.
+      return { kind: "ignore" };
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { kind: "ignore" };
+      }
+      const ev = typeof parsed.event === "string" ? parsed.event.trim().toLowerCase() : null;
+      const outcome = typeof parsed.outcome === "string" ? parsed.outcome.trim() : undefined;
+      const why =
+        typeof parsed.why === "string" && parsed.why.trim() ? parsed.why.trim() : undefined;
+
+      if (outcome === "needs_consent") {
+        return { kind: "needs_consent", why };
+      }
+      if (ev === "text" || ev === "assistant" || ev === "message" || ev === "final") {
+        const text =
+          typeof parsed.text === "string"
+            ? parsed.text
+            : typeof parsed.content === "string"
+              ? parsed.content
+              : typeof parsed.delta === "string"
+                ? parsed.delta
+                : "";
+        return text ? { kind: "text", text } : { kind: "ignore" };
+      }
+      if (ev === "thought" || ev === "thinking" || ev === "reasoning") {
+        const text =
+          typeof parsed.text === "string"
+            ? parsed.text
+            : typeof parsed.content === "string"
+              ? parsed.content
+              : "";
+        return text ? { kind: "reasoning", text } : { kind: "ignore" };
+      }
+      if (ev === "call") {
+        const tool =
+          (typeof parsed.tool === "string" && parsed.tool.trim()) ||
+          (typeof parsed.name === "string" && parsed.name.trim()) ||
+          "tool";
+        const rawArgs = parsed.args ?? parsed.arguments ?? parsed.input;
+        const argsObj = parseToolArgs(rawArgs);
+        return {
+          kind: "call",
+          tool,
+          title: formatToolActionTitle(tool, argsObj),
+          details: formatToolArgsDetails(rawArgs, argsObj),
+        };
+      }
+      if (ev === "decision") {
+        const tool =
+          (typeof parsed.tool === "string" && parsed.tool.trim()) ||
+          (typeof parsed.name === "string" && parsed.name.trim()) ||
+          "tool";
+        const rawVerdict =
+          typeof parsed.verdict === "string" ? parsed.verdict.trim().toLowerCase() : "allow";
+        const verdict: "allow" | "ask" | "deny" =
+          rawVerdict === "deny" ? "deny" : rawVerdict === "ask" ? "ask" : "allow";
+        const reason =
+          (typeof parsed.reason === "string" && parsed.reason.trim()) ||
+          (typeof parsed.why === "string" && parsed.why.trim()) ||
+          (typeof parsed.rule === "string" && parsed.rule.trim()) ||
+          undefined;
+        return { kind: "decision", tool, verdict, reason };
+      }
+      if (ev === "result" || ev === "tool_result") {
+        const tool =
+          (typeof parsed.tool === "string" && parsed.tool.trim()) ||
+          (typeof parsed.name === "string" && parsed.name.trim()) ||
+          "tool";
+        const ok =
+          parsed.is_error === true || parsed.ok === false || typeof parsed.error === "string"
+            ? false
+            : true;
+        const rawOut =
+          typeof parsed.error === "string"
+            ? parsed.error
+            : typeof parsed.output === "string"
+              ? parsed.output
+              : typeof parsed.summary === "string"
+                ? parsed.summary
+                : typeof parsed.result === "string"
+                  ? parsed.result
+                  : typeof parsed.content === "string"
+                    ? parsed.content
+                    : "";
+        const cleanedOut = stripAnsi(rawOut).trim();
+        return {
+          kind: "result",
+          tool,
+          ok,
+          output: cleanedOut || undefined,
+        };
+      }
+      if (ev === "plan") {
+        const steps = parsePlanSteps(
+          parsed.steps ??
+            parsed.items ??
+            parsed.tasks ??
+            (Array.isArray(parsed.plan) ? parsed.plan : []),
+        );
+        const rawText =
+          typeof parsed.summary === "string"
+            ? parsed.summary.trim()
+            : typeof parsed.plan === "string"
+              ? parsed.plan.trim()
+              : typeof parsed.text === "string"
+                ? parsed.text.trim()
+                : "";
+        const doneCount = steps.filter((s) => s.status === "done").length;
+        const title = steps.length > 0 ? `Plan (${doneCount}/${steps.length})` : "Plan updated";
+        return {
+          kind: "plan",
+          title,
+          steps,
+          details: rawText || undefined,
+        };
+      }
+      if (ev === "end") {
+        const answer =
+          typeof parsed.answer === "string" && parsed.answer.trim()
+            ? stripAnsi(parsed.answer).trim()
+            : undefined;
+        const session =
+          typeof parsed.session === "string" && parsed.session.trim()
+            ? parsed.session.trim()
+            : undefined;
+        return { kind: "end", answer, outcome, why, session };
+      }
+      if (ev === "error") {
+        const msg =
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          (typeof parsed.error === "string" && parsed.error.trim()) ||
+          (typeof parsed.detail === "string" && parsed.detail.trim()) ||
+          "";
+        return msg ? { kind: "error", message: formatUserError(msg) } : { kind: "ignore" };
+      }
+      // OpenAI-style chunk fallback if ever emitted: extract only human text, never raw JSON.
+      if (Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+        const first = parsed.choices[0] as Record<string, unknown> | undefined;
+        const delta = first?.delta as Record<string, unknown> | undefined;
+        const message = first?.message as Record<string, unknown> | undefined;
+        const content =
+          typeof delta?.content === "string"
+            ? delta.content
+            : typeof message?.content === "string"
+              ? message.content
+              : "";
+        return content ? { kind: "text", text: content } : { kind: "ignore" };
+      }
+      return { kind: "ignore" };
+    } catch {
+      return { kind: "ignore" };
+    }
+  }
+  return { kind: "plain", text: trimmed };
+}
+
+/** Clean a `nibux` stderr line for human display (strips ANSI noise and raw JSON envelopes). */
+export function cleanNibuxStderrLine(line: string): string {
+  const cleaned = stripAnsi(line).trim();
+  if (!cleaned) return "";
+  if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
+    const parsed = parseNibuxStreamEvent(cleaned);
+    if (parsed.kind === "error") return parsed.message;
+    if (parsed.kind === "needs_consent") return "";
+    const extracted = formatUserError(cleaned);
+    return extracted !== cleaned ? extracted : "";
+  }
+  return formatUserError(cleaned);
+}
+
+const NON_TOOL_MODEL_CATEGORIES = new Set([
+  "IMAGE",
+  "VIDEO",
+  "TTS",
+  "STT",
+  "MUSIC",
+  "UPSCALER",
+  "AUDIO",
+  "EMBEDDING",
+]);
+
+/**
+ * Determine whether the selected/loaded model supports chat + tool calling required by NBX Code.
+ * Accepts all general, code, reasoning, medical, scientific LLMs and frontier multimodal models
+ * (VLM, MULTIMODAL, AUDIO_LLM); refuses pure media models or models explicitly declaring no tool support.
+ */
+export function checkCodeTabSupport(
+  model: CatalogModel | null,
+  capabilities: ModelCapabilities | null,
+): { supported: boolean; reason: string | null } {
+  if (capabilities) {
+    const familyUpper = capabilities.family.trim().toUpperCase();
+    if (NON_TOOL_MODEL_CATEGORIES.has(familyUpper)) {
+      return { supported: false, reason: null };
+    }
+    const toolChoice = capabilities.tool_choice ?? capabilities.toolChoice;
+    if (Array.isArray(toolChoice) && toolChoice.length === 0) {
+      return { supported: false, reason: null };
+    }
+    if (
+      capabilities.tools === false ||
+      capabilities.tool_calling === false ||
+      capabilities.toolCalling === false
+    ) {
+      return { supported: false, reason: null };
+    }
+    const reqOpts = getRequestOptions(capabilities);
+    if (reqOpts?.tools && !reqOpts.tools.supported) {
+      return { supported: false, reason: reqOpts.tools.reason ?? null };
+    }
+    if (reqOpts?.tool_choice && !reqOpts.tool_choice.supported) {
+      return { supported: false, reason: reqOpts.tool_choice.reason ?? null };
+    }
+    return { supported: true, reason: null };
+  }
+  if (!model) return { supported: true, reason: null };
+  const categoryUpper = model.category.trim().toUpperCase();
+  if (NON_TOOL_MODEL_CATEGORIES.has(categoryUpper) || !model.conversational) {
+    return { supported: false, reason: null };
+  }
+  return { supported: true, reason: null };
+}
+
 /** Format a JSON stream event line from `nibux` into a human-readable line. */
 export function formatNibuxLine(line: string): string {
   const trimmed = line.trim();
@@ -967,6 +1402,11 @@ export const modelCapabilitiesSchema = v.object({
   requestOptions: v.optional(v.record(v.string(), requestOptionSpecSchema)),
   serve_options: v.optional(v.record(v.string(), serveOptionGroupSchema)),
   serveOptions: v.optional(v.record(v.string(), serveOptionGroupSchema)),
+  tool_choice: optionalFact(v.array(v.string())),
+  toolChoice: optionalFact(v.array(v.string())),
+  tool_calling: optionalFact(v.boolean()),
+  toolCalling: optionalFact(v.boolean()),
+  tools: optionalFact(v.boolean()),
 });
 
 export type ModelCapabilities = v.InferOutput<typeof modelCapabilitiesSchema>;
@@ -1335,6 +1775,7 @@ export async function runNibuxTask(
     sandbox: string;
     approve: string;
     acceptSlow?: boolean;
+    resume?: string;
   },
   onEvent: (ev: NibuxStreamEvent) => void,
 ): Promise<void> {

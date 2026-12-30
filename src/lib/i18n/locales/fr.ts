@@ -71,6 +71,17 @@ export const fr: Messages = {
     codeNeedsProject: "Choisissez un dossier de projet avant de lancer une tâche de code.",
     codeNotDone: "La tâche n'est pas terminée : voir les lignes ci-dessus.",
     codeRefused: "La tâche n'est pas faite, ces appels ont été refusés :",
+    codeUnsupportedModel:
+      "Ce modèle ne prend pas en charge l'appel d'outils requis par NBX Code. Sélectionnez un modèle de langage ou multimodal compatible avec les outils, ou utilisez Chat.",
+    codeNewSession: "Nouvelle session",
+    codeSessionActive: "Session active",
+    codeEmptyHint:
+      "Demandez à NBX Code de lire, modifier ou exécuter des commandes dans votre dossier projet.",
+    codeToolStepRunning: "En cours",
+    codeToolStepDone: "Terminé",
+    codeToolStepError: "Échec",
+    codeToolStepRefused: "Refusé",
+    codePlanTitle: "Plan",
     projectLabel: "Projet",
     noProject: "Aucun projet",
     editMemory: "Mémoire du projet (nibux.md)",

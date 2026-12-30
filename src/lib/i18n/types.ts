@@ -88,6 +88,15 @@ export interface Messages {
     codeNeedsProject: string;
     codeNotDone: string;
     codeRefused: string;
+    codeUnsupportedModel: string;
+    codeNewSession: string;
+    codeSessionActive: string;
+    codeEmptyHint: string;
+    codeToolStepRunning: string;
+    codeToolStepDone: string;
+    codeToolStepError: string;
+    codeToolStepRefused: string;
+    codePlanTitle: string;
     projectLabel: string;
     noProject: string;
     editMemory: string;
