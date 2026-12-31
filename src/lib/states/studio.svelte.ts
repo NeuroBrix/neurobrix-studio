@@ -32,9 +32,9 @@ import {
   cancelHubImport,
   cancelHubSignIn,
   cancelInference,
+  checkAndDownloadStudioUpdate,
   checkCodeTabSupport,
   checkEngineRelease,
-  checkStudioUpdate,
   cleanNibuxStderrLine,
   type DaemonChannelIssue,
   DEFAULT_SETTINGS,
@@ -47,6 +47,7 @@ import {
   getNibuxStatus,
   getServeStatus,
   importHubModel,
+  installDownloadedStudioUpdate,
   installNbxCode,
   isNativeRuntime,
   listHistory,
@@ -70,9 +71,10 @@ import {
   type ServeStatus,
   type SlowPlanConsentPayload,
   SlowPlanConsentRequiredError,
+  STUDIO_MANUAL_DOWNLOAD_URL,
   type StoredMessage,
-  type StudioReleaseCheck,
   type StudioSettings,
+  type StudioUpdateOutcome,
   saveHistoryItem,
   saveProject,
   saveSettings,
@@ -258,8 +260,12 @@ export class StudioState {
 
   // Release & Updater
   releaseCheck = $state.raw<ReleaseCheck | null>(null);
-  studioReleaseCheck = $state.raw<StudioReleaseCheck | null>(null);
+  /** The last answer of the Studio update check: a downloaded update or the manual link. */
+  studioUpdate = $state.raw<StudioUpdateOutcome | null>(null);
+  /** "Later": the banner hides for this session; Settings > App Information keeps the install. */
   studioUpdateDismissed = $state(false);
+  studioUpdateInstalling = $state(false);
+  studioUpdateError = $state<string | null>(null);
   upgrading = $state(false);
   installingPyTorch = $state(false);
   engineMaintenance = $state.raw<EngineMaintenanceNotice | null>(null);
@@ -347,15 +353,64 @@ export class StudioState {
     }
   }
 
+  /**
+   * In the background: a newer Studio is downloaded and verified, never installed here.
+   * A check that could not reach either source says so with the manual link; only the
+   * Store build, whose updates come from the Store, shows nothing.
+   */
   async checkStudioUpdates(): Promise<void> {
-    const result = await checkStudioUpdate();
-    if (result) {
-      this.studioReleaseCheck = result;
+    const result = await checkAndDownloadStudioUpdate();
+    if (
+      result?.status === "ready_to_install" ||
+      result?.status === "fallback_manual" ||
+      result?.status === "check_failed"
+    ) {
+      this.studioUpdate = result;
+    } else if (result?.status === "up_to_date") {
+      this.studioUpdate = null;
     }
   }
 
   dismissStudioUpdate(): void {
     this.studioUpdateDismissed = true;
+  }
+
+  /** What keeps "Restart & Install" disabled: an install would cut this work short. */
+  get studioUpdateBlocker():
+    | "generation"
+    | "codeTask"
+    | "import"
+    | "engineInstall"
+    | "modelStart"
+    | null {
+    if (this.generating) return "generation";
+    if (this.nibuxRunning) return "codeTask";
+    if (this.downloading) return "import";
+    if (this.upgrading || this.nibuxInstalling) return "engineInstall";
+    if (this.serveStarting) return "modelStart";
+    return null;
+  }
+
+  /** "Restart & Install". A refusal or a failed step leaves the manual download link shown. */
+  async installStudioUpdate(): Promise<void> {
+    if (this.studioUpdate?.status !== "ready_to_install") return;
+    if (this.studioUpdateInstalling || this.studioUpdateBlocker !== null) return;
+    this.studioUpdateInstalling = true;
+    this.studioUpdateError = null;
+    try {
+      await installDownloadedStudioUpdate();
+    } catch (err: unknown) {
+      this.studioUpdateError = formatUserError(err);
+      this.studioUpdate = {
+        status: "fallback_manual",
+        version: this.studioUpdate.version,
+        download_url: STUDIO_MANUAL_DOWNLOAD_URL,
+        reason: this.studioUpdateError,
+      };
+      this.studioUpdateDismissed = false;
+    } finally {
+      this.studioUpdateInstalling = false;
+    }
   }
 
   async installPyTorchBranch(): Promise<void> {
@@ -874,7 +929,6 @@ export class StudioState {
       const replaces = this.downloadReplaces;
       await importHubModel(
         target.slug,
-        true,
         (ev) => {
           if (ev.event === "log") {
             this.applyDownloadLog(ev.line, ev.replace === true, ev.stream ?? "stdout");

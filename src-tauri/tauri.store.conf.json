@@ -3,5 +3,10 @@
   "bundle": {
     "createUpdaterArtifacts": false
   },
-  "plugins": {}
+  "plugins": {
+    "updater": {
+      "endpoints": [],
+      "pubkey": ""
+    }
+  }
 }

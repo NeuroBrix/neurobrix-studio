@@ -154,6 +154,30 @@ pub struct ModelCapabilities {
     /// The model's own value of each option its container states, under the engine's names.
     #[serde(default)]
     pub defaults: serde_json::Map<String, serde_json::Value>,
+    /// The request options the container declares (`request_options` on the wire), kept
+    /// whole so the web view reads every option the model takes.
+    /// An absent map is left out of what the page reads: its schema takes a missing key,
+    /// never a null.
+    #[serde(
+        default,
+        alias = "request_options",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_options: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The serve options the container declares (`serve_options` on the wire).
+    #[serde(
+        default,
+        alias = "serve_options",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub serve_options: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The `tool_choice` values the model accepts, as `GET /v1/models` states them.
+    #[serde(
+        default,
+        alias = "tool_choice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tool_choice: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -1246,19 +1270,28 @@ impl ServeManager {
         let base_url = Self::probe_url(&access, probe_port);
 
         match (probe_models(&base_url, &access).await, owned_info) {
-            (Ok(_), Some((pid, model, port, _, log))) => {
+            (Ok(entries), Some((pid, model, port, _, log))) => {
                 self.mark_ready(pid);
+                let capabilities = with_models_tool_choice(
+                    probe_capabilities(&base_url, &access).await,
+                    &entries,
+                    Some(&model),
+                );
                 ServeStatus::RunningOwned {
                     model,
                     port,
                     runtime_quant: read_log(&log, ServeLog::runtime_quant),
-                    capabilities: probe_capabilities(&base_url, &access).await,
+                    capabilities,
                     base_url,
                 }
             }
-            (Ok(models), None) => ServeStatus::RunningExternal {
-                models,
-                capabilities: probe_capabilities(&base_url, &access).await,
+            (Ok(entries), None) => ServeStatus::RunningExternal {
+                models: model_ids(&entries),
+                capabilities: with_models_tool_choice(
+                    probe_capabilities(&base_url, &access).await,
+                    &entries,
+                    None,
+                ),
                 base_url,
                 port: probe_port,
             },
@@ -1397,10 +1430,14 @@ impl ServeManager {
 
         // If an external daemon is already listening on this port, do not collide or kill it.
         match probe_models(&base_url, &access).await {
-            Ok(models) => {
-                let capabilities = probe_capabilities(&base_url, &access).await;
+            Ok(entries) => {
+                let capabilities = with_models_tool_choice(
+                    probe_capabilities(&base_url, &access).await,
+                    &entries,
+                    None,
+                );
                 return ServeStatus::RunningExternal {
-                    models,
+                    models: model_ids(&entries),
                     base_url,
                     port: config.port,
                     capabilities,
@@ -1538,9 +1575,13 @@ impl ServeManager {
             }
 
             match probe_models(&base_url, &access).await {
-                Ok(_) => {
+                Ok(entries) => {
                     self.mark_ready(pid);
-                    let capabilities = probe_capabilities(&base_url, &access).await;
+                    let capabilities = with_models_tool_choice(
+                        probe_capabilities(&base_url, &access).await,
+                        &entries,
+                        Some(&config.model),
+                    );
                     return ServeStatus::RunningOwned {
                         model: config.model,
                         base_url,
@@ -1670,9 +1711,32 @@ struct ModelsResponse {
     data: Vec<ModelIdEntry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ModelIdEntry {
     id: String,
+    /// The `tool_choice` values the engine states for this model, when it states them.
+    #[serde(default)]
+    tool_choice: Option<Vec<String>>,
+}
+
+fn model_ids(entries: &[ModelIdEntry]) -> Vec<String> {
+    entries.iter().map(|m| m.id.clone()).collect()
+}
+
+/// Carries the `tool_choice` that `GET /v1/models` states for the served model into its
+/// capabilities, unless `GET /v1/capabilities` already stated it. The served model is the
+/// entry named `model`; with no name Studio does not guess, even from a single entry.
+fn with_models_tool_choice(
+    capabilities: Option<ModelCapabilities>,
+    entries: &[ModelIdEntry],
+    model: Option<&str>,
+) -> Option<ModelCapabilities> {
+    let mut capabilities = capabilities?;
+    if capabilities.tool_choice.is_none() {
+        let entry = model.and_then(|name| entries.iter().find(|m| m.id == name));
+        capabilities.tool_choice = entry.and_then(|m| m.tool_choice.clone());
+    }
+    Some(capabilities)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1702,7 +1766,10 @@ fn key_refused(port: u16, access: &EngineAccess) -> ServeStatus {
     }
 }
 
-async fn probe_models(base_url: &str, access: &EngineAccess) -> Result<Vec<String>, ProbeError> {
+async fn probe_models(
+    base_url: &str,
+    access: &EngineAccess,
+) -> Result<Vec<ModelIdEntry>, ProbeError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -1719,7 +1786,7 @@ async fn probe_models(base_url: &str, access: &EngineAccess) -> Result<Vec<Strin
         return Err(ProbeError::NoAnswer);
     }
     let parsed: ModelsResponse = resp.json().await.map_err(|_| ProbeError::NoAnswer)?;
-    Ok(parsed.data.into_iter().map(|m| m.id).collect())
+    Ok(parsed.data)
 }
 
 #[cfg(test)]
@@ -2151,6 +2218,90 @@ mod tests {
         let sent = serde_json::to_value(&caps).expect("serialize");
         assert_eq!(sent["controls"]["video"]["defaultNumFrames"], 81);
         assert_eq!(sent["controls"]["stt"]["supportsAutoLanguage"], true);
+    }
+
+    #[test]
+    fn request_and_serve_options_and_tool_choice_reach_the_web_view() {
+        let raw = r#"{ "capabilities": {
+            "family": "llm",
+            "request_options": { "temperature": { "type": "float", "default": 0.7 },
+                                 "reasoning_effort": { "type": "enum", "items": ["low", "high"] } },
+            "serve_options": { "kv_cache_quant": { "type": "enum", "items": ["none", "int8"] } }
+        } }"#;
+        let caps = serde_json::from_str::<CapabilitiesEnvelope>(raw)
+            .expect("parse the options of a text model")
+            .capabilities;
+        let request = caps.request_options.as_ref().expect("request options");
+        assert_eq!(request["temperature"]["default"], 0.7);
+        assert_eq!(request["reasoning_effort"]["items"][1], "high");
+        let serve = caps.serve_options.as_ref().expect("serve options");
+        assert_eq!(serve["kv_cache_quant"]["items"][1], "int8");
+        assert_eq!(caps.tool_choice, None);
+
+        let models: ModelsResponse = serde_json::from_str(
+            r#"{ "data": [ { "id": "other" },
+                           { "id": "coder", "tool_choice": ["auto", "none", "required"] } ] }"#,
+        )
+        .expect("parse v1/models");
+        assert_eq!(model_ids(&models.data), ["other", "coder"]);
+        let caps = with_models_tool_choice(Some(caps), &models.data, Some("coder"))
+            .expect("capabilities kept");
+        assert_eq!(
+            caps.tool_choice.as_deref(),
+            Some(&["auto".to_string(), "none".into(), "required".into()][..])
+        );
+        // what the page reads is camelCase
+        let sent = serde_json::to_value(&caps).expect("serialize");
+        assert_eq!(sent["requestOptions"]["temperature"]["default"], 0.7);
+        assert_eq!(sent["serveOptions"]["kv_cache_quant"]["items"][0], "none");
+        assert_eq!(sent["toolChoice"][2], "required");
+
+        // a model that declares none of them sends no key at all, never a null
+        let bare = serde_json::from_str::<CapabilitiesEnvelope>(
+            r#"{ "capabilities": { "family": "llm" } }"#,
+        )
+        .expect("parse a bare model")
+        .capabilities;
+        let sent = serde_json::to_value(&bare).expect("serialize");
+        for key in ["requestOptions", "serveOptions", "toolChoice"] {
+            assert!(sent.get(key).is_none(), "{key} left out when absent");
+        }
+    }
+
+    #[test]
+    fn tool_choice_from_the_models_list_never_overrides_the_capabilities() {
+        let stated = ModelCapabilities {
+            tool_choice: Some(vec!["auto".into()]),
+            ..Default::default()
+        };
+        let entries = vec![ModelIdEntry {
+            id: "m".into(),
+            tool_choice: Some(vec!["none".into()]),
+        }];
+        let kept = with_models_tool_choice(Some(stated), &entries, None).expect("kept");
+        assert_eq!(kept.tool_choice.as_deref(), Some(&["auto".to_string()][..]));
+        // No name: Studio does not guess which model is served, even from one entry.
+        let alone = with_models_tool_choice(Some(ModelCapabilities::default()), &entries, None)
+            .expect("kept");
+        assert_eq!(alone.tool_choice, None);
+        let named =
+            with_models_tool_choice(Some(ModelCapabilities::default()), &entries, Some("m"))
+                .expect("kept");
+        assert_eq!(
+            named.tool_choice.as_deref(),
+            Some(&["none".to_string()][..])
+        );
+        let two = vec![
+            entries[0].clone(),
+            ModelIdEntry {
+                id: "n".into(),
+                tool_choice: None,
+            },
+        ];
+        let unknown =
+            with_models_tool_choice(Some(ModelCapabilities::default()), &two, None).expect("kept");
+        assert_eq!(unknown.tool_choice, None);
+        assert_eq!(with_models_tool_choice(None, &entries, None), None);
     }
 
     #[test]

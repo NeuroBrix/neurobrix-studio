@@ -128,12 +128,22 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          # The updater artifacts are signed with the provisioned Tauri key. A dry-run on a
+          # fork without that secret still builds every installer, only without them.
+          updater_config=()
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "Tauri updater signing key not configured; dry-run builds without updater artifacts."
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            updater_config=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
+          fi
           if [ "${RUNNER_OS}" = "macOS" ] && { [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; }; then
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
-            pnpm tauri build ${{ matrix.args }} --no-sign -- --locked
+            pnpm tauri build ${{ matrix.args }} "${updater_config[@]}" --no-sign -- --locked
           else
-            pnpm tauri build ${{ matrix.args }} -- --locked
+            pnpm tauri build ${{ matrix.args }} "${updater_config[@]}" -- --locked
           fi
 
       - name: Check the Linux glibc floor
@@ -330,6 +340,8 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -342,6 +354,10 @@ jobs:
           releaseBody: 'See the attached platform installers and `SHA256SUMS.txt`.'
           releaseDraft: true
           prerelease: false
+          # Each matrix job attaches its installers and their .sig files only. The
+          # updater manifest is written once by the publish job, after every job is
+          # done, so parallel jobs never race to rewrite one latest.json asset.
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       - name: Check the Linux glibc floor
@@ -417,7 +433,7 @@ jobs:
           security delete-keychain "${RUNNER_TEMP}/nbx-dmg-signing.keychain-db" 2>/dev/null || true
 
   publish:
-    name: Generate and attach SHA256SUMS to draft release
+    name: Generate and attach latest.json and SHA256SUMS to draft release
     needs: build
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && startsWith(github.ref, 'refs/tags/v'))
     permissions:
@@ -429,15 +445,26 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
-      - name: Download draft release assets and compute SHA256SUMS.txt
+      - name: Checkout the tagged source for the manifest script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download draft release assets, write latest.json and compute SHA256SUMS.txt
         run: |
+          set -euo pipefail
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
+          rm -f release-assets/latest.json release-assets/SHA256SUMS.txt
+          # The updater manifest is written and checked from the attached updater artifacts
+          # and their .sig files: every key the in-app updater can ask for, the installer
+          # keys (app, appimage, deb, rpm, nsis) included. A missing, duplicated or unsigned
+          # artifact refuses the release before the manifest and its checksums are published.
+          node scripts/ci/updater-manifest.mjs release-assets "$TAG" "$GH_REPO"
           cd release-assets
-          rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload SHA256SUMS.txt to draft release
+      - name: Upload latest.json and SHA256SUMS.txt to draft release
         run: |
-          gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" release-assets/latest.json release-assets/SHA256SUMS.txt --clobber

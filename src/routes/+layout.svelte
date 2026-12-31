@@ -1,6 +1,7 @@
 <script lang="ts">
   import AccountAvatar from "#lib/components/account-avatar.svelte";
   import EngineMaintenanceNotice from "#lib/components/engine-maintenance-notice.svelte";
+  import StudioUpdateNotice from "#lib/components/studio-update-notice.svelte";
   import "./layout.css";
   import { Loader2, Lock, LogIn, LogOut, UserPlus } from "@lucide/svelte";
   import { onMount, type Snippet } from "svelte";
@@ -145,36 +146,16 @@
   </header>
 
   <main id="main-content" tabindex="-1" class="flex min-w-0 flex-col space-y-6 p-6 md:p-8">
-    {#if studio.studioReleaseCheck?.updateAvailable && studio.studioReleaseCheck.latestVersion && !studio.studioUpdateDismissed}
-      <div
-        role="status"
-        data-testid="studio-update-banner"
-        class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/10 px-4 py-2.5 text-xs"
-      >
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="font-medium">
-            {i18n.t.settings.studioUpdateBanner.replace(
-              "{version}",
-              studio.studioReleaseCheck.latestVersion,
-            )}
-          </span>
-          <a
-            href={studio.studioReleaseCheck.downloadUrl || "https://neurobrix.org/studio"}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="font-semibold text-primary underline underline-offset-2"
-          >
-            {i18n.t.settings.studioUpdateLink}
-          </a>
-        </div>
-        <button
-          type="button"
-          onclick={() => studio.dismissStudioUpdate()}
-          class="rounded border px-2 py-0.5 text-[11px] hover:bg-background/60"
-        >
-          {i18n.t.settings.engineNoticeDismiss}
-        </button>
-      </div>
+    {#if studio.studioUpdate && !studio.studioUpdateDismissed}
+      <StudioUpdateNotice
+        update={studio.studioUpdate}
+        blocker={studio.studioUpdateBlocker}
+        installing={studio.studioUpdateInstalling}
+        error={studio.studioUpdateError}
+        install={() => void studio.installStudioUpdate()}
+        later={() => studio.dismissStudioUpdate()}
+        testid="studio-update-banner"
+      />
     {/if}
 
     {#if studio.engineMaintenance}

@@ -15,13 +15,13 @@ This document holds the submission metadata and store copy for the Microsoft Sto
 | **Architecture** | `x64` |
 | **Minimum OS Version** | Windows 10 version 2004 (`10.0.19041.0`) or later |
 | **Category** | Developer tools |
-| **License** | Apache License, Version 2.0 |
+| **License** | NeuroBrix Studio Source-Available License, version 1.0 (`LicenseRef-NeuroBrix-Studio-1.0`, see `LICENSE`) |
 | **Website** | `https://neurobrix.org` |
 | **Source Repository** | `https://github.com/NeuroBrix/neurobrix-studio` |
 
 ## Packaging & Policy Notes
 
-- **Store-managed updates:** The Store build overlays [`src-tauri/tauri.store.conf.json`](../src-tauri/tauri.store.conf.json), which disables Tauri updater artifacts (`createUpdaterArtifacts: false`) and registers no in-app updater plugin (`plugins: {}`). Application updates are delivered exclusively through the Microsoft Store.
+- **Store-managed updates:** The Store build overlays [`src-tauri/tauri.store.conf.json`](../src-tauri/tauri.store.conf.json), which disables Tauri updater artifacts (`createUpdaterArtifacts: false`) and gives the in-app updater plugin no endpoint and no public key (`plugins.updater.endpoints: []`, `pubkey: ""`). The plugin is still registered, but Studio reads that configuration as updates disabled and never checks or downloads anything. Application updates are delivered exclusively through the Microsoft Store.
 - **Signing:** CI produces an unsigned `.msix` archive (`NeuroBrix-Studio_<version>_x64_store.msix`) using `scripts/package-msix.ps1` and Windows SDK `makeappx.exe`. The Microsoft Store signs the package during certification so Windows users receive a Store-signed install with no SmartScreen warning.
 - **Capabilities:** `internetClient` (for NeuroBrix Hub PKCE sign-in, catalog access, and loopback communication with `neurobrix serve --http`) and `runFullTrust` (desktop bridge application).
 
@@ -47,7 +47,7 @@ NeuroBrix Studio is the official desktop client for the NeuroBrix inference engi
 ### System Requirements
 
 - Windows 10 (version 2004 / build 19041) or Windows 11 (`x64`).
-- Local inference requires the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine (`>=0.8.0,<0.9`), installed via:
+- Local inference requires the [`NeuroBrix/neurobrix`](https://github.com/NeuroBrix/neurobrix) engine (`>=0.8.3,<0.9`), installed via:
   `pip install neurobrix` followed by `neurobrix setup`.
 
 ## Release Notes Template
