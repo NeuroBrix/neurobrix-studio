@@ -11,6 +11,16 @@ on:
         required: false
         default: true
         type: boolean
+      runner:
+        description: 'Runner target (hosted first, or self-hosted fallback label)'
+        required: false
+        default: 'hosted'
+        type: choice
+        options:
+          - hosted
+          - nbx-linux
+          - nbx-macos
+          - nbx-windows
 
 permissions:
   contents: read
@@ -18,7 +28,7 @@ permissions:
 jobs:
   build-dry-run:
     name: Build dry-run (${{ matrix.label }})
-    if: github.event_name == 'workflow_dispatch' && (inputs.dry_run || !startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'workflow_dispatch' && (inputs.runner == 'hosted' || inputs.runner == '') && (inputs.dry_run || !startsWith(github.ref, 'refs/tags/v'))
     strategy:
       fail-fast: false
       matrix:
@@ -468,3 +478,30 @@ jobs:
       - name: Upload latest.json and SHA256SUMS.txt to draft release
         run: |
           gh release upload "$TAG" release-assets/latest.json release-assets/SHA256SUMS.txt --clobber
+
+  build-fallback:
+    name: Build fallback (${{ inputs.runner }})
+    if: >-
+      github.repository_owner == 'NeuroBrix' && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))))
+      && github.event_name == 'workflow_dispatch' && inputs.runner != 'hosted' && inputs.runner != ''
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - name: Record build provenance
+        shell: bash
+        run: |
+          mkdir -p dist-fallback
+          python3 -c 'import json,os,platform,datetime; print(json.dumps({"runner_name":os.environ.get("RUNNER_NAME",""),"os":platform.system(),"arch":platform.machine(),"sha":os.environ.get("GITHUB_SHA",""),"built_at":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},indent=2))' > dist-fallback/build-provenance.json
+          cat dist-fallback/build-provenance.json
+      - name: Build Tauri bundles on fallback runner
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          npm ci
+          npm run tauri build
+          cp -r src-tauri/target/release/bundle/* dist-fallback/ || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: studio-fallback-${{ inputs.runner }}
+          path: dist-fallback/*
