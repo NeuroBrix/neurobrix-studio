@@ -107,7 +107,8 @@ jobs:
 
   e2e:
     needs: engine-wheels
-    if: ${{ !cancelled() && (needs.engine-wheels.result == 'success' || needs.engine-wheels.result == 'skipped') }}
+    if: >- 
+      github.repository_owner == 'NeuroBrix' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))) && (${{ !cancelled() && (needs.engine-wheels.result == 'success' || needs.engine-wheels.result == 'skipped') }})
     name: Windows ${{ matrix.leg.arch }} end to end (CPU)
     strategy:
       fail-fast: false
